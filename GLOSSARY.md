@@ -7,7 +7,7 @@ Rudá is a peer-to-peer screen sharing app for macOS and Windows. Peers connect 
 ### People and devices
 
 **Peer**:
-A running Rudá app on one device on the local network.
+A running Rudá app on one device, reachable on the local network or across the internet.
 _Avoid_: Client, node, user
 
 **Profile**:
@@ -53,3 +53,9 @@ _Avoid_: Host, broadcaster, presenter
 **Viewer**:
 A Member watching one or more Shares. Viewers can only watch; they never control the Sharer's device.
 _Avoid_: Client, guest, spectator
+
+### Connections
+
+**Relay**:
+A third-party server, or one the user runs themselves, that forwards end-to-end encrypted traffic between two Peers when they cannot connect directly. It never sees the content it forwards.
+_Avoid_: Server, proxy, TURN
