@@ -1,0 +1,55 @@
+# Rudá
+
+Rudá is a peer-to-peer screen sharing app for macOS and Windows. Peers connect directly, on the same network or across the internet, with no account or app backend.
+
+## Language
+
+### People and devices
+
+**Peer**:
+A running Rudá app on one device on the local network.
+_Avoid_: Client, node, user
+
+**Profile**:
+The display name and avatar a Peer shows to others. It is stored only on that device.
+_Avoid_: Account, user
+
+**Device Identity**:
+The keypair a Peer generates once and keeps as its stable identity across sessions.
+_Avoid_: User ID, account ID
+
+### Rooms
+
+**Room**:
+A named group of Peers that can share with each other. It exists only while its Room Owner is in it.
+_Avoid_: Session, call, channel, lobby
+
+**Room Owner**:
+The Member who created a Room. The Room Owner admits each Peer that asks to join.
+_Avoid_: Host, admin
+
+**Member**:
+A Peer that has been admitted to a Room.
+_Avoid_: Participant, user
+
+**Invite**:
+A code or `ruda://` link that the Room Owner sends to someone through another channel so they can ask to join the Room. It is the only way to find a Room.
+_Avoid_: Link, room code, discovery
+
+**Known Peer**:
+A Peer this device has connected with before, remembered locally so it can be reached again without a new Invite.
+_Avoid_: Friend, contact
+
+### Sharing
+
+**Share**:
+One Member's live stream of a single screen source, with optional audio, inside a Room. A Member has at most one Share at a time.
+_Avoid_: Stream, broadcast, presentation
+
+**Sharer**:
+A Member whose Share is live.
+_Avoid_: Host, broadcaster, presenter
+
+**Viewer**:
+A Member watching one or more Shares. Viewers can only watch; they never control the Sharer's device.
+_Avoid_: Client, guest, spectator
