@@ -46,6 +46,10 @@ _Avoid_: Friend, contact
 One Member's live stream of a single screen source, with optional audio, inside a Room. A Member has at most one Share at a time.
 _Avoid_: Stream, broadcast, presentation
 
+**Source**:
+The single display or window a Share captures. A Sharer can change it without ending the Share. Audio is not part of the Source.
+_Avoid_: Target, input, capture
+
 **Sharer**:
 A Member whose Share is live.
 _Avoid_: Host, broadcaster, presenter
