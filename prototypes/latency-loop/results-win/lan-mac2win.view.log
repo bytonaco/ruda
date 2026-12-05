@@ -1,0 +1,87 @@
+viewer: adapter NVIDIA GeForce RTX 5060 | render path: readback + img() | wake on decode
+viewer window excluded from capture (WDA_EXCLUDEFROMCAPTURE)
+WDA_EXCLUDEFROMCAPTURE failed: Acesso negado. (0x80070005)
+ticket written to lan-mac2win.ticket (4ccb3d9c0b0fa826dd267b70d1f6862a123c52393e6075b3ece95e5b86120b1b)
+now run:  cargo run --release -- share --ticket lan-mac2win.ticket --preset balanced
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 6% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 2% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 0% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 1% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 2% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 2% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 2% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 2% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 1% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 1% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 1% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 1% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 0% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 2% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 2% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 1% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 2% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 1% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 2% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 1% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 2% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 0% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 1% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 1% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 1% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 3% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 2% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 2% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 1% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 2% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path  | clock offset +0.0 ms rtt 0.0 ms | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 2% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | nv12->bgra    - | readback    - | render-wait    - | GLASS-TO-GLASS    -
+Sharer connected: 7a9a58627958682cffb2c6fc27fa765a5672e96995c8e15836ee3a4e23c8f222
+decoder ready: Microsoft H264 Video Decoder MFT (H.264, dxva=true)
+[viewer] path DIRECT Ip(192.168.100.7:59535) | clock offset -74.7 ms rtt 5.1 ms | recv 12fps shown 10fps | 1040 kbps | key 2 skipped 0 superseded 11 bar-miss 59 | CPU 13% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode  15.1/ 17.5/ 51.9 | net   4.8/822.1/879.0 | decode   0.3/  0.5/ 96.4 | nv12->bgra   0.0/  0.1/  0.4 | readback   4.9/ 24.5/ 33.4 | render-wait   4.6/  7.1/  8.8 | GLASS-TO-GLASS    -
+[viewer] path DIRECT Ip(192.168.100.7:59535) | clock offset -74.7 ms rtt 5.2 ms | recv 29fps shown 29fps | 825 kbps | key 0 skipped 0 superseded 0 bar-miss 147 | CPU 24% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode  15.0/ 16.3/ 17.2 | net   3.3/  5.3/  9.4 | decode   0.3/  0.5/  0.6 | nv12->bgra   0.0/  0.1/  0.1 | readback   5.1/  5.4/  5.7 | render-wait   3.4/  7.9/  8.2 | GLASS-TO-GLASS    -
+[viewer] path DIRECT Ip(192.168.100.7:59535) | clock offset -73.9 ms rtt 3.7 ms | recv 29fps shown 29fps | 1627 kbps | key 0 skipped 0 superseded 0 bar-miss 113 | CPU 29% (1 decoder)
+p50/p95/max ms  draw->cap  24.9/ 29.9/ 77.9 | encode  14.8/ 15.9/ 17.5 | net   3.6/  7.5/ 18.4 | decode   0.3/  0.4/  0.6 | nv12->bgra   0.0/  0.0/  0.1 | readback   5.1/  7.8/  9.1 | render-wait   3.4/  7.8/  8.1 | GLASS-TO-GLASS  51.0/ 59.4/117.3
+[viewer] path DIRECT Ip(192.168.100.7:59535) | clock offset -73.6 ms rtt 4.0 ms | recv 29fps shown 29fps | 596 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 28% (1 decoder)
+p50/p95/max ms  draw->cap  24.3/ 26.4/ 27.0 | encode  14.8/ 15.5/ 16.0 | net   4.1/  5.7/ 10.7 | decode   0.3/  0.4/  0.5 | nv12->bgra   0.0/  0.0/  0.1 | readback   5.1/  7.8/  8.3 | render-wait   3.3/  7.9/  8.1 | GLASS-TO-GLASS  51.4/ 59.3/ 60.2
+[viewer] path DIRECT Ip(192.168.100.7:59535) | clock offset -73.6 ms rtt 4.0 ms | recv 29fps shown 29fps | 458 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 27% (1 decoder)
+p50/p95/max ms  draw->cap  24.1/ 26.8/ 27.1 | encode  14.7/ 15.6/ 16.1 | net   4.0/  5.1/  6.5 | decode   0.3/  0.4/  0.7 | nv12->bgra   0.0/  0.1/  0.1 | readback   5.1/  7.8/  8.2 | render-wait   3.4/  7.3/  7.9 | GLASS-TO-GLASS  52.2/ 53.2/ 61.2
+[viewer] path DIRECT Ip(192.168.100.7:59535) | clock offset -73.6 ms rtt 4.0 ms | recv 29fps shown 29fps | 460 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 24% (1 decoder)
+p50/p95/max ms  draw->cap  24.5/ 26.7/ 27.2 | encode  14.8/ 15.3/ 16.1 | net   4.0/  5.6/  9.1 | decode   0.3/  0.4/  0.5 | nv12->bgra   0.0/  0.1/  0.1 | readback   5.1/  7.8/  8.6 | render-wait   4.4/  7.5/  8.0 | GLASS-TO-GLASS  53.2/ 53.8/ 62.0
+[viewer] path DIRECT Ip(192.168.100.7:59535) | clock offset -73.6 ms rtt 3.5 ms | recv 29fps shown 29fps | 3315 kbps | key 0 skipped 0 superseded 0 bar-miss 99 | CPU 27% (1 decoder)
+p50/p95/max ms  draw->cap  17.4/ 25.9/ 26.6 | encode  11.9/ 15.3/ 18.2 | net   4.0/  6.6/ 14.6 | decode   0.3/  0.4/  0.8 | nv12->bgra   0.0/  0.0/  0.1 | readback   5.2/  7.7/  8.3 | render-wait   3.8/  7.8/  8.2 | GLASS-TO-GLASS  45.9/ 53.9/ 54.0
+[viewer] path DIRECT Ip(192.168.100.7:59535) | clock offset -73.7 ms rtt 3.6 ms | recv 29fps shown 29fps | 1940 kbps | key 0 skipped 0 superseded 0 bar-miss 118 | CPU 25% (1 decoder)
+p50/p95/max ms  draw->cap  15.6/ 18.1/ 18.1 | encode  13.8/ 15.1/ 16.6 | net   4.0/  6.7/ 19.0 | decode   0.3/  0.4/  0.5 | nv12->bgra   0.0/  0.1/  0.1 | readback   5.2/  7.7/  9.4 | render-wait   4.8/  7.8/  8.6 | GLASS-TO-GLASS  45.7/ 53.9/ 54.2
+[viewer] path DIRECT Ip(192.168.100.7:59535) | clock offset -73.5 ms rtt 3.8 ms | recv 29fps shown 29fps | 269 kbps | key 0 skipped 0 superseded 0 bar-miss 146 | CPU 27% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode  12.5/ 14.6/ 16.3 | net   3.6/  5.3/ 14.0 | decode   0.3/  0.3/  0.6 | nv12->bgra   0.0/  0.0/  0.1 | readback   5.1/  5.8/  7.8 | render-wait   3.9/  7.6/  8.3 | GLASS-TO-GLASS    -
