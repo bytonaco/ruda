@@ -58,6 +58,10 @@ _Avoid_: Host, broadcaster, presenter
 A Member watching one or more Shares. Viewers can only watch; they never control the Sharer's device.
 _Avoid_: Client, guest, spectator
 
+**Quality Preset**:
+A named level a Sharer picks for a Share (Smooth, Balanced or Light) that trades smoothness, sharpness and bandwidth. Changing any advanced setting makes the Share's preset Custom.
+_Avoid_: Profile, quality mode, quality level
+
 ### Connections
 
 **Relay**:
