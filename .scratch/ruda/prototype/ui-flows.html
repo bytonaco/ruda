@@ -10,6 +10,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Rudá UI Prototype</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono&display=swap" rel="stylesheet">
 <style>
 :root{
   --desk:#1b1d22; --win:#22252b; --panel:#2a2e36; --panel2:#323741; --line:#3b414c;
@@ -126,6 +128,80 @@ input[type=range]{padding:0}
 .applist .app{display:flex;align-items:center;gap:10px;padding:6px 2px}
 .ico{width:22px;height:22px;border-radius:6px;display:grid;place-items:center;font-size:11px;font-weight:700;color:#111;flex:none}
 @media (max-width:700px){.A{grid-template-columns:1fr}.A aside{display:none}.big3{grid-template-columns:1fr}}
+/* ---- Variant A, Zed One Dark look ---- */
+.z{--z-title:#3b414d;--z-surface:#2f343e;--z-editor:#282c33;--z-el:#2e343e;--z-hover:#363c46;--z-active:#454a56;--z-border:#464b57;--z-border-v:#363c46;--z-text:#dce0e5;--z-muted:#a9afbc;--z-ph:#878a98;--z-accent:#74ade8;--z-green:#a1c181;--z-red:#d07277;--z-yellow:#dec184;
+  font-family:"IBM Plex Sans",-apple-system,"Segoe UI",sans-serif;font-size:13px;color:var(--z-text);background:var(--z-editor);border:1px solid #181a1f;border-radius:10px;box-shadow:0 20px 60px #0009}
+.os-win .z{border-radius:6px}
+.z .mono,.z .zkb{font-family:"Lilex","IBM Plex Mono",ui-monospace,Menlo,monospace}
+.z .sm{font-size:11.5px}
+.z .zi{width:14px;height:14px;flex:none}
+.z .ztb{height:34px;flex:none;display:flex;align-items:center;gap:6px;padding:0 8px 0 12px;background:var(--z-title);border-bottom:1px solid var(--z-border)}
+.z .zlogo{width:18px;height:18px;border-radius:4px;background:var(--z-accent);color:#111;display:grid;place-items:center;font-weight:700;font-size:11px;margin-right:4px}
+.z .zmuted{color:var(--z-muted)}.z .zok{color:var(--z-green)}.z .zwarn{color:var(--z-yellow)}.z .zred{color:var(--z-red);display:inline-flex}
+.z .zdiv{width:1px;height:16px;background:var(--z-border);margin:0 2px}
+.z .zb{display:inline-flex;align-items:center;gap:5px;background:transparent;border:1px solid transparent;border-radius:5px;padding:3px 8px;color:var(--z-text);font:inherit;cursor:pointer;line-height:18px}
+.z .zb:hover{background:var(--z-hover);filter:none}
+.z .zb.icon{padding:3px 5px;color:var(--z-muted)}.z .zb.icon:hover{color:var(--z-text)}
+.z .zb.xs{padding:2px 3px}.z .zb.sm{font-size:11.5px;padding:1px 6px}
+.z .zb.filled{background:var(--z-el);border-color:var(--z-border)}
+.z .zb.filled:hover{background:var(--z-hover)}
+.z .zb.live{color:var(--z-red);background:#d0727722}
+.z .zb.ok{color:var(--z-green)}
+.z .zb:disabled{opacity:.4}
+.z .zkb{color:var(--z-ph);font-size:11px;margin-left:4px}
+.z .zav{border-radius:50%;display:inline-grid;place-items:center;color:#1b1d22;font-weight:700;flex:none}
+.z .zstack{display:flex;gap:6px;align-items:center;padding:0 4px}
+.z .zroot{position:absolute;inset:0;display:flex;flex-direction:column}
+.z .zws{flex:1;min-height:0;display:flex}
+.z .zpanel{width:232px;flex:none;background:var(--z-surface);border-right:1px solid var(--z-border);overflow:auto;padding-bottom:10px}
+.z .zphead{height:32px;display:flex;align-items:center;padding:0 10px;border-bottom:1px solid var(--z-border-v);color:var(--z-muted);font-size:12px}
+.z .zsec{font-size:11px;color:var(--z-ph);padding:10px 10px 3px;display:flex;align-items:center;gap:6px}
+.z .zcount{background:var(--z-el);border-radius:4px;padding:0 5px;color:var(--z-muted)}
+.z .zrow{display:flex;align-items:center;gap:7px;height:26px;padding:0 6px 0 10px;cursor:default}
+.z .zrow:hover{background:var(--z-hover)}
+.z .zrow.sel{background:var(--z-el);box-shadow:inset 2px 0 var(--z-accent)}
+.z .zchip{font-size:10.5px;border-radius:4px;padding:0 5px;background:var(--z-el);color:var(--z-muted)}
+.z .zchip.warn{color:var(--z-yellow);background:#dec18418}.z .zchip.ok{color:var(--z-green);background:#a1c18118}
+.z .zinput{background:var(--z-editor);border:1px solid var(--z-border);border-radius:5px;padding:5px 8px;color:var(--z-text);font:inherit}
+.z input.zinput:focus{outline:none;border-color:var(--z-accent)}
+.z .zcenter{flex:1;min-width:0;display:flex;background:var(--z-editor)}
+.z .zsplits{flex:1;display:grid;gap:1px;background:var(--z-border)}
+.z .zpane{display:flex;flex-direction:column;min-width:0;min-height:0;background:var(--z-editor);flex:1}
+.z .ztabs{height:32px;flex:none;display:flex;align-items:stretch;background:var(--z-surface);border-bottom:1px solid var(--z-border);padding-right:4px}
+.z .ztabs > .zb{align-self:center}
+.z .ztab{display:flex;align-items:center;gap:6px;padding:0 6px 0 10px;border-right:1px solid var(--z-border);color:var(--z-muted);white-space:nowrap;overflow:hidden}
+.z .ztab.on{background:var(--z-editor);color:var(--z-text);margin-bottom:-1px}
+.z .zpane:not(.act) .ztab.on{color:var(--z-muted)}
+.z .zcontent{flex:1;position:relative}
+.z .zeditor{flex:1;height:100%;background:var(--z-editor)}
+.z .zstatus{height:28px;flex:none;display:flex;align-items:center;gap:12px;padding:0 6px;background:var(--z-title);border-top:1px solid var(--z-border);font-size:12px}
+.z .zstatus span{display:inline-flex;align-items:center;gap:4px}
+.z .zstatus .zb.on{color:var(--z-text)}
+.z .zlive{color:var(--z-red)}
+.z .zbrand{font-size:26px;font-weight:600;letter-spacing:-.01em}
+.z .zitem{display:flex;align-items:center;gap:8px;width:100%;background:transparent;border:0;border-radius:5px;padding:5px 8px;color:var(--z-text);font:inherit;text-align:left;cursor:pointer}
+.z .zitem:hover,.z .zitem.sel{background:var(--z-hover);filter:none}
+.z .zback{position:absolute;inset:0;z-index:5;display:flex;justify-content:center;align-items:flex-start;padding-top:56px}
+.z .zmodal{background:var(--z-surface);border:1px solid var(--z-border);border-radius:8px;box-shadow:0 12px 40px #0008;overflow:hidden;max-width:94%}
+.z .zmhead{padding:10px 12px;border-bottom:1px solid var(--z-border-v)}
+.z .zmsearch input{width:100%;background:transparent;border:0;border-bottom:1px solid var(--z-border-v);border-radius:0;padding:10px 12px;color:var(--z-text)}
+.z .zmsearch input:focus{outline:none}
+.z .zmfoot{display:flex;align-items:center;gap:6px;padding:6px 8px;border-top:1px solid var(--z-border-v);font-size:12px}
+.z .zpick{display:flex;align-items:center;gap:8px;padding:4px 8px;border-radius:5px;cursor:pointer}
+.z .zpick:hover{background:var(--z-hover)}.z .zpick.sel{background:var(--z-active)}
+.z .zsnav{background:var(--z-editor);border-right:1px solid var(--z-border-v);padding:8px 6px}
+.z .zsetrow{display:flex;align-items:center;gap:16px;padding:9px 0;border-bottom:1px solid var(--z-border-v)}
+.z .zseg{display:inline-flex;border:1px solid var(--z-border);border-radius:5px;overflow:hidden}
+.z .zseg button{background:transparent;border:0;border-radius:0;color:var(--z-muted);padding:3px 10px;border-right:1px solid var(--z-border)}
+.z .zseg button:last-child{border-right:0}
+.z .zseg button.on{background:var(--z-active);color:var(--z-text)}
+.z .zselect{background:var(--z-el);border:1px solid var(--z-border);border-radius:5px;padding:3px 6px;color:var(--z-text)}
+.z .zsw{width:28px;height:16px;border-radius:99px;background:var(--z-active);border:0;padding:0;position:relative;cursor:pointer;flex:none}
+.z .zsw::after{content:"";position:absolute;top:2px;left:2px;width:12px;height:12px;border-radius:50%;background:var(--z-muted);transition:.12s}
+.z .zsw.on{background:var(--z-accent)}.z .zsw.on::after{left:14px;background:#fff}
+.z .zmenu{position:absolute;top:30px;z-index:6;width:240px;background:var(--z-surface);border:1px solid var(--z-border);border-radius:6px;padding:4px;box-shadow:0 10px 30px #0008}
+.z .zsepl{height:1px;background:var(--z-border-v);margin:4px 0}
+.z input[type=range]{accent-color:var(--z-accent)}
 </style>
 </head>
 <body>
@@ -165,7 +241,7 @@ const SCREENS = [
   ['profile','Profile setup'],['home','Home / join'],['joining','Waiting to be admitted'],['admit','Admission prompt (Owner)'],
   ['room','Room'],['source','Source picker'],['settings','Share settings'],['viewer','Viewer grid'],['full','Fullscreen'],['popout','Pop-out'],
 ];
-const VARIANTS = {A:'Sidebar window',B:'Stage-first',C:'Compact panel + windows'};
+const VARIANTS = {A:'Zed-style window (picked)',B:'Stage-first',C:'Compact panel + windows'};
 
 // ---------- state ----------
 const url = new URL(location.href);
@@ -256,37 +332,121 @@ function profileForm(compact){
 }
 
 // =====================================================================
-// VARIANT A: classic sidebar window. Members left, watched Shares grid, toolbar bottom.
-// Settings in a tabbed modal; admission as a toast.
+// VARIANT A (Zed-style): picked direction. Mirrors Zed's collab UI:
+// Members as avatars in the title bar, a left-docked Room panel, each watched Share is a pane
+// (splits = grid, zoom = fullscreen), a status bar, picker-style Source modal, settings-window modal,
+// admission as a small notification window (like Zed's incoming-call popup).
 // =====================================================================
+const IC = {
+  screen:'<path d="M2.5 3.5h11v7h-11z M6 13h4 M8 10.5V13"/>',
+  person:'<circle cx="7" cy="5.5" r="2.5"/><path d="M2.5 13c.5-2.5 2.3-3.5 4.5-3.5s4 1 4.5 3.5 M13 4v4 M11 6h4"/>',
+  leave:'<path d="M9 3H3.5v10H9 M7 8h7 M11.5 5.5 14 8l-2.5 2.5"/>',
+  eye:'<path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z"/><circle cx="8" cy="8" r="2"/>',
+  eyeoff:'<path d="M1.5 8s2.5-4.5 6.5-4.5S14.5 8 14.5 8 12 12.5 8 12.5 1.5 8 1.5 8z M2.5 2.5l11 11"/>',
+  panel:'<path d="M2.5 3h11v10h-11z M6 3v10"/>',
+  chev:'<path d="M5 6.5 8 9.5l3-3"/>',
+  x:'<path d="M4 4l8 8M12 4l-8 8"/>',
+  zoom:'<path d="M9.5 2.5h4v4 M6.5 13.5h-4v-4 M13.5 2.5 9 7 M2.5 13.5 7 9"/>',
+  pop:'<path d="M9 2.5h4.5V7 M13.5 2.5 8 8 M11 9.5v4H2.5V5h4"/>',
+  link:'<path d="M6.5 9.5l3-3 M7 4.5l1.2-1.2a2.6 2.6 0 0 1 3.7 3.7L10.7 8.2 M9 11.5l-1.2 1.2a2.6 2.6 0 0 1-3.7-3.7L5.3 7.8"/>',
+  gear:'<circle cx="8" cy="8" r="2"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M3.4 12.6l1.4-1.4M11.2 4.8l1.4-1.4"/>',
+  up:'<path d="M8 13V3 M4 7l4-4 4 4"/>',
+  wave:'<path d="M2 8h1.5M5 5v6M8 3v10M11 5.5v5M14 8h-1"/>',
+  check:'<path d="M3 8.5l3 3 7-7"/>',
+  plus:'<path d="M8 3v10M3 8h10"/>',
+};
+const ic = (n,cls='') => `<svg class="zi ${cls}" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round">${IC[n]}</svg>`;
+const kb = k => `<span class="zkb">${S.os==='mac'?k:k.replace('⌘','Ctrl+').replace('⇧','Shift+')}</span>`;
+const zav = (p,sz=16,ring) => `<span class="zav" style="width:${sz}px;height:${sz}px;font-size:${sz*.5}px;background:${p.color};${ring?'box-shadow:0 0 0 1.5px var(--z-title),0 0 0 3px '+ring:''}">${p.name[0]}</span>`;
+const zsw = (on,js) => `<button class="zsw ${on?'on':''}" onclick="${js}"></button>`;
+function zframe(left,right,body,{w=1020,h=620,extra=''}={}){
+  const lights = S.os==='mac'?'<div class="lights" style="margin-right:6px"><i></i><i></i><i></i></div>':'<span class="zlogo">R</span>';
+  const caps = S.os==='win'?'<div class="caption" style="margin-left:10px"><span>—</span><span>☐</span><span>✕</span></div>':'';
+  return `<div class="win z" style="width:${w}px;height:${h}px;${extra}"><div class="ztb">${lights}${left}<span style="flex:1"></span>${right}${caps}</div><div class="body">${body}</div></div>`;
+}
+const meP = () => ({...P.me,color:S.avColor,name:S.name||'?'});
+function zStatus(){
+  const q_=q();
+  return `<div class="zstatus"><button class="zb icon ${S.dock!==false?'on':''}" title="Toggle Room panel" onclick="set({dock:S.dock===false})">${ic('panel')}</button>
+  ${S.sharing?`<span class="zlive">${ic('screen')} Sharing</span><span class="zmuted">${srcName()} · ${presetLabel()} · ${q_.res} ${q_.fps}fps</span>`:''}
+  <span style="flex:1"></span>
+  <span class="zmuted" title="Each Viewer gets its own copy">${ic('up')} ${upMbps().toFixed(1)} Mbps · ${S.viewers} Viewers</span>
+  <span class="zmuted" title="Direct to 3 Members, relayed to 1">${ic('wave')} 3 direct · 1 relay</span></div>`;
+}
+function zTitleRoom(){
+  const left = `<button class="zb" onclick="set({menu:!S.menu})">João's Room ${ic('chev')}</button><span class="zmuted sm">${ROOM.length}/8</span>`;
+  const right = `<div class="zstack">${ROOM.filter(id=>id!=='me').map(id=>`<span title="${P[id].name}${P[id].share?' · sharing':''}">${zav(P[id],18,P[id].share?'var(--z-red)':null)}</span>`).join('')}</div>
+    <span class="zdiv"></span>
+    <button class="zb icon ${S.sharing?'live':''}" title="${S.sharing?'Stop sharing':'Share screen'}" onclick="${S.sharing?'set({sharing:false})':"go('source')"}">${ic('screen')}</button>
+    <button class="zb icon" title="Invite" onclick="set({menu:!S.menu})">${ic('person')}</button>
+    <button class="zb icon" title="End Room" onclick="go('home')">${ic('leave')}</button>
+    <span class="zdiv"></span><span title="Profile">${zav(meP(),20)}</span>`;
+  return [left,right];
+}
+function zPanel(){
+  if(S.dock===false) return '';
+  const reqs = S.screen==='admit'?`<div class="zsec">Requests <span class="zcount">${REQS.length}</span></div>${REQS.map(r=>`<div class="zrow">${zav(r)}<span>${r.name}</span>${r.known?'':'<span class="zchip warn">new</span>'}<span style="flex:1"></span><button class="zb icon sm ok" title="Admit">${ic('check')}</button><button class="zb icon sm" title="Deny">${ic('x')}</button></div>`).join('')}`:'';
+  const mem = ROOM.map(id=>{const p=id==='me'?meP():P[id],w=S.watching.includes(id);return `<div class="zrow ${p.share&&w?'sel':''}">${zav(p)}<span>${p.name}</span>${p.owner||id==='me'?'<span class="zmuted sm">owner</span>':''}<span style="flex:1"></span>${p.share?`<span class="zred" title="${p.share.src}">${ic('screen')}</span><button class="zb icon sm" title="${w?'Stop watching':'Watch'}" onclick="toggleWatch('${id}')">${ic(w?'eye':'eyeoff')}</button>`:(id==='me'&&S.sharing?`<span class="zred">${ic('screen')}</span>`:'')}</div>`}).join('');
+  const known = ['marta','pedro'].map(id=>`<div class="zrow">${zav(P[id])}<span class="zmuted">${P[id].name}</span><span style="flex:1"></span><button class="zb sm">Invite</button></div>`).join('');
+  return `<div class="zpanel"><div class="zphead">Room</div>${reqs}<div class="zsec">Members <span class="zcount">${ROOM.length}</span></div>${mem}<div class="zsec">Known Peers</div>${known}
+    <div class="zsec">Invite</div><div style="padding:0 8px" class="col"><div class="zinput mono sm" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${INVITE}</div><div class="row" style="gap:4px"><button class="zb filled sm" style="flex:1">${ic('link')} Copy Invite</button><button class="zb sm" title="Old Invite stops working">Reset</button></div></div></div>`;
+}
+function zPane(id,{active=true,zoomed=false}={}){
+  const p=P[id];
+  return `<div class="zpane ${active?'act':''}"><div class="ztabs"><div class="ztab on">${zav(p,14)}<span>${p.name}'s screen</span><span class="zmuted">${p.share.src.split(' · ')[1]}</span>${p.share.weak?'<span class="zchip warn">weak connection</span>':''}<button class="zb icon xs" onclick="toggleWatch('${id}')">${ic('x')}</button></div><span style="flex:1"></span>
+    <button class="zb icon xs" title="${zoomed?'Unzoom':'Zoom pane'}" onclick="set({focus:'${id}'});go('${zoomed?'room':'full'}')">${ic('zoom')}</button><button class="zb icon xs" title="Pop out" onclick="set({focus:'${id}'});go('popout')">${ic('pop')}</button></div>
+    <div class="zcontent">${scr(id,{nolabel:true,style:'position:absolute;inset:0;border-radius:0;aspect-ratio:auto'})}</div></div>`;
+}
+function zWelcome(inner){
+  return `<div class="zeditor" style="display:grid;place-items:center"><div style="width:380px">${inner}</div></div>`;
+}
+function zItem(icon,label,key,js){return `<button class="zitem" onclick="${js}">${ic(icon)}<span>${label}</span><span style="flex:1"></span>${key?kb(key):''}</button>`}
+function zSourceModal(){
+  if(S.os==='mac') return `<div class="zmodal" style="width:460px"><div class="zmhead">Share screen</div><div style="padding:12px" class="col"><span class="zmuted">macOS picks the display or window. Rudá opens Apple's sharing picker.</span>${zItem('screen','Choose with macOS picker…','↵',"set({src:'d1'})")}<div class="zsec" style="padding:4px 0">Recent</div>${zItem('screen','Built-in Retina','',"set({src:'d1'})")}${zItem('screen','VS Code — ruda','',"set({src:'w1'})")}</div><div class="zmfoot"><span class="zmuted">Source: ${srcName()}</span><span style="flex:1"></span><button class="zb" onclick="go('settings',{stab:'Quality'})">Settings…</button><button class="zb filled" onclick="set({sharing:true});go('room')">Share ${kb('↵')}</button></div></div>`;
+  const row=(x,g)=>`<div class="zpick ${S.src===x.id?'sel':''}" onclick="pickSrc('${x.id}')">${ic('screen')}<span>${x.name}</span><span style="flex:1"></span><span class="zmuted sm">${g}</span></div>`;
+  return `<div class="zmodal" style="width:520px"><div class="zmsearch"><input placeholder="Search displays and windows…"></div><div style="display:grid;grid-template-columns:1fr 200px"><div style="padding:4px;border-right:1px solid var(--z-border-v)">${DISPLAYS.map(x=>row(x,'display')).join('')}${WINDOWS.map(x=>row(x,'window')).join('')}</div><div style="padding:8px"><div class="scr" style="pointer-events:none">${fakeContent([...DISPLAYS,...WINDOWS].find(x=>x.id===S.src).kind)}</div><div class="zmuted sm" style="margin-top:6px">${srcName()}</div></div></div><div class="zmfoot"><span class="zmuted">${presetLabel()} · ${upMbps().toFixed(1)} Mbps up</span><span style="flex:1"></span><button class="zb" onclick="go('settings',{stab:'Quality'})">Settings… ${kb('⌘,')}</button><button class="zb filled" onclick="set({sharing:true});go('room')">${S.sharing?'Switch':'Share'} ${kb('↵')}</button></div></div>`;
+}
+function zSet(label,desc,ctrl){return `<div class="zsetrow"><div style="flex:1"><div>${label}</div>${desc?`<div class="zmuted sm">${desc}</div>`:''}</div>${ctrl}</div>`}
+function zDrop(val,opts,js){return `<select class="zselect" onchange="${js}">${opts.map(o=>`<option ${o==val?'selected':''}>${o}</option>`).join('')}</select>`}
+function zSettingsModal(){
+  const t=S.stab||'Quality', a=S.adv, x=q(), c=(k,v)=>`set({custom:true,adv:{...S.adv,${k}:${v}}})`;
+  const body = {
+    Quality: zSet('Preset','Applies to everyone watching you. Changing an advanced setting makes it Custom.',`<div class="zseg">${Object.keys(PRESETS).map(k=>`<button class="${!S.custom&&S.preset===k?'on':''}" onclick="set({preset:'${k}',custom:false})">${k}</button>`).join('')}${S.custom?'<button class="on">Custom</button>':''}</div>`)
+      + Object.entries(PRESETS).map(([k,v])=>`<div class="zmuted sm" style="padding:2px 0 2px 2px">${k}: ${v.res} · ${v.fps} fps · ${v.mbps} Mbps per Viewer, ${v.blurb.toLowerCase()}</div>`).join('')
+      + zSet('Estimated upload',`${x.mbps} Mbps × ${S.viewers} Viewers${S.audio?' + audio':''}. Measured upload ~40 Mbps.`,`<span class="mono">${upMbps().toFixed(1)} Mbps</span>`),
+    Audio: zSet('Share audio','All apps except Rudá. Off by default.',zsw(S.audio,'set({audio:!S.audio})'))
+      + (S.audio?`<div class="zsec" style="padding:10px 0 4px">Per-app audio</div>${APPS.map(ap=>zSet(`<span class="row" style="gap:8px"><span class="ico" style="background:${ap.c};width:16px;height:16px;font-size:9px;border-radius:4px">${ap.n[0]}</span>${ap.n}${ap.playing?' <span class="zchip ok">playing</span>':''}</span>`,'',ap.self?'<span class="zmuted sm">always excluded</span>':zsw(S.perApp[ap.n],`set({perApp:{...S.perApp,'${ap.n}':!S.perApp['${ap.n}']}})`))).join('')}<div class="zmuted sm">Apps with a window or playing sound.</div>`:''),
+    Advanced: zSet('Resolution','',zDrop(x.res,['720p','1080p','1440p','Native'],c('res','this.value')))
+      + zSet('Frame rate','',zDrop(x.fps,[15,30,60],c('fps','+this.value')))
+      + zSet('Bitrate','0.5–20 Mbps per Viewer',`<span class="row" style="gap:8px"><input type="range" min="0.5" max="20" step="0.5" value="${x.mbps}" oninput="${c('mbps','+this.value')}"><span class="mono" style="width:64px;text-align:right">${x.mbps} Mbps</span></span>`)
+      + zSet('Codec','HEVC needs every Member to hardware-decode it. Kenji can\'t.',`<div class="zseg"><button class="on">H.264</button><button disabled>HEVC</button></div>`)
+      + zSet('Show cursor','',zsw(a.cursor,'set({adv:{...S.adv,cursor:!S.adv.cursor}})')),
+  }[t];
+  return `<div class="zmodal" style="width:640px"><div style="display:grid;grid-template-columns:150px 1fr;min-height:340px"><div class="zsnav"><div class="zsec" style="padding:4px 6px 8px">Share settings</div>${['Quality','Audio','Advanced'].map(k=>`<button class="zitem ${k===t?'sel':''}" onclick="set({stab:'${k}'})">${k}</button>`).join('')}</div><div style="padding:12px 16px;overflow:auto;max-height:460px">${body}</div></div><div class="zmfoot"><button class="zb" onclick="go('source')">← Source: ${srcName()}</button><span style="flex:1"></span><button class="zb" onclick="go('room')">Cancel</button><button class="zb filled" onclick="set({sharing:true});go('room')">${S.sharing?'Apply':'Share'} ${kb('↵')}</button></div></div>`;
+}
+function zAdmitWindow(r,i){
+  return zframe(`<span class="zmuted sm">Rudá</span>`,'',`<div style="padding:12px" class="col"><div class="row">${zav(r,36)}<div style="flex:1"><div><b>${r.name}</b> wants to join</div><div class="zmuted sm">João's Room · ${ROOM.length}/8 ${r.known?'· <span class="zok">Known Peer</span>':'· <span class="zwarn">never met</span>'}</div></div><span class="zmuted sm mono">${countdown(r.left)}</span></div><div class="zinput mono" style="color:var(--z-accent)">${r.fp}</div><div class="zmuted sm">Ask them to read their fingerprint aloud.</div><div class="row" style="gap:6px"><button class="zb filled" style="flex:1">Admit</button><button class="zb" style="flex:1">Deny</button></div></div>`,{w:320,h:196,extra:'border-radius:10px'});
+}
 function A(){
   const sc=S.screen;
-  if(sc==='profile') return frame('Rudá',`<div style="display:grid;place-items:center;height:100%"><div class="card" style="width:380px;padding:24px"><div class="hh" style="text-align:center;margin-bottom:4px">Welcome to Rudá</div><div class="muted" style="text-align:center;margin-bottom:18px">How should others see you?</div>${profileForm()}<div class="row" style="margin-top:16px"><span class="muted sm">Language</span><select style="margin-left:auto"><option>English</option><option>Español</option><option>Português (Brasil)</option></select></div><button class="primary" style="width:100%;margin-top:16px" onclick="go('home')">Continue</button></div></div>`);
-  if(sc==='home'||sc==='joining') return frame('Rudá',`<div class="A"><aside><div class="sec row">${av({...P.me,color:S.avColor,name:S.name})}<b>${S.name}</b><button class="ghost sm" style="margin-left:auto" onclick="go('profile')">Edit</button></div><div class="sec" style="flex:1"><div class="muted sm" style="margin-bottom:6px">KNOWN PEERS</div>${KNOWN.map(id=>`<div class="mem">${av(P[id])}<span>${P[id].name}</span></div>`).join('')}<div class="faint sm" style="margin-top:8px">Peers you've been in a Room with. You can invite them from inside a Room.</div></div></aside>
-    <div class="main" style="display:grid;place-items:center">${sc==='home'?`<div class="col" style="width:420px;gap:16px"><div class="card"><div class="h">Start a Room</div><div class="muted sm" style="margin:4px 0 12px">You'll be the Owner. Up to 8 Members. The Room ends when you leave.</div><button class="primary" onclick="go('room')">Create Room</button></div><div class="card"><div class="h">Join with an Invite</div><div class="muted sm" style="margin:4px 0 12px">Paste a ruda:// Invite, or just click one in any app.</div><div class="row"><input style="flex:1" placeholder="ruda://join/…"><button onclick="go('joining')">Join</button></div></div></div>`
-    :`<div class="card" style="width:420px;text-align:center;padding:26px"><div class="row" style="justify-content:center;margin-bottom:12px">${av(P.me,'lg')}</div><div class="h">Asking João's Room to let you in…</div><div class="muted sm" style="margin:8px 0 14px">The Owner sees your name and this fingerprint. If you're talking, compare it with them:</div><div class="fp" style="font-size:16px">amber · falcon · river · seven</div><div class="faint sm" style="margin:14px 0">Times out in 1:44</div><button onclick="go('home')">Cancel</button></div>`}</div></div>`);
-  // in-Room screens
+  if(sc==='profile') return zframe('<span class="zmuted">Rudá</span>','',zWelcome(`<div class="zbrand">Rudá</div><div class="zmuted" style="margin-bottom:20px">Set up your Profile. It stays on this device.</div><div class="row" style="gap:14px;margin-bottom:14px">${zav(meP(),56)}<div class="col" style="flex:1;gap:6px"><input class="zinput" value="${S.name}" placeholder="Your name" oninput="S.name=this.value"><div class="row" style="gap:4px">${['#74ade8','#a1c181','#dec184','#d07277','#b477cf','#6eb4bf'].map(c=>`<button style="width:16px;height:16px;padding:0;border-radius:50%;background:${c};border:1.5px solid ${S.avColor===c?'#fff':'transparent'}" onclick="set({avColor:'${c}'})"></button>`).join('')}<button class="zb sm">Image…</button></div></div></div>${zSet('Language','Follows the system by default.',zDrop('System (English)',['System (English)','English','Español','Português (Brasil)'],''))}<button class="zb filled" style="width:100%;justify-content:center;margin-top:16px" onclick="go('home')">Continue ${kb('↵')}</button>`),{h:520});
+  if(sc==='home') return zframe('<span class="zmuted">Rudá</span>',`<span title="Profile">${zav(meP(),20)}</span>`,zWelcome(`<div class="zbrand">Rudá</div><div class="zmuted" style="margin-bottom:22px">Peer-to-peer screen sharing</div><div class="zsec" style="padding:0 0 4px">Get started</div>${zItem('plus','Create Room','⌘N',"go('room')")}${zItem('link','Join from Invite…','⌘J',"go('joining')")}${zItem('gear','Edit Profile','⌘,',"go('profile')")}<div class="zsec" style="padding:18px 0 4px">Known Peers</div>${KNOWN.slice(0,4).map(id=>`<div class="zrow" style="padding:3px 6px">${zav(P[id])}<span>${P[id].name}</span><span style="flex:1"></span><span class="zmuted sm">last week</span></div>`).join('')}<div class="zmuted sm" style="margin-top:6px">Clicking a ruda:// Invite anywhere also opens Rudá.</div>`),{h:560});
+  if(sc==='joining') return zframe('<span class="zmuted">Rudá</span>',`<span>${zav(meP(),20)}</span>`,zWelcome(`<div class="row" style="gap:10px;margin-bottom:14px">${zav(meP(),32)}<span class="zmuted">→</span>${zav(P.me,32)}<span class="zmuted">João's Room</span></div><div style="font-size:15px;margin-bottom:6px">Waiting for João to admit you…</div><div class="zmuted sm" style="margin-bottom:10px">João sees your Profile and this fingerprint. Compare it out loud if you want to be sure.</div><div class="zinput mono" style="color:var(--z-accent);margin-bottom:12px">amber · falcon · river · seven</div><div class="row"><span class="zmuted sm mono">1:44 left</span><span style="flex:1"></span><button class="zb" onclick="go('home')">Cancel ${kb('Esc')}</button></div>`),{h:480});
+  // in-Room
+  const [tl,tr]=zTitleRoom();
   const watching=S.watching.filter(id=>P[id].share);
-  const memList = ROOM.map(id=>{const p=P[id],w=S.watching.includes(id);return `<div class="mem">${av(p,'',!!p.share)}<div style="flex:1;min-width:0"><div>${p.name}${p.owner?' <span class="faint sm">Owner</span>':''}${id==='me'?' <span class="faint sm">(you)</span>':''}</div>${p.share?`<div class="faint sm" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${p.share.src}</div>`:''}</div>${p.share?`<button class="sm ${w?'':'primary'}" style="padding:2px 8px" onclick="toggleWatch('${id}')">${w?'Hide':'Watch'}</button>`:''}</div>`}).join('');
-  const side = `<aside><div class="sec"><div class="row"><div class="h">João's Room</div><span class="badge" style="margin-left:auto">${ROOM.length}/8</span></div><div class="row" style="margin-top:8px"><button class="sm" style="flex:1">Copy Invite</button><button class="sm" title="Invite a Known Peer">＋</button><button class="sm ghost" title="Reset Invite">↻</button></div></div><div class="sec" style="flex:1;overflow:auto;padding:6px">${memList}</div></aside>`;
-  let main;
-  if(sc==='full') main = `<div style="position:relative;flex:1">${scr(S.focus,{style:'position:absolute;inset:0;border-radius:0;aspect-ratio:auto',tools:'<button onclick="go(\'viewer\')">Exit fullscreen  Esc</button>'})}</div>`;
-  else main = `<div class="grid" style="grid-template-columns:${grid(watching.length)}">${watching.map(id=>scr(id,{tools:`<button onclick="set({focus:'${id}'});go('full')">⤢</button><button onclick="set({focus:'${id}'});go('popout')">⧉</button>`})).join('')||'<div class="faint" style="padding:40px;text-align:center">Nobody you watch is sharing. Click Watch next to a Member.</div>'}</div>`;
-  const bar = `<div class="bar">${S.sharing?`<span class="badge live">● Sharing</span><span class="sm">${srcName()} · ${presetLabel()}</span><button class="sm" onclick="go('source',{tab:'Source'})">Change</button><button class="sm danger" onclick="set({sharing:false})">Stop</button>`:`<button class="primary" onclick="go('source',{tab:'Source'})">Share screen</button>`}<span style="flex:1"></span><span class="faint sm">${uploadEst()}</span><button class="danger" onclick="go('home')">End Room</button></div>`;
-  let overlay='';
-  if(sc==='admit') overlay = REQS.map((r,i)=>`<div class="card toast" style="top:${14+i*190}px"><div class="row">${av(r)}<div style="flex:1"><b>${r.name}</b> wants to join ${r.known?'<span class="badge ok">✓ Known Peer</span>':'<span class="badge warn">New</span>'}</div><span class="faint sm">${countdown(r.left)}</span></div><div class="muted sm" style="margin:10px 0 4px">Fingerprint (ask them to read theirs):</div><div class="fp">${r.fp}</div><div class="row" style="margin-top:12px"><button class="primary" style="flex:1">Admit</button><button class="danger" style="flex:1">Deny</button></div></div>`).join('');
-  if(sc==='source'||sc==='settings'){
-    const tab = sc==='settings'&&S.tab==='Source'?'Quality':S.tab;
-    const body = {
-      Source: S.os==='mac'?macPickerNote():sourceThumbs('pickSrc'),
-      Quality: `<div class="muted sm" style="margin-bottom:6px">Applies to everyone watching you (one encode).</div>${presetPicker('list')}`,
-      Audio: audioBlock(true),
-      Advanced: advanced(),
-    }[tab];
-    overlay = `<div class="modal-back"><div class="modal"><div class="row" style="padding:14px 16px 6px"><div class="h">Share your screen</div><button class="ghost" style="margin-left:auto" onclick="go('room')">✕</button></div><div class="tabs">${['Source','Quality','Audio','Advanced'].map(t=>`<button class="${t===tab?'on':''}" onclick="set({tab:'${t}',screen:'${t==='Source'?'source':'settings'}'})">${t}</button>`).join('')}</div><div style="padding:16px;min-height:300px">${body}</div><div class="row" style="padding:12px 16px;border-top:1px solid var(--line)"><span class="sm">${uploadEst()}</span><span style="flex:1"></span><button onclick="go('room')">Cancel</button><button class="primary" onclick="set({sharing:true});go('room')">${S.sharing?'Apply':'Start sharing'}</button></div></div></div>`;
-  }
-  const win = frame("João's Room — Rudá",`<div class="A">${side}<div class="main">${main}${bar}</div></div>${overlay}`);
-  if(sc==='popout') return win + frame(`${P[S.focus].name} — ${P[S.focus].share.src.split(' · ')[1]}`, scr(S.focus,{style:'position:absolute;inset:0;border-radius:0;aspect-ratio:auto',tools:'<button>📌 On top</button><button onclick="go(\'viewer\')">Return to Room</button>'}),{w:520,h:360,extra:'margin-top:120px'});
+  let center;
+  if(sc==='full') center = zPane(S.focus,{zoomed:true});
+  else if(!watching.length) center = `<div class="zeditor" style="display:grid;place-items:center"><span class="zmuted">Nobody you watch is sharing. Click ${ic('eyeoff')} next to a Member.</span></div>`;
+  else center = `<div class="zsplits" style="grid-template-columns:${watching.length>1?'1fr 1fr':'1fr'};grid-template-rows:${watching.length>2?'1fr 1fr':'1fr'}">${watching.map((id,i)=>zPane(id,{active:i===0})).join('')}</div>`;
+  const menu = S.menu?`<div class="zmenu" style="left:${S.os==='mac'?86:34}px">${zItem('link','Copy Invite','⌘⇧C','')}${zItem('person','Invite Known Peer…','','')}${zItem('x','Reset Invite','','')}<div class="zsepl"></div>${zItem('leave','End Room','','go(\'home\')')}</div>`:'';
+  let modal='';
+  if(sc==='source') modal=`<div class="zback">${zSourceModal()}</div>`;
+  if(sc==='settings') modal=`<div class="zback">${zSettingsModal()}</div>`;
+  const body = `<div class="zws">${sc==='full'?'':zPanel()}<div class="zcenter">${center}</div></div>${zStatus()}${menu}${modal}`;
+  const win = zframe(tl,tr,`<div class="zroot">${body}</div>`);
+  if(sc==='admit') return win + `<div class="col" style="gap:10px">${REQS.map(zAdmitWindow).join('')}</div>`;
+  if(sc==='popout'){const p=P[S.focus];return win + zframe(`<span class="zmuted sm">${p.name}'s screen — ${p.share.src.split(' · ')[1]}</span>`,`<button class="zb icon xs" title="Always on top">📌</button><button class="zb sm" onclick="go('room')">Return to Room</button>`,scr(S.focus,{nolabel:true,style:'position:absolute;inset:0;border-radius:0;aspect-ratio:auto'}),{w:520,h:340,extra:'margin-top:140px'});}
   return win;
 }
 function pickSrc(id){set({src:id})}
@@ -354,7 +514,7 @@ function C(){
 
 // ---------- render ----------
 const NOTES = {
-  A:'<b>A · Sidebar window.</b> One classic window: Members and Watch toggles in a sidebar, watched Shares in a grid, a toolbar at the bottom. Share setup is a tabbed modal. Admission requests stack as toasts.',
+  A:'<b>A · Zed-style window (picked).</b> Zed collab look: Members as avatars in the title bar (red ring = sharing), a left-docked Room panel, each watched Share is a pane (splits = grid, zoom = fullscreen), a status bar with upload and connection path (direct or relay), a picker-style Source modal, a settings-window modal, and admission as small notification windows.',
   B:'<b>B · Stage-first.</b> Shares fill the window edge to edge; Members, Invite and controls float. Share setup is one bottom sheet: big Source tiles, preset cards, live upload meter, Advanced folded away. Click a Share for fullscreen.',
   C:'<b>C · Compact panel + windows.</b> The main window is a narrow roster. Each Share you watch is its own OS window (pop-out by default); a grid is opt-in. Share setup is a 3-step wizard. Admission is an inline row.',
 };
