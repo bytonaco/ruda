@@ -33,11 +33,11 @@ A Peer that has been admitted to a Room.
 _Avoid_: Participant, user
 
 **Invite**:
-A code or `ruda://` link that the Room Owner sends to someone through another channel so they can ask to join the Room. It is the only way to find a Room.
-_Avoid_: Link, room code, discovery
+A `ruda://` link, or the same text copied, that the Room Owner sends to someone through another channel so they can ask to join the Room. It is the only way to find a Room. Anyone may use it until the Room ends or the Room Owner resets it, and each use still waits for the Room Owner to admit the joiner.
+_Avoid_: Link, room code, discovery, password
 
 **Known Peer**:
-A Peer this device has connected with before, remembered locally so it can be reached again without a new Invite.
+A Peer this device has been in a Room with, remembered locally. A Room Owner can send a Known Peer an Invite directly in the app; joining still needs admission.
 _Avoid_: Friend, contact
 
 ### Sharing
