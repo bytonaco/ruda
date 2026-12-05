@@ -1,0 +1,374 @@
+<!doctype html>
+<!--
+  PROTOTYPE, throw away. Wayfinder ticket: "Prototype the Rudá UI flows" (joaotonaco/ruda#14).
+  Three structurally different UI variants of Rudá, switchable via ?variant=A|B|C and ?screen=<key>.
+  Static HTML mock of a GPUI desktop app. No real capture, network or persistence.
+  Open the file in a browser. Arrow keys cycle variants; the bottom bar picks the flow screen and the OS.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Rudá UI Prototype</title>
+<style>
+:root{
+  --desk:#1b1d22; --win:#22252b; --panel:#2a2e36; --panel2:#323741; --line:#3b414c;
+  --text:#e8eaee; --dim:#9aa1ad; --faint:#6b7280;
+  --accent:#3ddc97; --accent-ink:#06281a; --warn:#f5b84b; --danger:#ff6b6b; --blue:#6aa8ff;
+  --r:10px;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--desk);color:var(--text);font:13px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Inter,sans-serif;min-height:100vh;overflow-x:hidden}
+button{font:inherit;color:inherit;background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer}
+button:hover{filter:brightness(1.15)}
+button.primary{background:var(--accent);color:var(--accent-ink);border-color:transparent;font-weight:600}
+button.danger{background:transparent;color:var(--danger);border-color:#ff6b6b55}
+button.ghost{background:transparent;border-color:transparent;color:var(--dim)}
+button:disabled{opacity:.4;cursor:not-allowed}
+input,select{font:inherit;color:var(--text);background:#1a1d22;border:1px solid var(--line);border-radius:8px;padding:7px 10px}
+input[type=range]{padding:0}
+.stage{padding:28px 16px 140px;display:flex;gap:22px;justify-content:center;align-items:flex-start;flex-wrap:wrap}
+.note{max-width:1100px;margin:0 auto;padding:14px 16px 0;color:var(--faint);font-size:12px}
+.note b{color:var(--dim)}
+/* window chrome */
+.win{background:var(--win);border:1px solid #000;border-radius:12px;box-shadow:0 20px 60px #0008;overflow:hidden;display:flex;flex-direction:column;max-width:100%}
+.os-win .win{border-radius:8px}
+.titlebar{height:34px;flex:none;display:flex;align-items:center;gap:8px;padding:0 12px;background:#1e2126;border-bottom:1px solid #000;color:var(--dim);font-size:12px}
+.lights{display:flex;gap:7px}.lights i{width:12px;height:12px;border-radius:50%;background:#ff5f57}.lights i:nth-child(2){background:#febc2e}.lights i:nth-child(3){background:#28c840}
+.caption{margin-left:auto;display:flex;gap:18px;color:var(--dim)}
+.titlebar .t{flex:1;text-align:center}
+.os-win .titlebar .t{text-align:left}
+.body{flex:1;min-height:0;position:relative}
+/* bits */
+.av{width:30px;height:30px;border-radius:50%;display:inline-grid;place-items:center;font-weight:700;font-size:12px;color:#111;flex:none;position:relative}
+.av.lg{width:64px;height:64px;font-size:22px}.av.xl{width:96px;height:96px;font-size:34px}
+.av .live{position:absolute;right:-2px;bottom:-2px;width:11px;height:11px;border-radius:50%;background:var(--danger);border:2px solid var(--win)}
+.badge{display:inline-flex;align-items:center;gap:4px;font-size:11px;padding:1px 7px;border-radius:99px;background:var(--panel2);color:var(--dim);border:1px solid var(--line)}
+.badge.ok{color:var(--accent);border-color:#3ddc9755}
+.badge.warn{color:var(--warn);border-color:#f5b84b66}
+.badge.live{color:#fff;background:var(--danger);border-color:transparent}
+.fp{font-family:ui-monospace,Menlo,monospace;letter-spacing:.02em;color:var(--blue)}
+.row{display:flex;align-items:center;gap:10px}
+.col{display:flex;flex-direction:column;gap:10px}
+.muted{color:var(--dim)}.faint{color:var(--faint)}.sm{font-size:11.5px}
+.h{font-size:15px;font-weight:650}.hh{font-size:22px;font-weight:700}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:14px}
+.sep{height:1px;background:var(--line);margin:8px 0}
+.seg{display:inline-flex;background:#1a1d22;border:1px solid var(--line);border-radius:9px;padding:3px;gap:3px}
+.seg button{border:0;background:transparent;padding:5px 12px;border-radius:7px;color:var(--dim)}
+.seg button.on{background:var(--panel2);color:var(--text)}
+.toggle{width:34px;height:20px;border-radius:99px;background:#444b57;position:relative;cursor:pointer;flex:none;border:0;padding:0}
+.toggle::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#fff;transition:.15s}
+.toggle.on{background:var(--accent)}.toggle.on::after{left:16px}
+.meter{height:6px;background:#1a1d22;border-radius:99px;overflow:hidden}.meter i{display:block;height:100%;background:var(--accent)}
+.meter.hot i{background:var(--warn)}
+/* fake shared screens */
+.scr{position:relative;border-radius:8px;overflow:hidden;background:#0f1115;aspect-ratio:16/10;cursor:pointer}
+.scr .content{position:absolute;inset:0}
+.scr .lbl{position:absolute;left:8px;bottom:8px;display:flex;gap:6px;align-items:center;background:#000a;padding:3px 8px 3px 4px;border-radius:99px;font-size:11.5px}
+.scr .lbl .av{width:20px;height:20px;font-size:9px}
+.scr .tr{position:absolute;right:8px;top:8px;display:flex;gap:6px}
+.scr .tr button{padding:2px 7px;font-size:11px;background:#000a;border-color:#fff2}
+.k-code{background:#14161b;padding:14px 16px;font:10.5px/1.7 ui-monospace,Menlo,monospace;color:#7d8590}
+.k-code span{display:block;white-space:nowrap}.k-code .a{color:#ff7b72}.k-code .b{color:#79c0ff}.k-code .c{color:#a5d6ff}
+.k-design{background:linear-gradient(135deg,#f3efe6,#e9e1d1)}
+.k-design .f{position:absolute;background:#fff;border-radius:6px;box-shadow:0 2px 8px #0002}
+.k-video{background:radial-gradient(circle at 30% 40%,#ff8a3d,#7b2ff7 60%,#120c2a)}
+.k-sheet{background:#fff;background-image:linear-gradient(#e5e7eb 1px,transparent 1px),linear-gradient(90deg,#e5e7eb 1px,transparent 1px);background-size:44px 18px}
+/* switcher (not part of design) */
+.proto{position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:99;background:#fff;color:#111;border-radius:16px;box-shadow:0 10px 40px #000a;padding:8px 10px;display:flex;flex-direction:column;gap:6px;width:min(980px,calc(100vw - 32px));font:12px/1.3 ui-monospace,Menlo,monospace}
+.proto button{background:#f1f1f1;color:#111;border:1px solid #ddd;padding:3px 9px;border-radius:7px;font:inherit}
+.proto button.on{background:#111;color:#fff;border-color:#111}
+.proto .r{display:flex;gap:5px;align-items:center;flex-wrap:wrap}
+.proto .v{font-weight:700;min-width:210px;text-align:center}
+.proto .tag{background:#ffde59;padding:1px 6px;border-radius:4px;font-weight:700}
+/* variant A */
+.A{display:grid;grid-template-columns:240px 1fr;height:100%}
+.A aside{background:#1e2126;border-right:1px solid #000;display:flex;flex-direction:column;min-height:0}
+.A aside .sec{padding:12px;border-bottom:1px solid var(--line)}
+.A .mem{display:flex;align-items:center;gap:9px;padding:7px 8px;border-radius:8px}
+.A .mem:hover{background:var(--panel)}
+.A .main{display:flex;flex-direction:column;min-width:0}
+.A .grid{flex:1;padding:12px;display:grid;gap:10px;align-content:start}
+.A .bar{display:flex;gap:8px;align-items:center;padding:10px 12px;border-top:1px solid #000;background:#1e2126}
+.modal-back{position:absolute;inset:0;background:#0009;display:grid;place-items:center;z-index:5}
+.modal{width:min(620px,94%);max-height:94%;overflow:auto;background:var(--win);border:1px solid var(--line);border-radius:12px;box-shadow:0 20px 60px #000a}
+.tabs{display:flex;gap:2px;padding:0 14px;border-bottom:1px solid var(--line)}
+.tabs button{border:0;border-bottom:2px solid transparent;border-radius:0;background:transparent;color:var(--dim);padding:10px 10px}
+.tabs button.on{color:var(--text);border-color:var(--accent)}
+.toast{position:absolute;right:14px;top:14px;width:300px;z-index:4;box-shadow:0 10px 30px #000a}
+/* variant B */
+.B{height:100%;background:#0b0c0f;position:relative;overflow:hidden}
+.B .strip{position:absolute;top:12px;left:50%;transform:translateX(-50%);display:flex;gap:-6px;z-index:3;background:#000a;padding:5px 8px;border-radius:99px;align-items:center}
+.B .strip .av{margin-left:-6px;border:2px solid #0b0c0f}.B .strip .av:first-child{margin-left:0}
+.B .dock{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:6px;background:#1c1f25ee;border:1px solid var(--line);padding:6px;border-radius:16px;z-index:3;backdrop-filter:blur(10px)}
+.B .dock button{border-radius:11px;padding:8px 14px}
+.B .tiles{position:absolute;inset:0;display:grid;gap:4px;padding:4px}
+.B .tiles .scr{border-radius:4px;aspect-ratio:auto}
+.sheet{position:absolute;left:0;right:0;bottom:0;max-height:88%;overflow:auto;background:var(--win);border-top:1px solid var(--line);border-radius:16px 16px 0 0;z-index:6;padding:16px 20px 20px;box-shadow:0 -20px 60px #000a}
+.pop{position:absolute;z-index:5;background:var(--win);border:1px solid var(--line);border-radius:12px;box-shadow:0 16px 40px #000c;padding:10px}
+.big3{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}
+.pcard{border:1.5px solid var(--line);border-radius:12px;padding:12px;cursor:pointer;background:var(--panel)}
+.pcard.on{border-color:var(--accent);background:#3ddc9712}
+/* variant C */
+.C{height:100%;display:flex;flex-direction:column}
+.C .hdr{padding:12px 14px;border-bottom:1px solid var(--line)}
+.C .list{flex:1;overflow:auto;padding:6px}
+.C .item{display:flex;gap:10px;align-items:center;padding:9px 8px;border-radius:9px}
+.C .item:hover{background:var(--panel)}
+.C .foot{padding:10px 12px;border-top:1px solid var(--line);display:flex;gap:8px}
+.steps{display:flex;gap:6px;padding:10px 14px 0}
+.steps span{flex:1;height:3px;border-radius:9px;background:var(--line)}.steps span.on{background:var(--accent)}
+.thumbs{display:grid;grid-template-columns:repeat(2,1fr);gap:8px}
+.thumb{border:1.5px solid var(--line);border-radius:9px;padding:6px;cursor:pointer;background:var(--panel)}
+.thumb.on{border-color:var(--accent)}
+.thumb .scr{aspect-ratio:16/10;pointer-events:none}
+.applist .app{display:flex;align-items:center;gap:10px;padding:6px 2px}
+.ico{width:22px;height:22px;border-radius:6px;display:grid;place-items:center;font-size:11px;font-weight:700;color:#111;flex:none}
+@media (max-width:700px){.A{grid-template-columns:1fr}.A aside{display:none}.big3{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="note" id="note"></div>
+<div class="stage" id="stage"></div>
+<div class="proto" id="proto"></div>
+<script>
+// ---------- mock data ----------
+const P = {
+  me:{id:'me',name:'João',color:'#3ddc97',owner:true},
+  ana:{id:'ana',name:'Ana',color:'#ffb86b',share:{src:'Display · Built-in Retina',kind:'code',preset:'Balanced'},known:true},
+  kenji:{id:'kenji',name:'Kenji',color:'#8be9fd',share:{src:'Window · Figma — Landing v3',kind:'design',preset:'Smooth',weak:true},known:true},
+  bia:{id:'bia',name:'Bia',color:'#ff79c6',share:{src:'Window · YouTube — Chrome',kind:'video',preset:'Smooth'},known:true},
+  lucas:{id:'lucas',name:'Lucas',color:'#bd93f9',known:false},
+  marta:{id:'marta',name:'Marta',color:'#f1fa8c',known:true},
+  pedro:{id:'pedro',name:'Pedro',color:'#ff9580',known:true},
+};
+const ROOM = ['me','ana','kenji','bia','lucas'];
+const KNOWN = ['ana','kenji','marta','pedro','bia'];
+const REQS = [
+  {name:'Marta',color:'#f1fa8c',known:true,fp:'amber · falcon · river · seven',left:104},
+  {name:'pc-7f3a',color:'#c0c4cc',known:false,fp:'copper · mango · tundra · lilac',left:31},
+];
+const INVITE = 'ruda://join/k51qzi5uqu5dl…?r=euw1&room=7Q2M&t=9fK2…';
+const PRESETS = {
+  Smooth:{res:'1080p',fps:60,mbps:8,floor:3,blurb:'Fluid motion: video, games, scrolling'},
+  Balanced:{res:'1440p',fps:30,mbps:5,floor:1.5,blurb:'Sharp text for everyday work'},
+  Light:{res:'720p',fps:30,mbps:1.5,floor:0.5,blurb:'Weak or metered connections'},
+};
+const DISPLAYS = [{id:'d1',name:'Built-in Retina',kind:'code'},{id:'d2',name:'LG UltraFine 27"',kind:'sheet'}];
+const WINDOWS = [{id:'w1',name:'VS Code — ruda',kind:'code'},{id:'w2',name:'Figma — Landing v3',kind:'design'},{id:'w3',name:'Chrome — YouTube',kind:'video'},{id:'w4',name:'Numbers — Budget',kind:'sheet'}];
+const APPS = [
+  {n:'Spotify',c:'#1ed760',playing:true},{n:'Google Chrome',c:'#fbbc05',playing:true},{n:'Figma',c:'#a259ff'},
+  {n:'Slack',c:'#e01e5a',playing:true},{n:'Visual Studio Code',c:'#3ea6ff'},{n:'Rudá',c:'#3ddc97',self:true},
+];
+const SCREENS = [
+  ['profile','Profile setup'],['home','Home / join'],['joining','Waiting to be admitted'],['admit','Admission prompt (Owner)'],
+  ['room','Room'],['source','Source picker'],['settings','Share settings'],['viewer','Viewer grid'],['full','Fullscreen'],['popout','Pop-out'],
+];
+const VARIANTS = {A:'Sidebar window',B:'Stage-first',C:'Compact panel + windows'};
+
+// ---------- state ----------
+const url = new URL(location.href);
+const S = {
+  v: url.searchParams.get('variant') || 'A',
+  screen: url.searchParams.get('screen') || 'room',
+  os: url.searchParams.get('os') || 'mac',
+  preset:'Balanced', custom:false, adv:{res:'1440p',fps:30,mbps:5,codec:'H.264',cursor:true},
+  audio:false, perApp:{'Spotify':true,'Google Chrome':true,'Figma':true,'Slack':false,'Visual Studio Code':true},
+  advOpen:false, tab:'Source', src:'d1', watching:['ana','kenji'], focus:'kenji', sharing:false, step:1,
+  viewers:3, name:'João', avColor:'#3ddc97', lang:'English',
+};
+function set(p){Object.assign(S,p);render()}
+function go(screen,p={}){set({screen,...p})}
+
+// ---------- helpers ----------
+const q = () => S.custom ? S.adv : {...PRESETS[S.preset],codec:S.adv.codec,cursor:S.adv.cursor};
+function upMbps(){const x=q();return x.mbps*S.viewers+(S.audio?0.128*S.viewers:0)}
+const presetLabel = () => S.custom ? 'Custom' : S.preset;
+function av(p,cls='',live=false){return `<span class="av ${cls}" style="background:${p.color}">${p.name[0]}${live?'<i class="live"></i>':''}</span>`}
+function tog(on,js){return `<button class="toggle ${on?'on':''}" onclick="${js}"></button>`}
+function fakeContent(kind){
+  if(kind==='code')return `<div class="content k-code"><span><b class="a">pub fn</b> <b class="b">connect</b>(ticket: <b class="c">Invite</b>) {</span><span>&nbsp;&nbsp;let ep = Endpoint::builder()</span><span>&nbsp;&nbsp;&nbsp;&nbsp;.relay_mode(<b class="c">RelayMode::Default</b>)</span><span>&nbsp;&nbsp;&nbsp;&nbsp;.bind().<b class="a">await</b>?;</span><span>&nbsp;&nbsp;<b class="a">let</b> conn = ep.connect(ticket.owner, ALPN)</span><span>&nbsp;&nbsp;&nbsp;&nbsp;.<b class="a">await</b>?;</span><span>}</span></div>`;
+  if(kind==='design')return `<div class="content k-design"><div class="f" style="left:8%;top:12%;width:40%;height:56%"></div><div class="f" style="left:52%;top:12%;width:40%;height:24%;background:#ff8a65"></div><div class="f" style="left:52%;top:42%;width:40%;height:26%"></div><div class="f" style="left:8%;top:74%;width:84%;height:14%;background:#263238"></div></div>`;
+  if(kind==='video')return `<div class="content k-video"></div>`;
+  return `<div class="content k-sheet"></div>`;
+}
+function scr(id,opts={}){
+  const p=P[id],s=p.share;
+  return `<div class="scr" style="${opts.style||''}" onclick="${opts.click||''}">${fakeContent(s.kind)}
+    ${opts.nolabel?'':`<div class="lbl">${av(p)}<span>${p.name}</span><span class="faint">${s.src.split(' · ')[1]}</span>${s.weak?'<span class="badge warn">weak connection</span>':''}</div>`}
+    ${opts.tools?`<div class="tr">${opts.tools}</div>`:''}</div>`;
+}
+function frame(title,body,{w=980,h=600,extra=''}={}){
+  const chrome = S.os==='mac'
+    ? `<div class="lights"><i></i><i></i><i></i></div><div class="t">${title}</div><div style="width:50px"></div>`
+    : `<div class="t">${title}</div><div class="caption"><span>—</span><span>☐</span><span>✕</span></div>`;
+  return `<div class="win" style="width:${w}px;height:${h}px;${extra}"><div class="titlebar">${chrome}</div><div class="body">${body}</div></div>`;
+}
+function grid(n){return n<=1?'1fr':n<=4?'repeat(2,1fr)':'repeat(3,1fr)'}
+function sharers(){return ROOM.filter(id=>P[id].share)}
+function countdown(sec){return `${Math.floor(sec/60)}:${String(sec%60).padStart(2,'0')}`}
+
+// ---------- shared settings blocks (content only; each variant lays them out its own way) ----------
+function presetPicker(style){
+  return Object.entries(PRESETS).map(([k,v])=>{
+    const on=!S.custom&&S.preset===k;
+    if(style==='cards') return `<div class="pcard ${on?'on':''}" onclick="set({preset:'${k}',custom:false})"><div class="h">${k}${k==='Balanced'?' <span class="badge">default</span>':''}</div><div class="hh" style="font-size:17px;margin:4px 0">${v.res} · ${v.fps} fps</div><div class="muted sm">${v.blurb}</div><div class="faint sm" style="margin-top:6px">${v.mbps} Mbps per Viewer</div></div>`;
+    return `<label class="row" style="padding:7px 0;cursor:pointer"><input type="radio" ${on?'checked':''} onclick="set({preset:'${k}',custom:false})"><div style="flex:1"><b>${k}</b> <span class="muted">${v.res} · ${v.fps} fps</span><div class="faint sm">${v.blurb}</div></div><span class="faint sm">${v.mbps} Mbps</span></label>`;
+  }).join('') + (S.custom?`<div class="muted sm" style="margin-top:6px">Preset: <b>Custom</b> (advanced settings changed). <a href="#" style="color:var(--accent)" onclick="set({custom:false});return false">Reset to ${S.preset}</a></div>`:'');
+}
+function advanced(){
+  const a=S.adv, c=(k,v)=>`set({custom:true,adv:{...S.adv,${k}:${v}}})`;
+  return `<div class="col">
+    <div class="row"><span style="width:110px" class="muted">Resolution</span><select onchange="${c('res','this.value')}">${['720p','1080p','1440p','Native'].map(r=>`<option ${q().res===r?'selected':''}>${r}</option>`).join('')}</select></div>
+    <div class="row"><span style="width:110px" class="muted">Frame rate</span><div class="seg">${[15,30,60].map(f=>`<button class="${q().fps===f?'on':''}" onclick="${c('fps',f)}">${f}</button>`).join('')}</div></div>
+    <div class="row"><span style="width:110px" class="muted">Bitrate</span><input type="range" min="0.5" max="20" step="0.5" value="${q().mbps}" oninput="${c('mbps','+this.value')}" style="flex:1"><span style="width:70px;text-align:right">${q().mbps} Mbps</span></div>
+    <div class="row"><span style="width:110px" class="muted">Codec</span><div class="seg"><button class="on">H.264</button><button disabled title="Kenji's device can't hardware-decode HEVC">HEVC</button></div><span class="faint sm">HEVC needs every Member to decode it (Kenji can't)</span></div>
+    <div class="row"><span style="width:110px" class="muted">Show cursor</span>${tog(a.cursor,`set({adv:{...S.adv,cursor:!S.adv.cursor}})`)}</div>
+  </div>`;
+}
+function audioBlock(showApps){
+  return `<div class="row"><div style="flex:1"><b>Share audio</b><div class="faint sm">All apps except Rudá. Off by default.</div></div>${tog(S.audio,'set({audio:!S.audio})')}</div>
+  ${showApps&&S.audio?`<div class="applist" style="margin-top:8px">${APPS.map(a=>`<div class="app"><span class="ico" style="background:${a.c}">${a.n[0]}</span><span style="flex:1">${a.n} ${a.playing?'<span class="badge ok">♪ playing</span>':''}</span>${a.self?'<span class="faint sm">always excluded</span>':tog(S.perApp[a.n],`set({perApp:{...S.perApp,'${a.n}':!S.perApp['${a.n}']}})`)}</div>`).join('')}<div class="faint sm">Lists apps with a window or playing sound.</div></div>`:''}`;
+}
+function uploadEst(style){
+  const m=upMbps(), pct=Math.min(100,m/40*100);
+  if(style==='meter') return `<div class="col" style="gap:6px"><div class="row"><span class="muted">Upload</span><span style="margin-left:auto"><b>${m.toFixed(1)} Mbps</b> <span class="faint">for ${S.viewers} Viewers</span></span></div><div class="meter ${m>25?'hot':''}"><i style="width:${pct}%"></i></div><div class="faint sm">Each Viewer gets its own copy (${q().mbps} Mbps × ${S.viewers}). Your measured upload: ~40 Mbps.</div></div>`;
+  return `<span class="muted">Est. upload</span> <b>${m.toFixed(1)} Mbps</b> <span class="faint">(${q().mbps} × ${S.viewers} Viewers${S.audio?' + audio':''})</span>`;
+}
+function sourceThumbs(pick){
+  const t=(x)=>`<div class="thumb ${S.src===x.id?'on':''}" onclick="${pick}('${x.id}')"><div class="scr">${fakeContent(x.kind)}</div><div class="sm" style="margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${x.name}</div></div>`;
+  return `<div class="muted sm" style="margin:2px 0 6px">Displays</div><div class="thumbs">${DISPLAYS.map(t).join('')}</div>
+  <div class="muted sm" style="margin:12px 0 6px">Windows</div><div class="thumbs">${WINDOWS.map(t).join('')}</div>`;
+}
+function macPickerNote(){
+  return `<div class="card" style="border-style:dashed"><div class="row"><span class="badge">macOS</span><b>Source comes from the system picker</b></div><div class="muted sm" style="margin:6px 0 10px">Rudá opens Apple's content-sharing picker (avoids the monthly re-consent). Its look is Apple's, not ours.</div><button class="primary" onclick="set({src:'d1'})">Choose display or window…</button> <span class="faint sm">Current: ${srcName()}</span></div>`;
+}
+function srcName(){return [...DISPLAYS,...WINDOWS].find(x=>x.id===S.src)?.name}
+function profileForm(compact){
+  const colors=['#3ddc97','#ffb86b','#8be9fd','#ff79c6','#bd93f9','#f1fa8c'];
+  return `<div class="col" style="align-items:${compact?'stretch':'center'};gap:14px">
+    <div class="row" style="justify-content:center"><span class="av ${compact?'lg':'xl'}" style="background:${S.avColor}">${(S.name||'?')[0]}</span></div>
+    <div class="row" style="justify-content:center;gap:6px">${colors.map(c=>`<button style="width:22px;height:22px;padding:0;border-radius:50%;background:${c};border:2px solid ${S.avColor===c?'#fff':'transparent'}" onclick="set({avColor:'${c}'})"></button>`).join('')}<button class="sm">Image…</button></div>
+    <input value="${S.name}" placeholder="Your name" oninput="S.name=this.value" style="text-align:center;min-width:240px">
+    <div class="faint sm" style="text-align:center">Only stored on this device. Others see it when you join a Room.</div>
+  </div>`;
+}
+
+// =====================================================================
+// VARIANT A: classic sidebar window. Members left, watched Shares grid, toolbar bottom.
+// Settings in a tabbed modal; admission as a toast.
+// =====================================================================
+function A(){
+  const sc=S.screen;
+  if(sc==='profile') return frame('Rudá',`<div style="display:grid;place-items:center;height:100%"><div class="card" style="width:380px;padding:24px"><div class="hh" style="text-align:center;margin-bottom:4px">Welcome to Rudá</div><div class="muted" style="text-align:center;margin-bottom:18px">How should others see you?</div>${profileForm()}<div class="row" style="margin-top:16px"><span class="muted sm">Language</span><select style="margin-left:auto"><option>English</option><option>Español</option><option>Português (Brasil)</option></select></div><button class="primary" style="width:100%;margin-top:16px" onclick="go('home')">Continue</button></div></div>`);
+  if(sc==='home'||sc==='joining') return frame('Rudá',`<div class="A"><aside><div class="sec row">${av({...P.me,color:S.avColor,name:S.name})}<b>${S.name}</b><button class="ghost sm" style="margin-left:auto" onclick="go('profile')">Edit</button></div><div class="sec" style="flex:1"><div class="muted sm" style="margin-bottom:6px">KNOWN PEERS</div>${KNOWN.map(id=>`<div class="mem">${av(P[id])}<span>${P[id].name}</span></div>`).join('')}<div class="faint sm" style="margin-top:8px">Peers you've been in a Room with. You can invite them from inside a Room.</div></div></aside>
+    <div class="main" style="display:grid;place-items:center">${sc==='home'?`<div class="col" style="width:420px;gap:16px"><div class="card"><div class="h">Start a Room</div><div class="muted sm" style="margin:4px 0 12px">You'll be the Owner. Up to 8 Members. The Room ends when you leave.</div><button class="primary" onclick="go('room')">Create Room</button></div><div class="card"><div class="h">Join with an Invite</div><div class="muted sm" style="margin:4px 0 12px">Paste a ruda:// Invite, or just click one in any app.</div><div class="row"><input style="flex:1" placeholder="ruda://join/…"><button onclick="go('joining')">Join</button></div></div></div>`
+    :`<div class="card" style="width:420px;text-align:center;padding:26px"><div class="row" style="justify-content:center;margin-bottom:12px">${av(P.me,'lg')}</div><div class="h">Asking João's Room to let you in…</div><div class="muted sm" style="margin:8px 0 14px">The Owner sees your name and this fingerprint. If you're talking, compare it with them:</div><div class="fp" style="font-size:16px">amber · falcon · river · seven</div><div class="faint sm" style="margin:14px 0">Times out in 1:44</div><button onclick="go('home')">Cancel</button></div>`}</div></div>`);
+  // in-Room screens
+  const watching=S.watching.filter(id=>P[id].share);
+  const memList = ROOM.map(id=>{const p=P[id],w=S.watching.includes(id);return `<div class="mem">${av(p,'',!!p.share)}<div style="flex:1;min-width:0"><div>${p.name}${p.owner?' <span class="faint sm">Owner</span>':''}${id==='me'?' <span class="faint sm">(you)</span>':''}</div>${p.share?`<div class="faint sm" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${p.share.src}</div>`:''}</div>${p.share?`<button class="sm ${w?'':'primary'}" style="padding:2px 8px" onclick="toggleWatch('${id}')">${w?'Hide':'Watch'}</button>`:''}</div>`}).join('');
+  const side = `<aside><div class="sec"><div class="row"><div class="h">João's Room</div><span class="badge" style="margin-left:auto">${ROOM.length}/8</span></div><div class="row" style="margin-top:8px"><button class="sm" style="flex:1">Copy Invite</button><button class="sm" title="Invite a Known Peer">＋</button><button class="sm ghost" title="Reset Invite">↻</button></div></div><div class="sec" style="flex:1;overflow:auto;padding:6px">${memList}</div></aside>`;
+  let main;
+  if(sc==='full') main = `<div style="position:relative;flex:1">${scr(S.focus,{style:'position:absolute;inset:0;border-radius:0;aspect-ratio:auto',tools:'<button onclick="go(\'viewer\')">Exit fullscreen  Esc</button>'})}</div>`;
+  else main = `<div class="grid" style="grid-template-columns:${grid(watching.length)}">${watching.map(id=>scr(id,{tools:`<button onclick="set({focus:'${id}'});go('full')">⤢</button><button onclick="set({focus:'${id}'});go('popout')">⧉</button>`})).join('')||'<div class="faint" style="padding:40px;text-align:center">Nobody you watch is sharing. Click Watch next to a Member.</div>'}</div>`;
+  const bar = `<div class="bar">${S.sharing?`<span class="badge live">● Sharing</span><span class="sm">${srcName()} · ${presetLabel()}</span><button class="sm" onclick="go('source',{tab:'Source'})">Change</button><button class="sm danger" onclick="set({sharing:false})">Stop</button>`:`<button class="primary" onclick="go('source',{tab:'Source'})">Share screen</button>`}<span style="flex:1"></span><span class="faint sm">${uploadEst()}</span><button class="danger" onclick="go('home')">End Room</button></div>`;
+  let overlay='';
+  if(sc==='admit') overlay = REQS.map((r,i)=>`<div class="card toast" style="top:${14+i*190}px"><div class="row">${av(r)}<div style="flex:1"><b>${r.name}</b> wants to join ${r.known?'<span class="badge ok">✓ Known Peer</span>':'<span class="badge warn">New</span>'}</div><span class="faint sm">${countdown(r.left)}</span></div><div class="muted sm" style="margin:10px 0 4px">Fingerprint (ask them to read theirs):</div><div class="fp">${r.fp}</div><div class="row" style="margin-top:12px"><button class="primary" style="flex:1">Admit</button><button class="danger" style="flex:1">Deny</button></div></div>`).join('');
+  if(sc==='source'||sc==='settings'){
+    const tab = sc==='settings'&&S.tab==='Source'?'Quality':S.tab;
+    const body = {
+      Source: S.os==='mac'?macPickerNote():sourceThumbs('pickSrc'),
+      Quality: `<div class="muted sm" style="margin-bottom:6px">Applies to everyone watching you (one encode).</div>${presetPicker('list')}`,
+      Audio: audioBlock(true),
+      Advanced: advanced(),
+    }[tab];
+    overlay = `<div class="modal-back"><div class="modal"><div class="row" style="padding:14px 16px 6px"><div class="h">Share your screen</div><button class="ghost" style="margin-left:auto" onclick="go('room')">✕</button></div><div class="tabs">${['Source','Quality','Audio','Advanced'].map(t=>`<button class="${t===tab?'on':''}" onclick="set({tab:'${t}',screen:'${t==='Source'?'source':'settings'}'})">${t}</button>`).join('')}</div><div style="padding:16px;min-height:300px">${body}</div><div class="row" style="padding:12px 16px;border-top:1px solid var(--line)"><span class="sm">${uploadEst()}</span><span style="flex:1"></span><button onclick="go('room')">Cancel</button><button class="primary" onclick="set({sharing:true});go('room')">${S.sharing?'Apply':'Start sharing'}</button></div></div></div>`;
+  }
+  const win = frame("João's Room — Rudá",`<div class="A">${side}<div class="main">${main}${bar}</div></div>${overlay}`);
+  if(sc==='popout') return win + frame(`${P[S.focus].name} — ${P[S.focus].share.src.split(' · ')[1]}`, scr(S.focus,{style:'position:absolute;inset:0;border-radius:0;aspect-ratio:auto',tools:'<button>📌 On top</button><button onclick="go(\'viewer\')">Return to Room</button>'}),{w:520,h:360,extra:'margin-top:120px'});
+  return win;
+}
+function pickSrc(id){set({src:id})}
+function toggleWatch(id){const w=S.watching.includes(id)?S.watching.filter(x=>x!==id):[...S.watching,id];set({watching:w})}
+
+// =====================================================================
+// VARIANT B: stage-first. Shares fill the window edge to edge, everything else floats.
+// Members are an avatar strip; settings are a bottom sheet with big preset cards and a live upload meter.
+// =====================================================================
+function B(){
+  const sc=S.screen;
+  if(sc==='profile') return frame('',`<div style="display:grid;place-items:center;height:100%;background:radial-gradient(circle at 50% 30%,#2c3340,#16181d)"><div class="col" style="align-items:center;gap:18px"><div class="hh">Hi. Who's sharing?</div>${profileForm()}<button class="primary" style="padding:10px 30px" onclick="go('home')">Let's go →</button><span class="faint sm">Language follows your system · <a href="#" style="color:var(--dim)">change</a></span></div></div>`);
+  if(sc==='home') return frame('',`<div style="display:grid;place-items:center;height:100%;background:radial-gradient(circle at 50% 30%,#2c3340,#16181d)"><div class="col" style="align-items:center;gap:22px;width:520px"><div class="hh" style="font-size:28px">Rudá</div><div class="row" style="width:100%;background:#0006;border:1px solid var(--line);border-radius:14px;padding:6px"><input style="flex:1;border:0;background:transparent;font-size:15px" placeholder="Paste an Invite to join…"><button onclick="go('joining')">Join</button></div><div class="faint">or</div><button class="primary" style="padding:12px 34px;font-size:15px;border-radius:12px" onclick="go('room')">Start a Room</button><div class="col" style="align-items:center;gap:8px;margin-top:20px"><span class="faint sm">Recently with</span><div class="row">${KNOWN.map(id=>`<div class="col" style="align-items:center;gap:4px">${av(P[id],'lg')}<span class="sm muted">${P[id].name}</span></div>`).join('')}</div></div></div></div>`);
+  if(sc==='joining') return frame('',`<div style="display:grid;place-items:center;height:100%;background:#0b0c0f"><div class="col" style="align-items:center;gap:14px;text-align:center"><div class="row">${av(P.me,'xl')}<span class="hh faint">···</span><span class="av xl" style="background:#3ddc97">J</span></div><div class="hh">Waiting for João to let you in</div><div class="fp" style="font-size:20px">amber · falcon · river · seven</div><div class="muted sm" style="max-width:360px">João sees these same four words. Say them out loud if you want to be sure it's you.</div><button onclick="go('home')">Cancel · 1:44</button></div></div>`);
+  const watching=S.watching.filter(id=>P[id].share);
+  const strip = `<div class="strip">${ROOM.map(id=>av(P[id],'',!!P[id].share)).join('')}<span class="sm muted" style="margin:0 6px 0 8px">${ROOM.length}/8</span><button class="sm" style="padding:2px 9px;border-radius:99px" onclick="set({pop:S.pop==='members'?null:'members'})">Members</button></div>`;
+  let tiles;
+  if(sc==='full') tiles = `<div class="tiles">${scr(S.focus,{tools:'<button onclick="go(\'viewer\')">Esc</button>'})}</div>`;
+  else tiles = `<div class="tiles" style="grid-template-columns:${grid(watching.length)}">${watching.map(id=>scr(id,{click:`set({focus:'${id}'});go('full')`,tools:`<button onclick="event.stopPropagation();set({focus:'${id}'});go('popout')">⧉</button>`})).join('')}</div>`;
+  const dock = sc==='full'?'':`<div class="dock">${S.sharing?`<button class="danger" onclick="set({sharing:false})">● Stop sharing</button><button onclick="go('settings')">${presetLabel()} ▾</button>`:`<button class="primary" onclick="go('source')">Share screen</button>`}<button onclick="set({pop:S.pop==='invite'?null:'invite'})">Invite</button><button onclick="set({pop:S.pop==='members'?null:'members'})">${ROOM.length} Members</button><button class="danger" onclick="go('home')">End</button></div>`;
+  let over='';
+  if(S.pop==='members'&&sc!=='full') over += `<div class="pop" style="top:56px;left:50%;transform:translateX(-50%);width:300px">${ROOM.map(id=>{const p=P[id],w=S.watching.includes(id);return `<div class="row" style="padding:6px">${av(p,'',!!p.share)}<span style="flex:1">${p.name}${p.owner?' <span class="faint sm">Owner</span>':''}</span>${p.share?`<button class="sm" onclick="toggleWatch('${id}')">${w?'👁 Watching':'Watch'}</button>`:'<span class="faint sm">watching</span>'}</div>`}).join('')}</div>`;
+  if(S.pop==='invite'&&sc!=='full') over += `<div class="pop" style="bottom:72px;left:50%;transform:translateX(-50%);width:360px"><div class="h" style="margin-bottom:8px">Invite people</div><div class="row"><input style="flex:1" readonly value="${INVITE}"><button class="primary">Copy</button></div><div class="faint sm" style="margin:8px 0">Anyone with this can ask to join. You admit each one.</div><div class="muted sm" style="margin-bottom:4px">Or ring a Known Peer:</div><div class="row">${['marta','pedro'].map(id=>`<button class="row sm">${av(P[id])}${P[id].name}</button>`).join('')}</div><button class="ghost sm" style="margin-top:8px">Reset Invite</button></div>`;
+  if(sc==='admit') over += `<div class="pop" style="top:60px;left:50%;transform:translateX(-50%);width:440px;padding:16px">${REQS.map((r,i)=>`${i?'<div class="sep"></div>':''}<div class="row">${av(r,'lg')}<div style="flex:1"><div class="h">${r.name} ${r.known?'<span class="badge ok">✓ Known Peer</span>':'<span class="badge warn">Never met</span>'}</div><div class="fp" style="margin-top:4px">${r.fp}</div></div></div><div class="row" style="margin:10px 0 4px"><button class="primary" style="flex:1">Let in</button><button style="flex:1">Not now</button><span class="faint sm">${countdown(r.left)}</span></div>`).join('')}</div>`;
+  if(sc==='source'||sc==='settings'){
+    const srcPart = S.os==='mac'?macPickerNote():`<div style="display:grid;grid-template-columns:repeat(6,1fr);gap:8px">${[...DISPLAYS,...WINDOWS].map(x=>`<div class="thumb ${S.src===x.id?'on':''}" onclick="pickSrc('${x.id}')"><div class="scr">${fakeContent(x.kind)}</div><div class="sm" style="margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${x.name}</div></div>`).join('')}</div>`;
+    over += `<div style="position:absolute;inset:0;background:#0007;z-index:5" onclick="go('room')"></div><div class="sheet"><div class="row" style="margin-bottom:12px"><div class="h">What do you want to share?</div><span style="flex:1"></span><button class="ghost" onclick="go('room')">✕</button></div>${srcPart}<div class="h" style="margin:18px 0 10px">How should it look?</div><div class="big3">${presetPicker('cards')}</div><div style="margin-top:14px">${uploadEst('meter')}</div><div class="card" style="margin-top:14px">${audioBlock(false)}</div><button class="ghost" style="margin-top:10px;padding-left:0" onclick="set({advOpen:!S.advOpen})">${S.advOpen?'▾':'▸'} Advanced</button>${S.advOpen?`<div class="card col">${advanced()}<div class="sep"></div><b class="sm">Per-app audio</b>${S.audio?audioBlock(true):'<span class="faint sm">Turn on Share audio to pick apps.</span>'}</div>`:''}<div class="row" style="margin-top:16px"><span style="flex:1"></span><button class="primary" style="padding:10px 28px" onclick="set({sharing:true});go('room')">${S.sharing?'Apply':'Start sharing'}</button></div></div>`;
+  }
+  const win = frame('',`<div class="B">${tiles}${sc==='full'?'':strip}${dock}${over}</div>`,{h:620});
+  if(sc==='popout') return win + frame(P[S.focus].name, scr(S.focus,{style:'position:absolute;inset:0;border-radius:0;aspect-ratio:auto'}),{w:460,h:300,extra:'margin-top:200px'});
+  return win;
+}
+
+// =====================================================================
+// VARIANT C: compact panel. The main window is a narrow list (like a call roster).
+// Every Share you watch opens as its own OS window; "grid" is an opt-in combined window.
+// Share setup is a 3-step wizard inside the panel; admission is an inline row.
+// =====================================================================
+function C(){
+  const sc=S.screen;
+  const panel=(title,body,h=600)=>frame(title,`<div class="C">${body}</div>`,{w:340,h});
+  if(sc==='profile') return panel('Rudá',`<div class="hdr"><div class="h">Set up your Profile</div></div><div style="padding:20px;flex:1">${profileForm(true)}<div class="row" style="margin-top:14px"><span class="muted sm">Language</span><select style="margin-left:auto"><option>English</option><option>Español</option><option>Português (Brasil)</option></select></div></div><div class="foot"><button class="primary" style="flex:1" onclick="go('home')">Done</button></div>`);
+  if(sc==='home') return panel('Rudá',`<div class="hdr row">${av({...P.me,color:S.avColor,name:S.name})}<b>${S.name}</b><button class="ghost sm" style="margin-left:auto" onclick="go('profile')">⚙</button></div><div style="padding:12px" class="col"><button class="primary" onclick="go('room')">New Room</button><div class="row"><input style="flex:1;min-width:0" placeholder="Paste Invite"><button onclick="go('joining')">Join</button></div></div><div class="muted sm" style="padding:6px 14px">KNOWN PEERS</div><div class="list">${KNOWN.map(id=>`<div class="item">${av(P[id])}<span style="flex:1">${P[id].name}</span><span class="faint sm">last week</span></div>`).join('')}</div>`);
+  if(sc==='joining') return panel('Rudá',`<div style="padding:28px 18px;text-align:center" class="col"><div class="row" style="justify-content:center">${av(P.me,'lg')}</div><b>Waiting for João's Room…</b><div class="muted sm">Owner sees your fingerprint:</div><div class="fp">amber · falcon · river · seven</div><div class="faint sm">1:44 left</div><button onclick="go('home')">Cancel</button></div>`,360);
+  // wizard
+  if(sc==='source'||sc==='settings'){
+    const step = sc==='source'?1:Math.max(2,S.step);
+    const bodies = {
+      1: S.os==='mac'?macPickerNote():sourceThumbs('pickSrc'),
+      2: `${presetPicker('list')}<button class="ghost sm" style="padding-left:0;margin-top:6px" onclick="set({advOpen:!S.advOpen})">${S.advOpen?'▾':'▸'} Advanced</button>${S.advOpen?advanced():''}`,
+      3: audioBlock(true),
+    };
+    return panel('Share screen',`<div class="steps"><span class="on"></span><span class="${step>=2?'on':''}"></span><span class="${step>=3?'on':''}"></span></div><div class="hdr" style="border:0"><div class="faint sm">Step ${step} of 3</div><div class="h">${['','Pick a Source','Pick quality','Audio'][step]}</div></div><div style="flex:1;overflow:auto;padding:0 14px 14px">${bodies[step]}</div><div style="padding:8px 14px;border-top:1px solid var(--line)" class="sm">${uploadEst()}</div><div class="foot">${step>1?`<button onclick="set({step:${step-1},screen:'${step-1===1?'source':'settings'}'})">Back</button>`:`<button onclick="go('room')">Cancel</button>`}<span style="flex:1"></span>${step<3?`<button class="primary" onclick="set({step:${step+1},screen:'settings'})">Next</button>`:`<button class="primary" onclick="set({sharing:true,step:1});go('room')">Start sharing</button>`}</div>`,620);
+  }
+  const reqRows = sc==='admit'?REQS.map(r=>`<div class="item" style="background:#3ddc9710;border:1px solid #3ddc9744;margin-bottom:6px;flex-wrap:wrap">${av(r)}<div style="flex:1"><b>${r.name}</b> ${r.known?'<span class="badge ok">Known</span>':'<span class="badge warn">New</span>'}<div class="fp sm">${r.fp}</div></div><span class="faint sm">${countdown(r.left)}</span><div class="row" style="width:100%"><button class="primary sm" style="flex:1">Admit</button><button class="danger sm" style="flex:1">Deny</button></div></div>`).join(''):'';
+  const rows = ROOM.map(id=>{const p=P[id],w=S.watching.includes(id);return `<div class="item">${av(p,'',!!p.share)}<div style="flex:1;min-width:0"><div>${p.name}${p.owner?' <span class="faint sm">Owner</span>':''}</div>${p.share?`<div class="faint sm" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${p.share.src} · ${p.share.preset}</div>`:`<div class="faint sm">${id==='me'?(S.sharing?'Sharing '+srcName():'you'):'watching'}</div>`}</div>${p.share?`<button class="sm ${w?'':'primary'}" onclick="toggleWatch('${id}')">${w?'Open':'Watch'}</button>`:''}</div>`}).join('');
+  const roomPanel = panel("João's Room",`<div class="hdr"><div class="row"><span class="h">João's Room</span><span class="badge" style="margin-left:auto">${ROOM.length}/8</span></div><div class="row" style="margin-top:8px"><button class="sm" style="flex:1">Copy Invite</button><button class="sm">Invite Known Peer</button></div></div><div class="list">${reqRows}${rows}</div><div class="foot">${S.sharing?`<button class="danger" style="flex:1" onclick="set({sharing:false})">● Stop sharing</button><button onclick="go('settings',{step:2})">${presetLabel()}</button>`:`<button class="primary" style="flex:1" onclick="go('source')">Share screen</button>`}<button class="danger" onclick="go('home')">End</button></div>`);
+  const watching=S.watching.filter(id=>P[id].share);
+  let wins='';
+  if(sc==='viewer') wins = frame('Rudá — Grid',`<div style="display:grid;gap:6px;padding:6px;grid-template-columns:${grid(watching.length)}">${watching.map(id=>scr(id,{tools:`<button onclick="set({focus:'${id}'});go('full')">⤢</button>`})).join('')}</div>`,{w:640,h:300});
+  else if(sc==='full') return frame(`${P[S.focus].name} — fullscreen`, scr(S.focus,{style:'position:absolute;inset:0;border-radius:0;aspect-ratio:auto',tools:'<button onclick="go(\'room\')">Esc</button>'}),{w:1000,h:600});
+  else wins = `<div class="col" style="gap:16px">${watching.map((id,i)=>frame(`${P[id].name} — ${P[id].share.src.split(' · ')[1]}`, scr(id,{style:'position:absolute;inset:0;border-radius:0;aspect-ratio:auto',tools:`<button onclick="set({focus:'${id}'});go('full')">⤢</button><button>📌</button>`}),{w:sc==='popout'&&i?380:560,h:sc==='popout'&&i?240:340})).join('')}${watching.length>1?'<button class="sm" style="align-self:flex-start" onclick="go(\'viewer\')">Combine into one grid window</button>':''}</div>`;
+  return roomPanel + wins;
+}
+
+// ---------- render ----------
+const NOTES = {
+  A:'<b>A · Sidebar window.</b> One classic window: Members and Watch toggles in a sidebar, watched Shares in a grid, a toolbar at the bottom. Share setup is a tabbed modal. Admission requests stack as toasts.',
+  B:'<b>B · Stage-first.</b> Shares fill the window edge to edge; Members, Invite and controls float. Share setup is one bottom sheet: big Source tiles, preset cards, live upload meter, Advanced folded away. Click a Share for fullscreen.',
+  C:'<b>C · Compact panel + windows.</b> The main window is a narrow roster. Each Share you watch is its own OS window (pop-out by default); a grid is opt-in. Share setup is a 3-step wizard. Admission is an inline row.',
+};
+function render(){
+  const u=new URL(location.href);u.searchParams.set('variant',S.v);u.searchParams.set('screen',S.screen);u.searchParams.set('os',S.os);history.replaceState(null,'',u);
+  document.body.className = S.os==='win'?'os-win':'';
+  document.getElementById('note').innerHTML = NOTES[S.v] + ` <span>Mock data: you are João (Owner); Ana, Kenji and Bia are sharing; your Share would go to ${S.viewers} Viewers.</span>`;
+  document.getElementById('stage').innerHTML = ({A,B,C})[S.v]();
+  const keys=Object.keys(VARIANTS);
+  document.getElementById('proto').innerHTML = `<div class="r"><span class="tag">PROTOTYPE</span><button onclick="cycle(-1)">←</button><span class="v">${S.v} (${VARIANTS[S.v]})</span><button onclick="cycle(1)">→</button><span style="flex:1"></span>OS <button class="${S.os==='mac'?'on':''}" onclick="set({os:'mac'})">macOS</button><button class="${S.os==='win'?'on':''}" onclick="set({os:'win'})">Windows</button> <button class="${S.sharing?'on':''}" onclick="set({sharing:!S.sharing})">I'm sharing</button></div><div class="r">${SCREENS.map(([k,l])=>`<button class="${S.screen===k?'on':''}" onclick="go('${k}',{pop:null,step:${k==='settings'?2:1}})">${l}</button>`).join('')}</div>`;
+}
+function cycle(d){const k=Object.keys(VARIANTS);set({v:k[(k.indexOf(S.v)+d+k.length)%k.length],pop:null})}
+addEventListener('keydown',e=>{if(e.target.closest('input,textarea,select,[contenteditable]'))return;if(e.key==='ArrowLeft')cycle(-1);if(e.key==='ArrowRight')cycle(1)});
+render();
+</script>
+</body>
+</html>
