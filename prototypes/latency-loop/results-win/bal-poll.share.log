@@ -1,0 +1,31 @@
+connecting to 13f111f2862a49e065118aa2e33f57a0434a771ed8788a79427444474f087632 ...
+connected
+encoder: NVIDIA H.264 Encoder MFT 1920x1080 @30 5000 kbps H.264
+  [enc] AVLowLatencyMode=true: ok
+  [enc] AVEncCommonRateControlMode=0: ok
+  [enc] AVEncCommonMeanBitRate: ok
+  [enc] AVEncMPVDefaultBPictureCount=0: REJECTED (unsupported) Parâmetro incorreto. (0x80070057)
+  [enc] AVEncMPVGOPSize=0: ok
+  [enc] AVEncVideoTemporalLayerCount range: 1..3 step 1
+  [enc] supports AVEncVideoLTRBufferControl: true range -
+  [enc] supports AVEncVideoMarkLTRFrame: true  UseLTRFrame: true
+  [enc] AVEncVideoTemporalLayerCount=2: ok
+  [enc] readback AVLowLatencyMode = -1
+  [enc] readback AVEncMPVGOPSize = 0
+  [enc] readback AVEncCommonRateControlMode = 0
+  [enc] readback AVEncVideoMaxNumRefFrame = 2
+  [enc] readback AVEncVideoTemporalLayerCount = 2
+capture: WGC supported: true
+capture: RequestAccessAsync(Borderless) -> AppCapabilityAccessStatus(4)
+capture: IsCursorCaptureEnabled=true: ok
+capture: IsBorderRequired=false: ok
+capture: MinUpdateInterval=1ms: ok
+capture: primary monitor 1920x1080 px on NVIDIA GeForce RTX 5060
+[sharer balanced 1920x1080@30 5000kbps H.264 [NVIDIA H.264 Encoder MFT]] wgc 120fps cap 30fps enc 30fps sent 152 | 1026 kbps | key 1 drop-layer 50% tid [76, 76, 0, 0] busy-drop 0 | encode   2.1/  2.4/  4.4 ms | draw->capture   8.8/  9.4/ 10.2 ms | wgc frame-time ahead of callback  14.8/ 15.0/ 15.1 ms | convert   0.0/  0.1/  0.1 ms | bar-miss 8 | CPU 12%
+[sharer balanced 1920x1080@30 5000kbps H.264 [NVIDIA H.264 Encoder MFT]] wgc 120fps cap 30fps enc 30fps sent 150 | 519 kbps | key 0 drop-layer 50% tid [75, 75, 0, 0] busy-drop 0 | encode   2.1/  2.3/  2.6 ms | draw->capture   8.8/  9.3/  9.6 ms | wgc frame-time ahead of callback  14.8/ 15.0/ 15.1 ms | convert   0.0/  0.0/  0.1 ms | bar-miss 0 | CPU 13%
+[sharer balanced 1920x1080@30 5000kbps H.264 [NVIDIA H.264 Encoder MFT]] wgc 120fps cap 30fps enc 30fps sent 150 | 520 kbps | key 0 drop-layer 50% tid [75, 75, 0, 0] busy-drop 0 | encode   2.1/  2.3/  2.5 ms | draw->capture   8.8/  9.3/  9.6 ms | wgc frame-time ahead of callback  14.9/ 15.0/ 15.1 ms | convert   0.0/  0.0/  0.1 ms | bar-miss 0 | CPU 13%
+[sharer balanced 1920x1080@30 5000kbps H.264 [NVIDIA H.264 Encoder MFT]] wgc 120fps cap 30fps enc 30fps sent 150 | 525 kbps | key 0 drop-layer 50% tid [75, 75, 0, 0] busy-drop 0 | encode   2.1/  2.4/  2.5 ms | draw->capture   8.7/  9.3/  9.5 ms | wgc frame-time ahead of callback  14.9/ 15.0/ 15.1 ms | convert   0.0/  0.0/  0.1 ms | bar-miss 0 | CPU 12%
+[sharer balanced 1920x1080@30 5000kbps H.264 [NVIDIA H.264 Encoder MFT]] wgc 120fps cap 30fps enc 30fps sent 150 | 525 kbps | key 0 drop-layer 50% tid [75, 75, 0, 0] busy-drop 0 | encode   2.1/  2.3/  2.5 ms | draw->capture   8.9/  9.5/  9.7 ms | wgc frame-time ahead of callback  14.8/ 15.0/ 15.0 ms | convert   0.0/  0.0/  0.1 ms | bar-miss 0 | CPU 12%
+[sharer balanced 1920x1080@30 5000kbps H.264 [NVIDIA H.264 Encoder MFT]] wgc 120fps cap 30fps enc 30fps sent 150 | 527 kbps | key 0 drop-layer 50% tid [75, 75, 0, 0] busy-drop 0 | encode   2.2/  2.5/  2.6 ms | draw->capture   8.7/  9.3/  9.5 ms | wgc frame-time ahead of callback  14.8/ 15.0/ 15.1 ms | convert   0.0/  0.0/  0.1 ms | bar-miss 0 | CPU 12%
+
+

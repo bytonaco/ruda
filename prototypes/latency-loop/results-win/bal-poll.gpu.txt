@@ -1,0 +1,6 @@
+sharer 3d: 1,0%
+sharer copy: 0,0%
+sharer videoencode: 3,0%
+viewer 3d: 6,4%
+viewer copy: 0,2%
+viewer videodecode: 1,4%

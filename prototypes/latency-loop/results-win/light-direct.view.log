@@ -1,0 +1,20 @@
+viewer: adapter NVIDIA GeForce RTX 5060 | render path: readback + img() | wake on decode
+viewer window excluded from capture (WDA_EXCLUDEFROMCAPTURE)
+ticket written to C:\Users\Tonaco\www\ruda\prototypes\latency-loop\results-win\light-direct.ticket (b2aa3943a2fad3f0be42d51953b7aa9660a0dff7baf66d46bc8c345f00607777)
+now run:  cargo run --release -- share --ticket C:\Users\Tonaco\www\ruda\prototypes\latency-loop\results-win\light-direct.ticket --preset balanced
+Sharer connected: 91495cb618d015df42a698c9bb39700ffd04a92751850d86dac134f7a0b0dd3d
+decoder ready: Microsoft H264 Video Decoder MFT (H.264, dxva=true)
+[viewer] path DIRECT Ip(192.168.100.12:62957) | clock offset +0.0 ms rtt 0.4 ms | recv 20fps shown 20fps | 480 kbps | key 1 skipped 0 superseded 4 bar-miss 8 | CPU 14% (1 decoder)
+p50/p95/max ms  draw->cap   8.7/  9.3/  9.5 | encode   1.3/  1.5/  3.7 | net   0.3/  0.4/  0.8 | decode   0.2/  0.3/ 93.5 | nv12->bgra   0.0/  0.0/  0.5 | readback   1.3/  1.5/  2.6 | render-wait   5.7/  6.1/  6.2 | GLASS-TO-GLASS  17.7/ 18.1/ 18.3
+[viewer] path DIRECT Ip(192.168.100.12:62957) | clock offset +0.0 ms rtt 0.2 ms | recv 30fps shown 30fps | 368 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 12% (1 decoder)
+p50/p95/max ms  draw->cap   8.8/  9.3/  9.5 | encode   1.2/  1.4/  2.0 | net   0.3/  0.4/  0.4 | decode   0.2/  0.3/  0.3 | nv12->bgra   0.0/  0.0/  0.1 | readback   1.5/  1.7/  2.7 | render-wait   5.5/  5.8/  5.9 | GLASS-TO-GLASS  17.5/ 18.2/ 18.4
+[viewer] path DIRECT Ip(192.168.100.12:62957) | clock offset +0.0 ms rtt 0.3 ms | recv 30fps shown 30fps | 368 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 11% (1 decoder)
+p50/p95/max ms  draw->cap   8.6/  9.3/  9.7 | encode   1.2/  2.0/  2.2 | net   0.3/  0.4/  0.4 | decode   0.2/  0.3/  0.4 | nv12->bgra   0.0/  0.0/  0.1 | readback   1.5/  2.5/  2.7 | render-wait   5.5/  5.8/  6.0 | GLASS-TO-GLASS  17.5/ 18.0/ 18.4
+[viewer] path DIRECT Ip(192.168.100.12:62957) | clock offset +0.0 ms rtt 0.1 ms | recv 30fps shown 30fps | 365 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 11% (1 decoder)
+p50/p95/max ms  draw->cap   8.8/  9.2/  9.5 | encode   1.2/  2.0/  2.3 | net   0.3/  0.4/  0.5 | decode   0.2/  0.3/  0.3 | nv12->bgra   0.0/  0.0/  0.1 | readback   1.5/  2.4/  4.0 | render-wait   5.5/  5.8/  6.0 | GLASS-TO-GLASS  17.5/ 18.2/ 18.3
+[viewer] path DIRECT Ip(192.168.100.12:62957) | clock offset +0.0 ms rtt 0.3 ms | recv 30fps shown 30fps | 362 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 11% (1 decoder)
+p50/p95/max ms  draw->cap   8.8/  9.4/  9.9 | encode   1.2/  2.2/  2.5 | net   0.3/  0.4/  0.5 | decode   0.2/  0.3/  0.3 | nv12->bgra   0.0/  0.0/  0.0 | readback   1.5/  2.4/  2.9 | render-wait   5.4/  5.8/  5.9 | GLASS-TO-GLASS  17.6/ 18.1/ 18.3
+[viewer] path DIRECT Ip(192.168.100.12:62957) | clock offset +0.0 ms rtt 0.1 ms | recv 30fps shown 30fps | 361 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 10% (1 decoder)
+p50/p95/max ms  draw->cap   8.7/  9.2/  9.4 | encode   1.2/  1.5/  2.2 | net   0.3/  0.4/  0.4 | decode   0.2/  0.3/  0.3 | nv12->bgra   0.0/  0.0/  0.1 | readback   1.5/  1.7/  2.5 | render-wait   5.5/  5.8/  6.0 | GLASS-TO-GLASS  17.5/ 18.0/ 18.3
+
+

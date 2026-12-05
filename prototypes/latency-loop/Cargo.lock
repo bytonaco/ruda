@@ -3191,9 +3191,11 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
+ "futures",
  "gpui",
  "gpui_apple",
  "gpui_platform",
+ "image",
  "iroh",
  "libc",
  "objc2 0.6.5",
@@ -3205,6 +3207,9 @@ dependencies = [
  "objc2-screen-capture-kit",
  "serde_json",
  "tokio",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-future 0.3.2",
 ]
 
 [[package]]

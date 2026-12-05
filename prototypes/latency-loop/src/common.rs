@@ -1,5 +1,6 @@
 //! PROTOTYPE: wire format, clock, barcode and stats shared by Sharer and Viewer.
 
+#[cfg(target_os = "macos")]
 use crate::ffi::*;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -53,46 +54,150 @@ pub struct BarLayout {
     pub pitch: f32,
 }
 
-/// Reads the barcode from the Y plane of a 420f pixel buffer. Returns ms low-32 or None.
-pub unsafe fn read_barcode(pb: *mut std::ffi::c_void, l: BarLayout) -> Option<u32> {
-    unsafe {
-        if l.pitch <= 0.0 {
+/// Reads the barcode from any luma source `y(x, y) -> 0..255` of size `w x h`. Returns ms low-32 or None.
+pub fn read_barcode_luma(w: usize, h: usize, l: BarLayout, luma: impl Fn(usize, usize) -> u8) -> Option<u32> {
+    if l.pitch <= 0.0 {
+        return None;
+    }
+    let (wf, hf) = (w as f32, h as f32);
+    let mut bits = [false; CELLS];
+    for (i, bit) in bits.iter_mut().enumerate() {
+        let x = ((l.x0 + l.pitch * i as f32) * wf) as isize;
+        let y = (l.y0 * hf) as isize;
+        if x < 1 || y < 1 || x as f32 >= wf - 1.0 || y as f32 >= hf - 1.0 {
             return None;
         }
+        // 3x3 average
+        let mut s = 0u32;
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                s += luma((x + dx) as usize, (y + dy) as usize) as u32;
+            }
+        }
+        *bit = s / 9 > 128;
+    }
+    if !bits[0] || bits[1] {
+        return None;
+    }
+    let mut ms = 0u32;
+    for i in 0..32 {
+        ms = (ms << 1) | bits[2 + i] as u32;
+    }
+    (barcode_bits(ms) == bits).then_some(ms)
+}
+
+/// Reads the barcode from the Y plane of a 420f pixel buffer. Returns ms low-32 or None.
+#[cfg(target_os = "macos")]
+pub unsafe fn read_barcode(pb: *mut std::ffi::c_void, l: BarLayout) -> Option<u32> {
+    unsafe {
         CVPixelBufferLockBaseAddress(pb, 1);
         let base = CVPixelBufferGetBaseAddressOfPlane(pb, 0);
         let stride = CVPixelBufferGetBytesPerRowOfPlane(pb, 0);
-        let w = CVPixelBufferGetWidthOfPlane(pb, 0) as f32;
-        let h = CVPixelBufferGetHeightOfPlane(pb, 0) as f32;
-        let mut bits = [false; CELLS];
-        let mut ok = !base.is_null();
-        if ok {
-            for (i, bit) in bits.iter_mut().enumerate() {
-                let x = ((l.x0 + l.pitch * i as f32) * w) as isize;
-                let y = (l.y0 * h) as isize;
-                if x < 1 || y < 1 || x as f32 >= w - 1.0 || y as f32 >= h - 1.0 {
-                    ok = false;
-                    break;
-                }
-                // 3x3 average
-                let mut s = 0u32;
-                for dy in -1..=1 {
-                    for dx in -1..=1 {
-                        s += *base.offset((y + dy) * stride as isize + x + dx) as u32;
-                    }
-                }
-                *bit = s / 9 > 128;
+        let w = CVPixelBufferGetWidthOfPlane(pb, 0);
+        let h = CVPixelBufferGetHeightOfPlane(pb, 0);
+        let r = if base.is_null() { None } else { read_barcode_luma(w, h, l, |x, y| *base.add(y * stride + x)) };
+        CVPixelBufferUnlockBaseAddress(pb, 1);
+        r
+    }
+}
+
+// ---------------- cross-machine clock ----------------
+// Control stream (Viewer -> Sharer): b'K' = keyframe request, b'P' + t1(u64 le) = clock ping.
+// Sharer -> Viewer: b'Q' + t1 + t2 (u64 le each) = pong with the Sharer's clock at reply.
+// The Viewer keeps the offset from the lowest-RTT sample: sharer_clock = viewer_clock + offset.
+
+/// Viewer's current estimate of (sharer_clock - viewer_clock), microseconds. 0 until the first pong.
+pub static CLOCK_OFFSET_US: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+pub static CLOCK_RTT_US: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Viewer clock expressed in the Sharer's clock.
+pub fn now_sharer_us() -> u64 {
+    (now_us() as i64 + CLOCK_OFFSET_US.load(std::sync::atomic::Ordering::Relaxed)) as u64
+}
+
+/// Viewer side of the control stream: forwards keyframe requests, pings every 250 ms, applies pongs.
+pub async fn viewer_control(
+    mut ctl_tx: iroh::endpoint::SendStream,
+    mut ctl_rx: iroh::endpoint::RecvStream,
+    mut key_rx: tokio::sync::mpsc::UnboundedReceiver<()>,
+) {
+    use std::sync::atomic::Ordering;
+    tokio::spawn(async move {
+        let mut sync = ClockSync::default();
+        let mut b = [0u8; 17];
+        while ctl_rx.read_exact(&mut b).await.is_ok() {
+            if b[0] != b'Q' {
+                break;
+            }
+            let t1 = u64::from_le_bytes(b[1..9].try_into().unwrap());
+            let t2 = u64::from_le_bytes(b[9..17].try_into().unwrap());
+            sync.pong(t1, t2, now_us());
+            CLOCK_OFFSET_US.store(sync.offset_us, Ordering::Relaxed);
+            CLOCK_RTT_US.store(sync.rtt_us, Ordering::Relaxed);
+        }
+    });
+    let mut tick = tokio::time::interval(std::time::Duration::from_millis(250));
+    loop {
+        let msg = tokio::select! {
+            k = key_rx.recv() => match k { Some(()) => vec![b'K'], None => break },
+            _ = tick.tick() => { let mut m = vec![b'P']; m.extend_from_slice(&now_us().to_le_bytes()); m }
+        };
+        if ctl_tx.write_all(&msg).await.is_err() {
+            break;
+        }
+    }
+}
+
+/// Sharer side of the control stream: merges keyframe requests (≤ 1 per 500 ms), answers pings.
+pub async fn sharer_control(
+    mut ctl_tx: iroh::endpoint::SendStream,
+    mut ctl_rx: iroh::endpoint::RecvStream,
+    force_key: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) {
+    use std::time::{Duration, Instant};
+    let mut buf = [0u8; 1];
+    let mut last = Instant::now() - Duration::from_secs(1);
+    while ctl_rx.read_exact(&mut buf).await.is_ok() {
+        if buf[0] == b'K' {
+            if last.elapsed() >= Duration::from_millis(500) {
+                last = Instant::now();
+                force_key.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        } else if buf[0] == b'P' {
+            let mut t1 = [0u8; 8];
+            if ctl_rx.read_exact(&mut t1).await.is_err() {
+                break;
+            }
+            let mut msg = vec![b'Q'];
+            msg.extend_from_slice(&t1);
+            msg.extend_from_slice(&now_us().to_le_bytes());
+            if ctl_tx.write_all(&msg).await.is_err() {
+                break;
             }
         }
-        CVPixelBufferUnlockBaseAddress(pb, 1);
-        if !ok || !bits[0] || bits[1] {
-            return None;
+    }
+}
+
+#[derive(Default)]
+pub struct ClockSync {
+    best_rtt_us: Option<u64>,
+    pub offset_us: i64,
+    pub rtt_us: u64,
+}
+
+impl ClockSync {
+    pub fn pong(&mut self, t1: u64, t2: u64, t4: u64) {
+        let rtt = t4.saturating_sub(t1);
+        // keep the tightest sample, but let it age so drift is tracked
+        let take = match self.best_rtt_us {
+            None => true,
+            Some(b) => rtt <= b + b / 4 + 200,
+        };
+        if take {
+            self.best_rtt_us = Some(self.best_rtt_us.map(|b| b.min(rtt)).unwrap_or(rtt));
+            self.offset_us = t2 as i64 - ((t1 + t4) / 2) as i64;
+            self.rtt_us = rtt;
         }
-        let mut ms = 0u32;
-        for i in 0..32 {
-            ms = (ms << 1) | bits[2 + i] as u32;
-        }
-        (barcode_bits(ms) == bits).then_some(ms)
     }
 }
 
@@ -206,6 +311,18 @@ impl Series {
 }
 
 /// Process CPU time (user+sys) in microseconds.
+#[cfg(windows)]
+pub fn cpu_time_us() -> u64 {
+    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
+    let (mut c, mut e, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+    unsafe { GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u).unwrap() };
+    let t = |f: FILETIME| ((f.dwHighDateTime as u64) << 32 | f.dwLowDateTime as u64) / 10;
+    t(k) + t(u)
+}
+
+/// Process CPU time (user+sys) in microseconds.
+#[cfg(target_os = "macos")]
 pub fn cpu_time_us() -> u64 {
     unsafe {
         let mut r: libc::rusage = std::mem::zeroed();

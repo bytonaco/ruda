@@ -167,7 +167,8 @@ pub fn run(args: Args) -> anyhow::Result<()> {
                     let Some(f) = out else { continue };
                     let stamp = unsafe { read_barcode(f.pb, h.bar) };
                     let encode_ms = h.encode_us as f64 / 1000.0;
-                    let net_ms = (recv_us as f64 - h.encoded_us as f64) / 1000.0;
+                    let off = CLOCK_OFFSET_US.load(std::sync::atomic::Ordering::Relaxed);
+                    let net_ms = (recv_us as f64 + off as f64 - h.encoded_us as f64) / 1000.0;
                     let decode_ms = (decoded_us - t0) as f64 / 1000.0;
                     {
                         let mut s = stats.lock().unwrap();
@@ -252,7 +253,12 @@ pub fn run(args: Args) -> anyhow::Result<()> {
     gpui_platform::application().run(move |cx: &mut App| {
         let bounds = Bounds { origin: gpui::point(px(820.), px(340.)), size: size(px(960.), px(600.)) };
         cx.open_window(
-            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // GPUI throttles inactive windows to 30 fps by default; the loopback always has one inactive
+                inactive_frame_interval: None,
+                ..Default::default()
+            },
             |_, cx| cx.new(|_| Viewer { latest, stats, csv, current: None }),
         )
         .detach_and_log_err(cx);
@@ -274,7 +280,7 @@ impl Render for Viewer {
         if let Some(l) = self.latest.lock().unwrap().take() {
             let now = now_us();
             let render_ms = (now - l.decoded_us) as f64 / 1000.0;
-            let g2g = l.stamp_ms.map(|ms| age_ms(ms, now));
+            let g2g = l.stamp_ms.map(|ms| age_ms(ms, now_sharer_us()));
             {
                 let mut s = self.stats.lock().unwrap();
                 s.rendered += 1;
@@ -337,16 +343,10 @@ async fn net(
         });
     }
     // control stream
-    let (mut ctl_tx, mut ctl_rx) = conn.accept_bi().await?;
+    let (ctl_tx, mut ctl_rx) = conn.accept_bi().await?;
     let mut hello = [0u8; 1];
     ctl_rx.read_exact(&mut hello).await?;
-    tokio::spawn(async move {
-        while key_rx.recv().await.is_some() {
-            if ctl_tx.write_all(b"K").await.is_err() {
-                break;
-            }
-        }
-    });
+    tokio::spawn(viewer_control(ctl_tx, ctl_rx, key_rx));
     loop {
         let mut s = conn.accept_uni().await?;
         let frame_tx = frame_tx.clone();

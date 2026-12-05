@@ -1,5 +1,10 @@
 //! PROTOTYPE — throwaway. Answers "Prototype the end-to-end latency loop" (joaotonaco/ruda#17).
 //!
+//! Windows: same commands; plus `probe` (encoder/decoder capability inventory).
+//!   env: ADAPTER=<name substring>  ENCODER=<MFT name substring>  LAYERS=N  RC=<rate-control mode>  GOP=N
+//!        VIEW=none (viewer: no readback/img(), zero-copy lower bound)  POLL=1 (viewer: poll like macOS)
+//! Cross-machine: the Viewer pings the Sharer over the control stream and corrects for clock offset.
+//!
 //! Loopback on one Mac (two terminals):
 //!   cargo run --release -- view                       # writes latency.ticket, opens Viewer window
 //!   cargo run --release -- share --preset balanced    # opens pattern window, captures, sends
@@ -18,6 +23,18 @@ mod ffi;
 mod sharer;
 #[cfg(target_os = "macos")]
 mod viewer;
+#[cfg(windows)]
+mod wcapture;
+#[cfg(windows)]
+mod wcodec;
+#[cfg(windows)]
+mod wd3d;
+#[cfg(windows)]
+mod wprobe;
+#[cfg(windows)]
+mod wsharer;
+#[cfg(windows)]
+mod wviewer;
 
 pub struct Args {
     pub preset: common::Preset,
@@ -55,6 +72,13 @@ fn main() -> anyhow::Result<()> {
         "view" => return viewer::run(args),
         _ => {}
     }
+    #[cfg(windows)]
+    match mode.as_str() {
+        "share" => return wsharer::run(args),
+        "view" => return wviewer::run(args),
+        "probe" => return wprobe::run(),
+        _ => {}
+    }
     let _ = args;
-    anyhow::bail!("usage: latency-loop view|share [flags] (macOS only for now; got {mode:?})")
+    anyhow::bail!("usage: latency-loop view|share|probe [flags] (probe: Windows only; got {mode:?})")
 }

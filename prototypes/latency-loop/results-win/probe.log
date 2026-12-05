@@ -1,0 +1,107 @@
+== adapters
+  NVIDIA GeForce RTX 5060 (LUID 00000000:0000e01e, VRAM 7895 MB) outputs: [\\.\DISPLAY1 1920x1080, \\.\DISPLAY2 1920x1080]
+     D3D11 decoder profiles: H264_VLD_STEREO, H264_VLD_NOFGT, HEVC_VLD_MAIN, HEVC_VLD_MAIN10, VP9_VLD_PROFILE0, AV1_VLD_PROFILE0
+
+== H.264 encoder MFTs (hardware)
+  -- AMDh264Encoder (vendor Some(1002), adapter ?)
+  -- NVIDIA H.264 Encoder MFT (vendor Some(10de), adapter NVIDIA GeForce RTX 5060)
+encoder: NVIDIA H.264 Encoder MFT 1920x1080 @60 8000 kbps H.264
+  [enc] AVLowLatencyMode: ok
+  [enc] AVEncCommonRateControlMode=0: ok
+  [enc] AVEncCommonMeanBitRate: ok
+  [enc] AVEncMPVDefaultBPictureCount=0: REJECTED (unsupported) Parâmetro incorreto. (0x80070057)
+  [enc] AVEncMPVGOPSize=0: ok
+  [enc] AVEncVideoTemporalLayerCount range: 1..3 step 1
+  [enc] AVEncVideoTemporalLayerCount=2: ok
+  [enc] supports AVEncVideoLTRBufferControl: true range -
+  [enc] supports AVEncVideoMarkLTRFrame: true  UseLTRFrame: true
+  [enc] readback AVLowLatencyMode = -1
+  [enc] readback AVEncCommonRateControlMode = 0
+  [enc] readback AVEncMPVGOPSize = 0
+  [enc] readback AVEncVideoTemporalLayerCount = 2
+  [enc] readback AVEncVideoMaxNumRefFrame = 2
+     AVEncVideoTemporalLayerCount     supported=true  value=2          range=1..3 step 1
+     AVEncVideoSelectLayer            supported=true  value=0          range=-
+     AVEncVideoMaxNumRefFrame         supported=true  value=2          range=0..16 step 1
+     AVEncVideoLTRBufferControl       supported=true  value=0          range=-
+     AVEncVideoMarkLTRFrame           supported=true  value=-          range=-
+     AVEncVideoUseLTRFrame            supported=true  value=-          range=-
+     AVEncVideoForceKeyFrame          supported=true  value=-          range=-
+     AVEncSliceControlMode            supported=true  value=2          range=0..2 step 1
+     AVEncCommonQualityVsSpeed        supported=true  value=33         range=-
+     AVEncVideoEncodeQP               supported=true  value=26         range=-
+     AVEncVideoEncodeFrameTypeQP      supported=true  value=111670853658 range=-
+     AVEncAdaptiveMode                supported=false value=-          range=-
+  [enc] AVEncVideoLTRBufferControl=1 (mode 1): ok
+     rate-control modes accepted: CBR, PeakVBR, Quality, LowDelayVBR, GlobalVBR, GlobalLowDelayVBR
+
+== H.264 decoder MFTs (all)
+  Microsoft H264 Video Decoder MFT (hardware=false, async=0, d3d11-aware=1)
+
+== HEVC encoder MFTs (hardware)
+  -- NVIDIA HEVC Encoder MFT (vendor Some(10de), adapter NVIDIA GeForce RTX 5060)
+encoder: NVIDIA HEVC Encoder MFT 1920x1080 @60 8000 kbps HEVC
+  [enc] AVLowLatencyMode: ok
+  [enc] AVEncCommonRateControlMode=0: ok
+  [enc] AVEncCommonMeanBitRate: ok
+  [enc] AVEncMPVDefaultBPictureCount=0: REJECTED (unsupported) Parâmetro incorreto. (0x80070057)
+  [enc] AVEncMPVGOPSize=0: ok
+  [enc] AVEncVideoTemporalLayerCount range: 1..3 step 1
+  [enc] AVEncVideoTemporalLayerCount=2: ok
+  [enc] supports AVEncVideoLTRBufferControl: true range -
+  [enc] supports AVEncVideoMarkLTRFrame: true  UseLTRFrame: true
+  [enc] readback AVLowLatencyMode = -1
+  [enc] readback AVEncCommonRateControlMode = 0
+  [enc] readback AVEncMPVGOPSize = 0
+  [enc] readback AVEncVideoTemporalLayerCount = 2
+  [enc] readback AVEncVideoMaxNumRefFrame = 2
+     AVEncVideoTemporalLayerCount     supported=true  value=2          range=1..3 step 1
+     AVEncVideoSelectLayer            supported=true  value=0          range=-
+     AVEncVideoMaxNumRefFrame         supported=true  value=2          range=0..16 step 1
+     AVEncVideoLTRBufferControl       supported=true  value=0          range=-
+     AVEncVideoMarkLTRFrame           supported=true  value=-          range=-
+     AVEncVideoUseLTRFrame            supported=true  value=-          range=-
+     AVEncVideoForceKeyFrame          supported=true  value=-          range=-
+     AVEncSliceControlMode            supported=true  value=2          range=0..2 step 1
+     AVEncCommonQualityVsSpeed        supported=true  value=33         range=-
+     AVEncVideoEncodeQP               supported=true  value=26         range=-
+     AVEncVideoEncodeFrameTypeQP      supported=true  value=111670853658 range=-
+     AVEncAdaptiveMode                supported=false value=-          range=-
+  [enc] AVEncVideoLTRBufferControl=1 (mode 1): ok
+     rate-control modes accepted: CBR, PeakVBR, Quality, LowDelayVBR, GlobalVBR, GlobalLowDelayVBR
+  -- AMDh265Encoder (vendor Some(1002), adapter ?)
+  -- NVIDIA HEVC Encoder MFT (vendor Some(10de), adapter NVIDIA GeForce RTX 5060)
+encoder: NVIDIA HEVC Encoder MFT 1920x1080 @60 8000 kbps HEVC
+  [enc] AVLowLatencyMode: ok
+  [enc] AVEncCommonRateControlMode=0: ok
+  [enc] AVEncCommonMeanBitRate: ok
+  [enc] AVEncMPVDefaultBPictureCount=0: REJECTED (unsupported) Parâmetro incorreto. (0x80070057)
+  [enc] AVEncMPVGOPSize=0: ok
+  [enc] AVEncVideoTemporalLayerCount range: 1..3 step 1
+  [enc] AVEncVideoTemporalLayerCount=2: ok
+  [enc] supports AVEncVideoLTRBufferControl: true range -
+  [enc] supports AVEncVideoMarkLTRFrame: true  UseLTRFrame: true
+  [enc] readback AVLowLatencyMode = -1
+  [enc] readback AVEncCommonRateControlMode = 0
+  [enc] readback AVEncMPVGOPSize = 0
+  [enc] readback AVEncVideoTemporalLayerCount = 2
+  [enc] readback AVEncVideoMaxNumRefFrame = 2
+     AVEncVideoTemporalLayerCount     supported=true  value=2          range=1..3 step 1
+     AVEncVideoSelectLayer            supported=true  value=0          range=-
+     AVEncVideoMaxNumRefFrame         supported=true  value=2          range=0..16 step 1
+     AVEncVideoLTRBufferControl       supported=true  value=0          range=-
+     AVEncVideoMarkLTRFrame           supported=true  value=-          range=-
+     AVEncVideoUseLTRFrame            supported=true  value=-          range=-
+     AVEncVideoForceKeyFrame          supported=true  value=-          range=-
+     AVEncSliceControlMode            supported=true  value=2          range=0..2 step 1
+     AVEncCommonQualityVsSpeed        supported=true  value=33         range=-
+     AVEncVideoEncodeQP               supported=true  value=26         range=-
+     AVEncVideoEncodeFrameTypeQP      supported=true  value=111670853658 range=-
+     AVEncAdaptiveMode                supported=false value=-          range=-
+  [enc] AVEncVideoLTRBufferControl=1 (mode 1): ok
+     rate-control modes accepted: CBR, PeakVBR, Quality, LowDelayVBR, GlobalVBR, GlobalLowDelayVBR
+
+== HEVC decoder MFTs (all)
+  HEVCVideoExtension (hardware=false, async=0, d3d11-aware=1)
+
+HEVC Video Extension (Store) installed: 2.5.48.0

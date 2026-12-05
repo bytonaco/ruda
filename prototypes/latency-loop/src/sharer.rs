@@ -164,7 +164,12 @@ pub fn run(args: Args) -> anyhow::Result<()> {
     gpui_platform::application().run(move |cx: &mut App| {
         let bounds = Bounds { origin: point(px(40.), px(60.)), size: size(px(CELL_PT * CELLS as f32 + 2. * BAR_PAD_PT + 40.), px(260.)) };
         cx.open_window(
-            WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() },
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // GPUI throttles inactive windows to 30 fps by default; the loopback always has one inactive
+                inactive_frame_interval: None,
+                ..Default::default()
+            },
             |_, cx| cx.new(|_| Pattern { bar, start: Instant::now() }),
         )
         .detach_and_log_err(cx);
@@ -241,22 +246,9 @@ async fn net(
     let conn = ep.connect(addr, ALPN).await?;
     println!("connected");
     // control stream: viewer writes b'K' to request a keyframe
-    let (mut ctl_tx, mut ctl_rx) = conn.open_bi().await?;
+    let (mut ctl_tx, ctl_rx) = conn.open_bi().await?;
     ctl_tx.write_all(b"H").await?;
-    {
-        let force_key = force_key.clone();
-        tokio::spawn(async move {
-            let mut buf = [0u8; 1];
-            let mut last = Instant::now() - Duration::from_secs(1);
-            while ctl_rx.read_exact(&mut buf).await.is_ok() {
-                // merged + capped at one keyframe per 500 ms
-                if buf[0] == b'K' && last.elapsed() >= Duration::from_millis(500) {
-                    last = Instant::now();
-                    force_key.store(true, Ordering::Relaxed);
-                }
-            }
-        });
-    }
+    tokio::spawn(sharer_control(ctl_tx, ctl_rx, force_key.clone()));
     force_key.store(true, Ordering::Relaxed); // IDR on subscribe
     let mut base_seq: u32 = 0;
     let mut first = true;
