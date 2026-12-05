@@ -1,0 +1,14 @@
+ticket written to latency.ticket (5288213efceccb6f77560d3f93fee619a74eb959cde0fd845a9faf85709c18ad)
+now run:  cargo run --release -- share --ticket latency.ticket --preset balanced
+Sharer connected: c724c7cac115c95fc0a9e81cfa757fd3b7b69b6c581c3960ac6a7a37451c7b03
+[viewer] path RELAY Relay(https://use1-1.relay.n0.iroh.link./) | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 10% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | render-wait    - | GLASS-TO-GLASS    -
+decoder ready (H.264, hw=true)
+[viewer] path RELAY Relay(https://use1-1.relay.n0.iroh.link./) | recv 14fps shown 0fps | 427 kbps | key 1 skipped 285 superseded 68 bar-miss 0 | CPU 6% (1 decoder)
+p50/p95/max ms  draw->cap  15.6/ 17.9/ 18.3 | encode   9.1/ 10.9/ 11.8 | net 5579.4/6120.6/6172.6 | decode   0.6/  1.2/ 69.9 | render-wait   4.3/  4.3/  4.3 | GLASS-TO-GLASS 5933.7/5933.7/5933.7
+[viewer] path RELAY Relay(https://use1-1.relay.n0.iroh.link./) | recv 0fps shown 0fps | 0 kbps | key 0 skipped 137 superseded 0 bar-miss 0 | CPU 6% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path RELAY Relay(https://use1-1.relay.n0.iroh.link./) | recv 0fps shown 0fps | 79 kbps | key 1 skipped 136 superseded 0 bar-miss 0 | CPU 6% (1 decoder)
+p50/p95/max ms  draw->cap  26.0/ 26.0/ 26.0 | encode  11.0/ 11.0/ 11.0 | net 3859.7/3859.7/3859.7 | decode   2.5/  2.5/  2.5 | render-wait  16.3/ 16.3/ 16.3 | GLASS-TO-GLASS 3983.7/3983.7/3983.7
+[viewer] path RELAY Relay(https://use1-1.relay.n0.iroh.link./) | recv 0fps shown 0fps | 0 kbps | key 0 skipped 298 superseded 0 bar-miss 0 | CPU 6% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | render-wait    - | GLASS-TO-GLASS    -

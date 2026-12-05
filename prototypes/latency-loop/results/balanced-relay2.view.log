@@ -1,0 +1,16 @@
+ticket written to latency.ticket (6a41a6b413418cf0e6c5a2e0d6d049fbde9ee2c8506e96724c2354c79414e88c)
+now run:  cargo run --release -- share --ticket latency.ticket --preset balanced
+Sharer connected: 8c3ffba4ba4d2490b2c8d49613d285214cea5e6e54ce2056f2c53c26aa032d86
+[viewer] path RELAY Relay(https://use1-1.relay.n0.iroh.link./) | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 10% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | render-wait    - | GLASS-TO-GLASS    -
+decoder ready (H.264, hw=true)
+[viewer] path RELAY Relay(https://use1-1.relay.n0.iroh.link./) | recv 6fps shown 0fps | 820 kbps | key 2 skipped 5 superseded 30 bar-miss 2 | CPU 5% (1 decoder)
+p50/p95/max ms  draw->cap  23.8/ 26.4/ 31.7 | encode  12.4/ 14.1/ 50.0 | net 6390.8/6937.1/7036.4 | decode   1.2/  2.3/ 77.6 | render-wait   0.9/  0.9/  0.9 | GLASS-TO-GLASS 6883.8/6883.8/6883.8
+[viewer] path RELAY Relay(https://use1-1.relay.n0.iroh.link./) | recv 13fps shown 1fps | 335 kbps | key 1 skipped 128 superseded 62 bar-miss 0 | CPU 5% (1 decoder)
+p50/p95/max ms  draw->cap  32.0/ 34.1/ 41.6 | encode  12.6/ 14.0/ 14.4 | net 4686.1/5709.2/5810.6 | decode   0.8/  1.3/  3.7 | render-wait  15.8/ 16.2/ 16.2 | GLASS-TO-GLASS 4574.5/5874.1/5874.1
+[viewer] path RELAY Relay(https://use1-1.relay.n0.iroh.link./) | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 5% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path RELAY Relay(https://use1-1.relay.n0.iroh.link./) | recv 2fps shown 0fps | 514 kbps | key 1 skipped 97 superseded 10 bar-miss 0 | CPU 5% (1 decoder)
+p50/p95/max ms  draw->cap  31.6/ 32.8/ 33.8 | encode  12.0/ 13.2/ 14.1 | net 8338.0/8675.6/9309.7 | decode   2.0/  3.1/  4.7 | render-wait  27.6/ 27.6/ 27.6 | GLASS-TO-GLASS 9100.1/9100.1/9100.1
+[viewer] path RELAY Relay(https://use1-1.relay.n0.iroh.link./) | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 5% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | render-wait    - | GLASS-TO-GLASS    -

@@ -1,0 +1,14 @@
+ticket written to latency.ticket (41e91d28257a44fb79bd7fc0a5e062d9931c9817f892ad3a10f1ae3bedf9c038)
+now run:  cargo run --release -- share --ticket latency.ticket --preset balanced
+Sharer connected: 9d9f291e05d9d119d79e8368bb9c274e7f7be114e8366c21fc6b7a3f7404d100
+decoder ready (H.264, hw=true)
+[viewer] path DIRECT Ip(192.168.139.3:50773) | recv 3fps shown 3fps | 86 kbps | key 1 skipped 0 superseded 0 bar-miss 2 | CPU 13% (1 decoder)
+p50/p95/max ms  draw->cap  24.3/ 26.3/ 26.3 | encode   5.5/  8.0/ 47.2 | net   0.5/  0.9/  4.9 | decode   1.0/  2.7/ 73.4 | render-wait  24.1/ 32.3/ 33.3 | GLASS-TO-GLASS  58.3/ 59.0/ 67.0
+[viewer] path DIRECT Ip(192.168.139.3:50773) | recv 29fps shown 29fps | 466 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 7% (1 decoder)
+p50/p95/max ms  draw->cap  24.4/ 26.4/ 26.5 | encode   6.4/  8.2/ 10.0 | net   0.5/  0.9/  1.4 | decode   1.6/  2.0/  2.2 | render-wait  18.6/ 32.0/ 32.8 | GLASS-TO-GLASS  50.7/ 67.3/ 67.7
+[viewer] path DIRECT Ip(192.168.139.3:50773) | recv 29fps shown 29fps | 450 kbps | key 0 skipped 0 superseded 2 bar-miss 0 | CPU 7% (1 decoder)
+p50/p95/max ms  draw->cap  25.0/ 30.0/ 34.0 | encode   6.5/  8.2/  9.6 | net   0.6/  0.9/  1.2 | decode   1.5/  2.0/  2.1 | render-wait  18.1/ 31.8/ 33.1 | GLASS-TO-GLASS  50.6/ 67.2/ 67.6
+[viewer] path DIRECT Ip(192.168.139.3:50773) | recv 29fps shown 29fps | 446 kbps | key 0 skipped 0 superseded 2 bar-miss 0 | CPU 7% (1 decoder)
+p50/p95/max ms  draw->cap  31.6/ 34.0/ 34.1 | encode   6.4/  9.0/ 11.8 | net   0.6/  0.9/  1.7 | decode   1.5/  2.0/  2.2 | render-wait  18.3/ 31.3/ 32.9 | GLASS-TO-GLASS  57.9/ 74.6/ 75.2
+[viewer] path DIRECT Ip(192.168.139.3:50773) | recv 29fps shown 29fps | 454 kbps | key 0 skipped 0 superseded 1 bar-miss 0 | CPU 8% (1 decoder)
+p50/p95/max ms  draw->cap  32.0/ 33.9/ 42.9 | encode   6.5/  8.3/ 10.3 | net   0.6/  0.9/ 11.6 | decode   1.5/  1.9/  3.8 | render-wait  18.9/ 32.7/ 33.2 | GLASS-TO-GLASS  58.2/ 74.6/ 75.3

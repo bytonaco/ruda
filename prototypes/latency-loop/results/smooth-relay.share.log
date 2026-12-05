@@ -1,0 +1,20 @@
+connecting to 5288213efceccb6f77560d3f93fee619a74eb959cde0fd845a9faf85709c18ad ...
+  [enc] low-latency rate control: true
+encoder 1662x1080 @60 8000 kbps H.264
+  [enc] RealTime: ok
+  [enc] ProfileLevel: ok
+  [enc] AverageBitRate: ok
+  [enc] ExpectedFrameRate: ok
+  [enc] MaxKeyFrameInterval: ok
+  [enc] AllowFrameReordering: ok
+  [enc] BaseLayerFrameRateFraction: ok
+  [enc] BaseLayerBitRateFraction: ok
+  [enc] supports EnableLTR: true
+  [enc] hardware: false
+capture: display 1800x1169 pt, excluding 1 other latency-loop process(es)
+connected
+  [enc] hardware after 60 frames: false
+[sharer smooth 1662x1080@60 8000kbps H.264] cap 57fps enc 57fps sent 286 | 1447 kbps | key 2 drop-layer 50% | encode p50/p95/max   9.9/ 11.8/ 41.3 ms | draw->capture  15.5/ 17.9/ 26.4 ms | bar-miss 7 | CPU 28%
+[sharer smooth 1662x1080@60 8000kbps H.264] cap 57fps enc 57fps sent 286 | 3145 kbps | key 9 drop-layer 49% | encode p50/p95/max  10.8/ 12.1/ 13.7 ms | draw->capture  17.3/ 25.9/ 26.3 ms | bar-miss 0 | CPU 27%
+[sharer smooth 1662x1080@60 8000kbps H.264] cap 57fps enc 57fps sent 286 | 3643 kbps | key 8 drop-layer 49% | encode p50/p95/max  11.3/ 12.5/ 14.0 ms | draw->capture  24.3/ 26.2/ 26.4 ms | bar-miss 0 | CPU 28%
+[sharer smooth 1662x1080@60 8000kbps H.264] cap 58fps enc 57fps sent 287 | 3171 kbps | key 7 drop-layer 49% | encode p50/p95/max  11.3/ 13.6/ 15.9 ms | draw->capture  23.9/ 26.2/ 26.5 ms | bar-miss 0 | CPU 29%

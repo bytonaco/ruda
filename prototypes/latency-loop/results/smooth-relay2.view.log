@@ -1,0 +1,16 @@
+ticket written to latency.ticket (89f76f315890f72659e379b24b11c1135d3bf15974ddb781a9a1a2ed53a83ccd)
+now run:  cargo run --release -- share --ticket latency.ticket --preset balanced
+Sharer connected: 0e433fe69334c021d34621c7ea8b9c287d8685835848fd1fe52ce4945be23aca
+[viewer] path RELAY Relay(https://use1-1.relay.n0.iroh.link./) | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 11% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path RELAY Relay(https://use1-1.relay.n0.iroh.link./) | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 5% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | render-wait    - | GLASS-TO-GLASS    -
+decoder ready (H.264, hw=true)
+[viewer] path RELAY Relay(https://use1-1.relay.n0.iroh.link./) | recv 18fps shown 1fps | 625 kbps | key 3 skipped 335 superseded 85 bar-miss 2 | CPU 6% (1 decoder)
+p50/p95/max ms  draw->cap  15.8/ 18.1/ 18.3 | encode   9.5/ 11.4/ 46.7 | net 5827.9/6487.8/6738.4 | decode   0.6/  1.6/ 70.3 | render-wait   7.1/ 30.0/ 30.0 | GLASS-TO-GLASS 5991.9/6325.2/6325.2
+[viewer] path RELAY Relay(https://use1-1.relay.n0.iroh.link./) | recv 0fps shown 0fps | 0 kbps | key 0 skipped 0 superseded 0 bar-miss 0 | CPU 5% (1 decoder)
+p50/p95/max ms  draw->cap    - | encode    - | net    - | decode    - | render-wait    - | GLASS-TO-GLASS    -
+[viewer] path RELAY Relay(https://use1-1.relay.n0.iroh.link./) | recv 0fps shown 0fps | 95 kbps | key 1 skipped 271 superseded 0 bar-miss 0 | CPU 5% (1 decoder)
+p50/p95/max ms  draw->cap  33.5/ 33.5/ 33.5 | encode  14.1/ 14.1/ 14.1 | net 7172.0/7172.0/7172.0 | decode   4.1/  4.1/  4.1 | render-wait  17.4/ 17.4/ 17.4 | GLASS-TO-GLASS 7241.2/7241.2/7241.2
+[viewer] path RELAY Relay(https://use1-1.relay.n0.iroh.link./) | recv 0fps shown 0fps | 115 kbps | key 1 skipped 201 superseded 0 bar-miss 0 | CPU 5% (1 decoder)
+p50/p95/max ms  draw->cap  31.1/ 31.1/ 31.1 | encode  11.0/ 11.0/ 11.0 | net 7902.8/7902.8/7902.8 | decode   3.3/  3.3/  3.3 | render-wait  18.6/ 18.6/ 18.6 | GLASS-TO-GLASS 7966.1/7966.1/7966.1

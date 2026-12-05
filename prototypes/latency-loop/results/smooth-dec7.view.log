@@ -1,0 +1,20 @@
+ticket written to latency.ticket (9e2f7e37b46d0b574bb3f3701e708f32eb51618f142da06437d419b43db93124)
+now run:  cargo run --release -- share --ticket latency.ticket --preset balanced
+Sharer connected: 834043803c2bd37ff1c819e102a59d9ffeb3fe8f0dc407f78cef38ec9a2da624
+decoder ready (H.264, hw=true)
+decoder ready (H.264, hw=true)
+decoder ready (H.264, hw=true)
+decoder ready (H.264, hw=true)
+decoder ready (H.264, hw=true)
+decoder ready (H.264, hw=true)
+decoder ready (H.264, hw=true)
+[viewer] path DIRECT Ip(192.168.100.7:58480) | recv 13fps shown 6fps | 1068 kbps | key 1 skipped 0 superseded 34 bar-miss 13 | CPU 13% (7 decoders)
+p50/p95/max ms  draw->cap  24.4/ 26.4/125.7 | encode   8.5/ 16.2/ 42.1 | net   0.4/  0.8/  3.2 | decode   2.0/  6.2/101.8 | render-wait   9.1/ 16.8/ 18.4 | GLASS-TO-GLASS  42.6/ 50.9/133.6 | extra decode   2.1/  6.4/103.6
+[viewer] path DIRECT Ip(192.168.100.7:58480) | recv 57fps shown 30fps | 740 kbps | key 0 skipped 0 superseded 136 bar-miss 0 | CPU 17% (7 decoders)
+p50/p95/max ms  draw->cap  23.8/ 26.4/ 26.4 | encode  10.3/ 12.2/ 16.2 | net   0.5/  0.7/  1.0 | decode   2.4/  3.4/  3.7 | render-wait   9.2/ 16.4/ 19.6 | GLASS-TO-GLASS  49.6/ 51.0/ 59.3 | extra decode   2.5/  3.4/  4.0
+[viewer] path DIRECT Ip(192.168.100.7:58480) | recv 57fps shown 30fps | 733 kbps | key 0 skipped 0 superseded 136 bar-miss 0 | CPU 17% (7 decoders)
+p50/p95/max ms  draw->cap  24.0/ 26.3/ 26.7 | encode  10.8/ 13.6/ 16.0 | net   0.5/  0.8/  1.0 | decode   2.4/  3.4/  9.8 | render-wait   9.9/ 18.7/ 21.4 | GLASS-TO-GLASS  50.2/ 58.6/ 59.8 | extra decode   2.5/  3.4/  9.7
+[viewer] path DIRECT Ip(192.168.100.7:58480) | recv 57fps shown 30fps | 741 kbps | key 0 skipped 0 superseded 136 bar-miss 0 | CPU 17% (7 decoders)
+p50/p95/max ms  draw->cap  24.0/ 26.3/ 26.8 | encode  11.0/ 13.4/ 16.4 | net   0.5/  0.8/  2.0 | decode   2.6/  3.5/  3.7 | render-wait   7.4/ 16.5/ 21.4 | GLASS-TO-GLASS  42.7/ 58.5/ 59.4 | extra decode   2.5/  3.4/  4.0
+[viewer] path DIRECT Ip(192.168.100.7:58480) | recv 57fps shown 30fps | 728 kbps | key 0 skipped 0 superseded 134 bar-miss 0 | CPU 18% (7 decoders)
+p50/p95/max ms  draw->cap  29.6/ 33.6/ 34.0 | encode  11.8/ 15.8/ 17.3 | net   0.6/  0.8/  1.3 | decode   2.6/  3.6/  3.8 | render-wait   9.4/ 16.8/ 19.5 | GLASS-TO-GLASS  50.5/ 66.2/ 67.1 | extra decode   2.6/  3.5/  4.1
