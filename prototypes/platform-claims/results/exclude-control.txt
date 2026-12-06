@@ -1,0 +1,10 @@
+own visible windows: 1
+hwnd 0x2110752: display affinity = 0x0 (control)
+window rect RECT { left: 192, top: 181, right: 908, bottom: 640 } on monitor RECT { left: 0, top: 0, right: 1920, bottom: 1080 } (328644 px)
+WGC monitor capture:
+  frames delivered in 1.5 s: 45
+  saved results/wgc-monitor-control.png (1920x1080); magenta px in window rect: 285736
+WGC window capture:
+  frames delivered in 1.5 s: 1
+  saved results/wgc-window-control.png (702x452); magenta px in window rect: 285736
+window stays open 30 s for by-eye checks with other tools

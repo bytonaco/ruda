@@ -1,0 +1,48 @@
+== render sessions (default device)
+  pid  18604 msedge.exe               Active peak 0.006
+  pid  13560 Discord.exe              Active peak 0.301
+  pid      0 System Idle Process      Inactive peak 0.000
+
+== msedge.exe: 20 processes
+  root pid 15560 (parent 6248 <exited>)
+    pid    132 ppid  15560 gpu-process                              under root [15560]
+    pid   3928 ppid  15560 renderer                                 under root [15560]
+    pid   5908 ppid  15560 renderer                                 under root [15560]
+    pid   7328 ppid  15560 crashpad-handler                         under root [15560]
+    pid   8880 ppid  15560 utility (storage.mojom.StorageService)   under root [15560]
+    pid  11072 ppid  15560 renderer                                 under root [15560]
+    pid  12340 ppid  15560 utility (video_capture.mojom.VideoCaptureService) under root [15560]
+    pid  15212 ppid  15560 renderer                                 under root [15560]
+    pid  15560 ppid   6248 main                                     under root [15560]
+    pid  15664 ppid  15560 renderer                                 under root [15560]
+    pid  16236 ppid  15560 utility (network.mojom.NetworkService)   under root [15560]
+    pid  16612 ppid  15560 renderer                                 under root [15560]
+    pid  17024 ppid  15560 utility (edge_search_indexer.mojom.SearchIndexerInterfaceBroker) under root [15560]
+    pid  17052 ppid  15560 renderer                                 under root [15560]
+    pid  17440 ppid  15560 renderer                                 under root [15560]
+    pid  18604 ppid  15560 utility (audio.mojom.AudioService)       under root [15560]  <- SESSION Active peak 0.006
+    pid  19388 ppid  15560 renderer                                 under root [15560]
+    pid  21252 ppid  15560 renderer                                 under root [15560]
+    pid  21484 ppid  15560 renderer                                 under root [15560]
+    pid  21496 ppid  15560 renderer                                 under root [15560]
+  session owners: [18604]
+  include-tree root  15560            ->  -57.1 dBFS
+  include-tree session owner  18604   ->  -52.9 dBFS
+
+== Discord.exe: 8 processes
+  root pid 17184 (parent 8436 explorer.exe)
+  root pid 10504 (parent 12092 <exited>)
+    pid   4364 ppid  10504 gpu-process                              under root [10504]
+    pid  10504 ppid  12092 main                                     under root [10504]
+    pid  12492 ppid  10504 crashpad-handler                         under root [10504]
+    pid  12648 ppid  10504 utility (network.mojom.NetworkService)   under root [10504]
+    pid  13560 ppid  10504 renderer                                 under root [10504]  <- SESSION Active peak 0.301
+    pid  14216 ppid  10504 utility (audio.mojom.AudioService)       under root [10504]
+    pid  17184 ppid   8436 main                                     under root [17184]
+    pid  20660 ppid  10504 renderer                                 under root [10504]
+  session owners: [13560]
+  include-tree root  17184            -> silent
+  include-tree root  10504            ->  -34.9 dBFS
+  include-tree session owner  13560   -> silent
+
+== exclude-tree on own pid 16500 (all except Rudá) ->  -46.0 dBFS

@@ -1,0 +1,11 @@
+own visible windows: 1
+SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE): Ok(())
+hwnd 0x7906ba: display affinity = 0x11 (excluded)
+window rect RECT { left: 192, top: 181, right: 908, bottom: 640 } on monitor RECT { left: 0, top: 0, right: 1920, bottom: 1080 } (328644 px)
+WGC monitor capture:
+  frames delivered in 1.5 s: 45
+  saved results/wgc-monitor-excluded.png (1920x1080); magenta px in window rect: 0
+WGC window capture:
+  frames delivered in 1.5 s: 0
+  failed: no WGC frame
+window stays open 30 s for by-eye checks with other tools
