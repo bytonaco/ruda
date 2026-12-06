@@ -22,6 +22,10 @@ _Avoid_: User ID, account ID
 A short row of emoji derived from a Peer's Device Identity, so people can tell that Peer apart from another one using the same Profile. Every language shows the same emoji; only their spoken names are translated.
 _Avoid_: Safety number, verification code, word list
 
+**Nickname**:
+A local name this device gives a Known Peer. It is never sent to anyone, and it is shown alongside that Peer's Profile name wherever this device displays them.
+_Avoid_: Alias, contact name
+
 ### Rooms
 
 **Room**:
