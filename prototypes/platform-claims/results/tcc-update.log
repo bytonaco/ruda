@@ -1,0 +1,84 @@
+=== SystemTime { tv_sec: 1796533724, tv_nsec: 215965000 } pid=49387 build=1.0.0 velopack_version=1.0.0
+  bundle=/Users/tonaco/Applications/RudaTccProbe.app
+  designated => identifier "dev.ruda.prototype.tccprobe" and certificate leaf = H"53898bd1e88a2bce82c2d1c8305f22e6c566ffbb"
+  CDHash=27332bcf1cbc65fe78e91cf55aaace65b2d465fc Authority=Ruda Proto Signing
+  ScreenRecording preflight=false
+  AudioTap samples=228352 peak=0.3589 => GRANTED (non-silent)
+  CGRequestScreenCaptureAccess -> false
+=== SystemTime { tv_sec: 1796533742, tv_nsec: 909152000 } pid=49471 build=1.0.0 velopack_version=1.0.0
+  bundle=/Users/tonaco/Applications/RudaTccProbe.app
+  designated => identifier "dev.ruda.prototype.tccprobe" and certificate leaf = H"53898bd1e88a2bce82c2d1c8305f22e6c566ffbb"
+  CDHash=27332bcf1cbc65fe78e91cf55aaace65b2d465fc Authority=Ruda Proto Signing
+  ScreenRecording preflight=false
+  AudioTap samples=230400 peak=0.3589 => GRANTED (non-silent)
+=== SystemTime { tv_sec: 1796533774, tv_nsec: 893495000 } pid=49637 build=1.0.0 velopack_version=1.0.0
+  bundle=/Users/tonaco/Applications/RudaTccProbe.app
+  designated => identifier "dev.ruda.prototype.tccprobe" and certificate leaf = H"53898bd1e88a2bce82c2d1c8305f22e6c566ffbb"
+  CDHash=27332bcf1cbc65fe78e91cf55aaace65b2d465fc Authority=Ruda Proto Signing
+  ScreenRecording preflight=true
+  AudioTap samples=225280 peak=0.3589 => GRANTED (non-silent)
+=== SystemTime { tv_sec: 1796533787, tv_nsec: 678054000 } pid=49739 build=1.0.0 velopack_version=1.0.0
+  bundle=/Users/tonaco/Applications/RudaTccProbe.app
+  designated => identifier "dev.ruda.prototype.tccprobe" and certificate leaf = H"53898bd1e88a2bce82c2d1c8305f22e6c566ffbb"
+  CDHash=27332bcf1cbc65fe78e91cf55aaace65b2d465fc Authority=Ruda Proto Signing
+  ScreenRecording preflight=true
+  AudioTap samples=224256 peak=0.3589 => GRANTED (non-silent)
+  update available: 1.0.1
+  downloaded; applying and restarting
+=== SystemTime { tv_sec: 1796533790, tv_nsec: 705041000 } pid=49775 build=1.0.1 velopack_version=1.0.1
+  bundle=/Users/tonaco/Applications/RudaTccProbe.app
+  designated => identifier "dev.ruda.prototype.tccprobe" and certificate leaf = H"53898bd1e88a2bce82c2d1c8305f22e6c566ffbb"
+  CDHash=ac3600a4504f745242eee6665ef423baa5af41a7 Authority=Ruda Proto Signing
+  ScreenRecording preflight=true
+  AudioTap samples=224256 peak=0.3589 => GRANTED (non-silent)
+=== SystemTime { tv_sec: 1796533808, tv_nsec: 90620000 } pid=49844 build=1.0.1 velopack_version=1.0.1
+  bundle=/Users/tonaco/Applications/RudaTccProbe.app
+  # designated => cdhash H"7bfbe1f5b8d0a1fdf2ed782dc24202e3a219b15b"
+  CDHash=7bfbe1f5b8d0a1fdf2ed782dc24202e3a219b15b
+  ScreenRecording preflight=false
+  AudioTap samples=230400 peak=0.3589 => GRANTED (non-silent)
+=== SystemTime { tv_sec: 1796533823, tv_nsec: 200156000 } pid=49962 build=1.0.1 velopack_version=1.0.1
+  bundle=/Users/tonaco/Applications/RudaTccProbe.app
+  # designated => cdhash H"7bfbe1f5b8d0a1fdf2ed782dc24202e3a219b15b"
+  CDHash=7bfbe1f5b8d0a1fdf2ed782dc24202e3a219b15b
+  ScreenRecording preflight=false
+  AudioTap samples=231424 peak=0.3589 => GRANTED (non-silent)
+=== SystemTime { tv_sec: 1796533853, tv_nsec: 696984000 } pid=50250 build=1.0.1 velopack_version=1.0.1
+  bundle=/Users/tonaco/Applications/RudaTccProbe.app
+  # designated => cdhash H"7bfbe1f5b8d0a1fdf2ed782dc24202e3a219b15b"
+  CDHash=7bfbe1f5b8d0a1fdf2ed782dc24202e3a219b15b
+  ScreenRecording preflight=false
+  AudioTap samples=229376 peak=0.0000 => DENIED/silent
+=== SystemTime { tv_sec: 1796533865, tv_nsec: 495986000 } pid=50323 build=1.0.1 velopack_version=1.0.1
+  bundle=/Users/tonaco/Applications/RudaTccProbe.app
+  # designated => cdhash H"7bfbe1f5b8d0a1fdf2ed782dc24202e3a219b15b"
+  CDHash=7bfbe1f5b8d0a1fdf2ed782dc24202e3a219b15b
+  ScreenRecording preflight=false
+  AudioTap samples=224256 peak=0.0000 => DENIED/silent
+  CGRequestScreenCaptureAccess -> false
+=== SystemTime { tv_sec: 1796533887, tv_nsec: 419221000 } pid=50383 build=1.0.1 velopack_version=1.0.1
+  bundle=/Users/tonaco/Applications/RudaTccProbe.app
+  designated => identifier "dev.ruda.prototype.tccprobe" and certificate leaf = H"53898bd1e88a2bce82c2d1c8305f22e6c566ffbb"
+  CDHash=c469b29787288bc8436d9e1db00a55d542d5ab15 Authority=Ruda Proto Signing
+  ScreenRecording preflight=false
+  AudioTap samples=229376 peak=0.3589 => GRANTED (non-silent)
+=== SystemTime { tv_sec: 1796533904, tv_nsec: 7447000 } pid=50567 build=1.0.1 velopack_version=1.0.1
+  bundle=/Users/tonaco/Applications/RudaTccProbe.app
+  designated => identifier "dev.ruda.prototype.tccprobe" and certificate leaf = H"53898bd1e88a2bce82c2d1c8305f22e6c566ffbb"
+  CDHash=c469b29787288bc8436d9e1db00a55d542d5ab15 Authority=Ruda Proto Signing
+  ScreenRecording preflight=true
+  AudioTap samples=225280 peak=0.3589 => GRANTED (non-silent)
+=== SystemTime { tv_sec: 1796533915, tv_nsec: 638024000 } pid=50695 build=1.0.1 velopack_version=1.0.1
+  bundle=/Users/tonaco/Applications/RudaTccProbe.app
+  designated => identifier "dev.ruda.prototype.tccprobe" and certificate leaf = H"53898bd1e88a2bce82c2d1c8305f22e6c566ffbb"
+  CDHash=c469b29787288bc8436d9e1db00a55d542d5ab15 Authority=Ruda Proto Signing
+  ScreenRecording preflight=true
+  AudioTap samples=225280 peak=0.3589 => GRANTED (non-silent)
+  update available: 1.0.2
+  downloaded; applying and restarting
+=== SystemTime { tv_sec: 1796533919, tv_nsec: 40796000 } pid=50728 build=1.0.2 velopack_version=1.0.2
+  bundle=/Users/tonaco/Applications/RudaTccProbe.app
+  designated => identifier "dev.ruda.prototype.tccprobe" and certificate leaf = H"53898bd1e88a2bce82c2d1c8305f22e6c566ffbb"
+  CDHash=105f8823542c9cf4ced2b3671bd43f02fc51840a Authority=Ruda Proto Signing
+  ScreenRecording preflight=true
+  AudioTap samples=225280 peak=0.3589 => GRANTED (non-silent)

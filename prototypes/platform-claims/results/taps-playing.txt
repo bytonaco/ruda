@@ -1,0 +1,129 @@
+=== SystemTime { tv_sec: 1796533096, tv_nsec: 926594000 } args=["list"]
+obj=82   pid=355    resp=-1     out=0 bid=com.apple.mediaremoted                        exe=mediaremoted
+obj=83   pid=605    resp=-1     out=0 bid=com.apple.audiomxd                            exe=audiomxd
+obj=84   pid=638    resp=638    out=0 bid=com.apple.universalaccessd                    exe=universalaccessd
+obj=85   pid=696    resp=696    out=0 bid=com.apple.controlcenter                       exe=ControlCenter
+obj=86   pid=635    resp=635    out=0 bid=com.apple.cmio.ContinuityCaptureAgent         exe=ContinuityCaptureAgent
+obj=87   pid=831    resp=831    out=0 bid=com.apple.avconferenced                       exe=avconferenced
+obj=88   pid=845    resp=845    out=0 bid=com.apple.CoreSpeech                          exe=corespeechd
+obj=89   pid=844    resp=844    out=0 bid=com.apple.assistantd                          exe=assistantd
+obj=90   pid=971    resp=691    out=0 bid=dev.kdrag0n.MacVirt.vmgr                      exe=OrbStack Helper
+obj=91   pid=2237   resp=2237   out=0 bid=com.vorssaint.utils                           exe=Vorssaint
+obj=92   pid=2673   resp=-1     out=0 bid=                                              exe=systemstats
+obj=93   pid=17534  resp=17534  out=0 bid=com.apple.PowerChime                          exe=PowerChime
+obj=94   pid=378    resp=378    out=0 bid=com.spotify.client                            exe=Spotify
+obj=95   pid=66222  resp=66222  out=0 bid=com.apple.SiriSetup.SiriSetupSettingsIntents  exe=SiriSetupSettingsIntents
+obj=96   pid=50075  resp=50075  out=0 bid=net.whatsapp.WhatsApp                         exe=WhatsApp
+obj=97   pid=37323  resp=37292  out=1 bid=dev.serafim.fast.core                         exe=YabCore
+obj=98   pid=38253  resp=37292  out=0 bid=dev.serafim.fast.helper                       exe=YabCore Helper
+obj=99   pid=55794  resp=55778  out=0 bid=com.apple.WebKit.GPU                          exe=com.apple.WebKit.GPU
+obj=100  pid=64650  resp=64552  out=0 bid=com.hnc.Discord.helper.Renderer               exe=Discord Helper (Renderer)
+obj=101  pid=64670  resp=64552  out=0 bid=com.hnc.Discord.helper                        exe=Discord Helper
+obj=102  pid=64552  resp=64552  out=0 bid=com.hnc.Discord                               exe=Discord
+obj=103  pid=64671  resp=64552  out=0 bid=com.hnc.Discord.helper                        exe=Discord Helper
+obj=104  pid=45871  resp=45871  out=0 bid=com.apple.accessibility.heard                 exe=heard
+obj=105  pid=55778  resp=55778  out=0 bid=com.raycast.macos                             exe=Raycast
+obj=106  pid=56922  resp=-1     out=0 bid=                                              exe=PerfPowerServices
+obj=107  pid=88410  resp=88410  out=0 bid=com.anthropic.claudefordesktop                exe=Claude
+obj=108  pid=25115  resp=88410  out=0 bid=com.anthropic.claudefordesktop.helper         exe=Claude Helper
+obj=109  pid=25116  resp=88410  out=0 bid=com.anthropic.claudefordesktop.helper         exe=Claude Helper
+obj=110  pid=37292  resp=37292  out=0 bid=dev.serafim.fast                              exe=yab
+obj=111  pid=76539  resp=2233   out=0 bid=com.apple.WebKit.GPU                          exe=com.apple.WebKit.GPU
+obj=112  pid=12748  resp=12748  out=0 bid=com.apple.TelephonyUtilities                  exe=callservicesd
+obj=113  pid=38787  resp=38636  out=0 bid=com.apple.SiriNCService                       exe=SiriNCService
+obj=114  pid=38635  resp=38635  out=0 bid=com.apple.replayd                             exe=replayd
+obj=115  pid=44963  resp=44963  out=0 bid=dev.ruda.prototype.tapprobe                   exe=TapProbe
+=== SystemTime { tv_sec: 1796533097, tv_nsec: 239343000 } args=["tap", "main", "com.google.Chrome"]
+  AudioHardwareCreateProcessTap = 0 tap=116
+  AudioHardwareCreateAggregateDevice = 0 dev=117
+  IOProc = 0, start = 0
+  t=1s samples=0 rms=-inf dBFS peak=0.0000
+  t=2s samples=0 rms=-inf dBFS peak=0.0000
+  t=3s samples=0 rms=-inf dBFS peak=0.0000
+  t=4s samples=0 rms=-inf dBFS peak=0.0000
+  t=5s samples=0 rms=-inf dBFS peak=0.0000
+=== SystemTime { tv_sec: 1796533104, tv_nsec: 908703000 } args=["tap", "group", "com.google.Chrome"]
+  AudioHardwareCreateProcessTap = 0 tap=116
+  AudioHardwareCreateAggregateDevice = 0 dev=117
+  IOProc = 0, start = 0
+  t=1s samples=0 rms=-inf dBFS peak=0.0000
+  t=2s samples=0 rms=-inf dBFS peak=0.0000
+  t=3s samples=0 rms=-inf dBFS peak=0.0000
+  t=4s samples=0 rms=-inf dBFS peak=0.0000
+  t=5s samples=0 rms=-inf dBFS peak=0.0000
+=== SystemTime { tv_sec: 1796533110, tv_nsec: 40974000 } args=["tap", "resp", "com.google.Chrome"]
+  AudioHardwareCreateProcessTap = 0 tap=116
+  AudioHardwareCreateAggregateDevice = 0 dev=117
+  IOProc = 0, start = 0
+  t=1s samples=0 rms=-inf dBFS peak=0.0000
+  t=2s samples=0 rms=-inf dBFS peak=0.0000
+  t=3s samples=0 rms=-inf dBFS peak=0.0000
+  t=4s samples=0 rms=-inf dBFS peak=0.0000
+  t=5s samples=0 rms=-inf dBFS peak=0.0000
+=== SystemTime { tv_sec: 1796533115, tv_nsec: 183629000 } args=["tap", "bundle", "com.google.Chrome"]
+  CATapDescription responds to setBundleIDs: true
+  responds to setProcessRestoreEnabled: true
+  AudioHardwareCreateProcessTap = 0 tap=116
+  AudioHardwareCreateAggregateDevice = 0 dev=117
+  IOProc = 0, start = 0
+  t=1s samples=0 rms=-inf dBFS peak=0.0000
+  t=2s samples=0 rms=-inf dBFS peak=0.0000
+  t=3s samples=0 rms=-inf dBFS peak=0.0000
+  t=4s samples=0 rms=-inf dBFS peak=0.0000
+  t=5s samples=0 rms=-inf dBFS peak=0.0000
+=== SystemTime { tv_sec: 1796533120, tv_nsec: 349773000 } args=["tap", "main", "dev.serafim.fast"]
+  include obj=110 pid=37292 out=0 bid=dev.serafim.fast exe=yab
+  AudioHardwareCreateProcessTap = 0 tap=116
+  AudioHardwareCreateAggregateDevice = 0 dev=117
+  IOProc = 0, start = 0
+  t=1s samples=0 rms=-inf dBFS peak=0.0000
+  t=2s samples=0 rms=-inf dBFS peak=0.0000
+  t=3s samples=0 rms=-inf dBFS peak=0.0000
+  t=4s samples=0 rms=-inf dBFS peak=0.0000
+  t=5s samples=0 rms=-inf dBFS peak=0.0000
+=== SystemTime { tv_sec: 1796533125, tv_nsec: 484637000 } args=["tap", "group", "dev.serafim.fast"]
+  include obj=97 pid=37323 out=1 bid=dev.serafim.fast.core exe=YabCore
+  include obj=98 pid=38253 out=0 bid=dev.serafim.fast.helper exe=YabCore Helper
+  include obj=110 pid=37292 out=0 bid=dev.serafim.fast exe=yab
+  AudioHardwareCreateProcessTap = 0 tap=116
+  AudioHardwareCreateAggregateDevice = 0 dev=117
+  IOProc = 0, start = 0
+  t=1s samples=95232 rms=-16.8 dBFS peak=0.7287
+  t=2s samples=96256 rms=-18.4 dBFS peak=0.6733
+  t=3s samples=96256 rms=-17.9 dBFS peak=0.7197
+  t=4s samples=96256 rms=-19.5 dBFS peak=0.6222
+  t=5s samples=96256 rms=-19.2 dBFS peak=0.5597
+=== SystemTime { tv_sec: 1796533130, tv_nsec: 602207000 } args=["tap", "resp", "dev.serafim.fast"]
+  include obj=97 pid=37323 out=1 bid=dev.serafim.fast.core exe=YabCore
+  include obj=98 pid=38253 out=0 bid=dev.serafim.fast.helper exe=YabCore Helper
+  include obj=110 pid=37292 out=0 bid=dev.serafim.fast exe=yab
+  AudioHardwareCreateProcessTap = 0 tap=116
+  AudioHardwareCreateAggregateDevice = 0 dev=117
+  IOProc = 0, start = 0
+  t=1s samples=95232 rms=-16.1 dBFS peak=0.7253
+  t=2s samples=97280 rms=-17.6 dBFS peak=0.7347
+  t=3s samples=96256 rms=-15.3 dBFS peak=0.7450
+  t=4s samples=96256 rms=-19.8 dBFS peak=0.5995
+  t=5s samples=96256 rms=-15.8 dBFS peak=0.7476
+=== SystemTime { tv_sec: 1796533135, tv_nsec: 737189000 } args=["tap", "bundle", "dev.serafim.fast"]
+  CATapDescription responds to setBundleIDs: true
+  responds to setProcessRestoreEnabled: true
+  AudioHardwareCreateProcessTap = 0 tap=116
+  AudioHardwareCreateAggregateDevice = 0 dev=117
+  IOProc = 0, start = 0
+  t=1s samples=0 rms=-inf dBFS peak=0.0000
+  t=2s samples=0 rms=-inf dBFS peak=0.0000
+  t=3s samples=0 rms=-inf dBFS peak=0.0000
+  t=4s samples=0 rms=-inf dBFS peak=0.0000
+  t=5s samples=0 rms=-inf dBFS peak=0.0000
+=== SystemTime { tv_sec: 1796533147, tv_nsec: 661185000 } args=["tap", "bundle", "dev.serafim.fast.core"]
+  CATapDescription responds to setBundleIDs: true
+  responds to setProcessRestoreEnabled: true
+  AudioHardwareCreateProcessTap = 0 tap=116
+  AudioHardwareCreateAggregateDevice = 0 dev=117
+  IOProc = 0, start = 0
+  t=1s samples=95232 rms=-24.6 dBFS peak=0.7226
+  t=2s samples=96256 rms=-16.9 dBFS peak=0.7527
+  t=3s samples=95232 rms=-18.3 dBFS peak=0.6664
+  t=4s samples=97280 rms=-16.7 dBFS peak=0.7493
+  t=5s samples=96256 rms=-17.7 dBFS peak=0.7405

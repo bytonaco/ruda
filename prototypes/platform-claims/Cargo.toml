@@ -1,0 +1,23 @@
+# PROTOTYPE — throwaway. Answers "Validate open platform claims on real machines" (joaotonaco/ruda#25).
+[package]
+name = "platform-claims"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+gpui = { git = "https://github.com/zed-industries/zed", rev = "1cb7fa678005406068c89fec64bece391960b15b" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "1cb7fa678005406068c89fec64bece391960b15b", features = ["font-kit"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_apple = { git = "https://github.com/zed-industries/zed", rev = "1cb7fa678005406068c89fec64bece391960b15b", features = ["runtime_shaders"] }
+objc2 = "0.6"
+objc2-core-foundation = { version = "=0.3.2", features = ["CFDictionary", "CFNumber", "CFUUID", "CFLocale", "CFArray", "CFString"] }
+objc2-foundation = { version = "0.3.2", features = ["NSBundle", "NSLocale", "NSArray", "NSString", "NSProcessInfo", "NSUUID", "NSValue", "NSDictionary", "NSKeyValueCoding", "NSObjCRuntime"] }
+objc2-core-audio = "=0.3.2"
+objc2-core-audio-types = { version = "=0.3.2" }
+block2 = "0.6"
+libc = "0.2"
+objc2-app-kit = { version = "0.3.2", features = ["NSRunningApplication"] }
+velopack = "=1.2.161"

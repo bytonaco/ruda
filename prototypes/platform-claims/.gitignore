@@ -1,0 +1,5 @@
+target/
+*.app/
+build-*/
+releases/
+locale-probe.txt

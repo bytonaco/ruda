@@ -1,0 +1,35 @@
+=== SystemTime { tv_sec: 1796532567, tv_nsec: 702335000 } args=["list"]
+obj=82   pid=355    resp=-1     out=0 bid=com.apple.mediaremoted                        exe=mediaremoted
+obj=83   pid=605    resp=-1     out=0 bid=com.apple.audiomxd                            exe=audiomxd
+obj=84   pid=638    resp=638    out=0 bid=com.apple.universalaccessd                    exe=universalaccessd
+obj=85   pid=696    resp=696    out=0 bid=com.apple.controlcenter                       exe=ControlCenter
+obj=86   pid=635    resp=635    out=0 bid=com.apple.cmio.ContinuityCaptureAgent         exe=ContinuityCaptureAgent
+obj=87   pid=831    resp=831    out=0 bid=com.apple.avconferenced                       exe=avconferenced
+obj=88   pid=845    resp=845    out=0 bid=com.apple.CoreSpeech                          exe=corespeechd
+obj=89   pid=844    resp=844    out=0 bid=com.apple.assistantd                          exe=assistantd
+obj=90   pid=971    resp=691    out=0 bid=dev.kdrag0n.MacVirt.vmgr                      exe=OrbStack Helper
+obj=91   pid=2237   resp=2237   out=0 bid=com.vorssaint.utils                           exe=Vorssaint
+obj=92   pid=2673   resp=-1     out=0 bid=                                              exe=systemstats
+obj=93   pid=17534  resp=17534  out=0 bid=com.apple.PowerChime                          exe=PowerChime
+obj=94   pid=378    resp=378    out=0 bid=com.spotify.client                            exe=Spotify
+obj=95   pid=66222  resp=66222  out=0 bid=com.apple.SiriSetup.SiriSetupSettingsIntents  exe=SiriSetupSettingsIntents
+obj=96   pid=50075  resp=50075  out=0 bid=net.whatsapp.WhatsApp                         exe=WhatsApp
+obj=97   pid=37323  resp=37292  out=1 bid=dev.serafim.fast.core                         exe=YabCore
+obj=98   pid=38253  resp=37292  out=0 bid=dev.serafim.fast.helper                       exe=YabCore Helper
+obj=99   pid=55794  resp=55778  out=0 bid=com.apple.WebKit.GPU                          exe=com.apple.WebKit.GPU
+obj=100  pid=64650  resp=64552  out=0 bid=com.hnc.Discord.helper.Renderer               exe=Discord Helper (Renderer)
+obj=101  pid=64670  resp=64552  out=0 bid=com.hnc.Discord.helper                        exe=Discord Helper
+obj=102  pid=64552  resp=64552  out=0 bid=com.hnc.Discord                               exe=Discord
+obj=103  pid=64671  resp=64552  out=0 bid=com.hnc.Discord.helper                        exe=Discord Helper
+obj=104  pid=45871  resp=45871  out=0 bid=com.apple.accessibility.heard                 exe=heard
+obj=105  pid=55778  resp=55778  out=0 bid=com.raycast.macos                             exe=Raycast
+obj=106  pid=56922  resp=-1     out=0 bid=                                              exe=PerfPowerServices
+obj=107  pid=88410  resp=88410  out=0 bid=com.anthropic.claudefordesktop                exe=Claude
+obj=108  pid=25115  resp=88410  out=0 bid=com.anthropic.claudefordesktop.helper         exe=Claude Helper
+obj=109  pid=25116  resp=88410  out=0 bid=com.anthropic.claudefordesktop.helper         exe=Claude Helper
+obj=110  pid=37292  resp=37292  out=0 bid=dev.serafim.fast                              exe=yab
+obj=111  pid=76539  resp=2233   out=0 bid=com.apple.WebKit.GPU                          exe=com.apple.WebKit.GPU
+obj=112  pid=12748  resp=12748  out=0 bid=com.apple.TelephonyUtilities                  exe=callservicesd
+obj=113  pid=38787  resp=38636  out=0 bid=com.apple.SiriNCService                       exe=SiriNCService
+obj=114  pid=38635  resp=38635  out=0 bid=com.apple.replayd                             exe=replayd
+obj=115  pid=43632  resp=43632  out=0 bid=dev.ruda.prototype.tapprobe                   exe=TapProbe

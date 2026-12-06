@@ -1,0 +1,202 @@
+=== SystemTime { tv_sec: 1796533334, tv_nsec: 483425000 } args=["list"]
+obj=82   pid=355    resp=-1     out=0 bid=com.apple.mediaremoted                        exe=mediaremoted
+obj=83   pid=605    resp=-1     out=0 bid=com.apple.audiomxd                            exe=audiomxd
+obj=84   pid=638    resp=638    out=0 bid=com.apple.universalaccessd                    exe=universalaccessd
+obj=85   pid=696    resp=696    out=0 bid=com.apple.controlcenter                       exe=ControlCenter
+obj=86   pid=635    resp=635    out=0 bid=com.apple.cmio.ContinuityCaptureAgent         exe=ContinuityCaptureAgent
+obj=87   pid=831    resp=831    out=0 bid=com.apple.avconferenced                       exe=avconferenced
+obj=88   pid=845    resp=845    out=0 bid=com.apple.CoreSpeech                          exe=corespeechd
+obj=89   pid=844    resp=844    out=0 bid=com.apple.assistantd                          exe=assistantd
+obj=90   pid=971    resp=691    out=0 bid=dev.kdrag0n.MacVirt.vmgr                      exe=OrbStack Helper
+obj=91   pid=2237   resp=2237   out=0 bid=com.vorssaint.utils                           exe=Vorssaint
+obj=92   pid=2673   resp=-1     out=0 bid=                                              exe=systemstats
+obj=93   pid=17534  resp=17534  out=0 bid=com.apple.PowerChime                          exe=PowerChime
+obj=94   pid=378    resp=378    out=0 bid=com.spotify.client                            exe=Spotify
+obj=95   pid=66222  resp=66222  out=0 bid=com.apple.SiriSetup.SiriSetupSettingsIntents  exe=SiriSetupSettingsIntents
+obj=96   pid=50075  resp=50075  out=0 bid=net.whatsapp.WhatsApp                         exe=WhatsApp
+obj=97   pid=37323  resp=37292  out=1 bid=dev.serafim.fast.core                         exe=YabCore
+obj=98   pid=38253  resp=37292  out=0 bid=dev.serafim.fast.helper                       exe=YabCore Helper
+obj=99   pid=55794  resp=55778  out=0 bid=com.apple.WebKit.GPU                          exe=com.apple.WebKit.GPU
+obj=100  pid=64650  resp=64552  out=0 bid=com.hnc.Discord.helper.Renderer               exe=Discord Helper (Renderer)
+obj=101  pid=64670  resp=64552  out=1 bid=com.hnc.Discord.helper                        exe=Discord Helper
+obj=102  pid=64552  resp=64552  out=0 bid=com.hnc.Discord                               exe=Discord
+obj=103  pid=64671  resp=64552  out=0 bid=com.hnc.Discord.helper                        exe=Discord Helper
+obj=104  pid=45871  resp=45871  out=0 bid=com.apple.accessibility.heard                 exe=heard
+obj=105  pid=55778  resp=55778  out=0 bid=com.raycast.macos                             exe=Raycast
+obj=106  pid=56922  resp=-1     out=0 bid=                                              exe=PerfPowerServices
+obj=107  pid=88410  resp=88410  out=0 bid=com.anthropic.claudefordesktop                exe=Claude
+obj=108  pid=25115  resp=88410  out=0 bid=com.anthropic.claudefordesktop.helper         exe=Claude Helper
+obj=109  pid=25116  resp=88410  out=0 bid=com.anthropic.claudefordesktop.helper         exe=Claude Helper
+obj=110  pid=37292  resp=37292  out=0 bid=dev.serafim.fast                              exe=yab
+obj=111  pid=76539  resp=2233   out=0 bid=com.apple.WebKit.GPU                          exe=com.apple.WebKit.GPU
+obj=112  pid=12748  resp=12748  out=0 bid=com.apple.TelephonyUtilities                  exe=callservicesd
+obj=113  pid=38787  resp=38636  out=0 bid=com.apple.SiriNCService                       exe=SiriNCService
+obj=114  pid=38635  resp=38635  out=0 bid=com.apple.replayd                             exe=replayd
+obj=115  pid=45537  resp=45498  out=1 bid=com.google.Chrome.helper                      exe=Google Chrome Helper
+obj=116  pid=45538  resp=45498  out=0 bid=com.google.Chrome.helper                      exe=Google Chrome Helper
+obj=117  pid=45996  resp=45996  out=0 bid=dev.ruda.prototype.tapprobe                   exe=TapProbe
+=== SystemTime { tv_sec: 1796533334, tv_nsec: 773332000 } args=["tap", "main", "com.google.Chrome"]
+  AudioHardwareCreateProcessTap = 0 tap=118
+  AudioHardwareCreateAggregateDevice = 0 dev=119
+  IOProc = 0, start = 0
+  t=1s samples=0 rms=-inf dBFS peak=0.0000
+  t=2s samples=0 rms=-inf dBFS peak=0.0000
+  t=3s samples=0 rms=-inf dBFS peak=0.0000
+  t=4s samples=0 rms=-inf dBFS peak=0.0000
+  t=5s samples=0 rms=-inf dBFS peak=0.0000
+=== SystemTime { tv_sec: 1796533340, tv_nsec: 102565000 } args=["tap", "group", "com.google.Chrome"]
+  include obj=115 pid=45537 out=1 bid=com.google.Chrome.helper exe=Google Chrome Helper
+  include obj=116 pid=45538 out=0 bid=com.google.Chrome.helper exe=Google Chrome Helper
+  AudioHardwareCreateProcessTap = 0 tap=118
+  AudioHardwareCreateAggregateDevice = 0 dev=119
+  IOProc = 0, start = 0
+  t=1s samples=95232 rms=-21.1 dBFS peak=0.6193
+  t=2s samples=96256 rms=-20.2 dBFS peak=0.6024
+  t=3s samples=96256 rms=-21.6 dBFS peak=0.5112
+  t=4s samples=96256 rms=-20.4 dBFS peak=0.7109
+  t=5s samples=96256 rms=-19.4 dBFS peak=0.5313
+=== SystemTime { tv_sec: 1796533345, tv_nsec: 260343000 } args=["tap", "resp", "com.google.Chrome"]
+  AudioHardwareCreateProcessTap = 0 tap=118
+  AudioHardwareCreateAggregateDevice = 0 dev=119
+  IOProc = 0, start = 0
+  t=1s samples=0 rms=-inf dBFS peak=0.0000
+  t=2s samples=0 rms=-inf dBFS peak=0.0000
+  t=3s samples=0 rms=-inf dBFS peak=0.0000
+  t=4s samples=0 rms=-inf dBFS peak=0.0000
+  t=5s samples=0 rms=-inf dBFS peak=0.0000
+=== SystemTime { tv_sec: 1796533350, tv_nsec: 411586000 } args=["tap", "bundle", "com.google.Chrome"]
+  CATapDescription responds to setBundleIDs: true
+  responds to setProcessRestoreEnabled: true
+  AudioHardwareCreateProcessTap = 0 tap=118
+  AudioHardwareCreateAggregateDevice = 0 dev=119
+  IOProc = 0, start = 0
+  t=1s samples=0 rms=-inf dBFS peak=0.0000
+  t=2s samples=0 rms=-inf dBFS peak=0.0000
+  t=3s samples=0 rms=-inf dBFS peak=0.0000
+  t=4s samples=0 rms=-inf dBFS peak=0.0000
+  t=5s samples=0 rms=-inf dBFS peak=0.0000
+=== SystemTime { tv_sec: 1796533355, tv_nsec: 562827000 } args=["tap", "main", "com.hnc.Discord"]
+  include obj=102 pid=64552 out=0 bid=com.hnc.Discord exe=Discord
+  AudioHardwareCreateProcessTap = 0 tap=118
+  AudioHardwareCreateAggregateDevice = 0 dev=119
+  IOProc = 0, start = 0
+  t=1s samples=0 rms=-inf dBFS peak=0.0000
+  t=2s samples=0 rms=-inf dBFS peak=0.0000
+  t=3s samples=0 rms=-inf dBFS peak=0.0000
+  t=4s samples=0 rms=-inf dBFS peak=0.0000
+  t=5s samples=0 rms=-inf dBFS peak=0.0000
+=== SystemTime { tv_sec: 1796533360, tv_nsec: 721660000 } args=["tap", "group", "com.hnc.Discord"]
+  include obj=100 pid=64650 out=0 bid=com.hnc.Discord.helper.Renderer exe=Discord Helper (Renderer)
+  include obj=101 pid=64670 out=1 bid=com.hnc.Discord.helper exe=Discord Helper
+  include obj=102 pid=64552 out=0 bid=com.hnc.Discord exe=Discord
+  include obj=103 pid=64671 out=0 bid=com.hnc.Discord.helper exe=Discord Helper
+  AudioHardwareCreateProcessTap = 0 tap=118
+  AudioHardwareCreateAggregateDevice = 0 dev=119
+  IOProc = 0, start = 0
+  t=1s samples=95232 rms=-14.3 dBFS peak=0.7083
+  t=2s samples=96256 rms=-15.2 dBFS peak=0.4768
+  t=3s samples=96256 rms=-14.9 dBFS peak=0.6866
+  t=4s samples=97280 rms=-15.5 dBFS peak=0.6503
+  t=5s samples=96256 rms=-13.5 dBFS peak=0.7203
+=== SystemTime { tv_sec: 1796533365, tv_nsec: 868379000 } args=["tap", "resp", "com.hnc.Discord"]
+  include obj=100 pid=64650 out=0 bid=com.hnc.Discord.helper.Renderer exe=Discord Helper (Renderer)
+  include obj=101 pid=64670 out=1 bid=com.hnc.Discord.helper exe=Discord Helper
+  include obj=102 pid=64552 out=0 bid=com.hnc.Discord exe=Discord
+  include obj=103 pid=64671 out=0 bid=com.hnc.Discord.helper exe=Discord Helper
+  AudioHardwareCreateProcessTap = 0 tap=118
+  AudioHardwareCreateAggregateDevice = 0 dev=119
+  IOProc = 0, start = 0
+  t=1s samples=95232 rms=-14.4 dBFS peak=0.7088
+  t=2s samples=97280 rms=-15.3 dBFS peak=0.7026
+  t=3s samples=95232 rms=-15.3 dBFS peak=0.7207
+  t=4s samples=97280 rms=-13.5 dBFS peak=0.7356
+  t=5s samples=96256 rms=-13.6 dBFS peak=0.7235
+=== SystemTime { tv_sec: 1796533371, tv_nsec: 30695000 } args=["tap", "bundle", "com.hnc.Discord"]
+  CATapDescription responds to setBundleIDs: true
+  responds to setProcessRestoreEnabled: true
+  AudioHardwareCreateProcessTap = 0 tap=118
+  AudioHardwareCreateAggregateDevice = 0 dev=119
+  IOProc = 0, start = 0
+  t=1s samples=0 rms=-inf dBFS peak=0.0000
+  t=2s samples=0 rms=-inf dBFS peak=0.0000
+  t=3s samples=0 rms=-inf dBFS peak=0.0000
+  t=4s samples=0 rms=-inf dBFS peak=0.0000
+  t=5s samples=0 rms=-inf dBFS peak=0.0000
+=== SystemTime { tv_sec: 1796533425, tv_nsec: 720840000 } args=["tap", "resp", "com.google.Chrome"]
+  main app pid (NSRunningApplication) = Some(45498)
+  include obj=115 pid=45537 out=1 bid=com.google.Chrome.helper exe=Google Chrome Helper
+  include obj=116 pid=45538 out=0 bid=com.google.Chrome.helper exe=Google Chrome Helper
+  AudioHardwareCreateProcessTap = 0 tap=118
+  AudioHardwareCreateAggregateDevice = 0 dev=119
+  IOProc = 0, start = 0
+  t=1s samples=95232 rms=-18.7 dBFS peak=0.6617
+  t=2s samples=96256 rms=-19.2 dBFS peak=0.8193
+  t=3s samples=96256 rms=-16.9 dBFS peak=0.8661
+  t=4s samples=96256 rms=-18.6 dBFS peak=0.5676
+  t=5s samples=96256 rms=-18.3 dBFS peak=0.6020
+=== SystemTime { tv_sec: 1796533433, tv_nsec: 516877000 } args=["tap", "bundle+", "com.google.Chrome"]
+  main app pid (NSRunningApplication) = Some(45498)
+  CATapDescription responds to setBundleIDs: true
+  bundleIDs = ["com.google.Chrome", "com.google.Chrome.helper"]
+  responds to setProcessRestoreEnabled: true
+  AudioHardwareCreateProcessTap = 0 tap=118
+  AudioHardwareCreateAggregateDevice = 0 dev=119
+  IOProc = 0, start = 0
+  t=1s samples=95232 rms=-21.9 dBFS peak=0.4691
+  t=2s samples=97280 rms=-20.2 dBFS peak=0.4618
+  t=3s samples=96256 rms=-26.3 dBFS peak=0.3266
+  t=4s samples=96256 rms=-15.5 dBFS peak=0.7644
+  t=5s samples=96256 rms=-16.4 dBFS peak=0.7701
+=== SystemTime { tv_sec: 1796533438, tv_nsec: 643972000 } args=["tap", "resp", "com.hnc.Discord"]
+  main app pid (NSRunningApplication) = Some(-1)
+  include obj=82 pid=355 out=0 bid=com.apple.mediaremoted exe=mediaremoted
+  include obj=83 pid=605 out=0 bid=com.apple.audiomxd exe=audiomxd
+  include obj=92 pid=2673 out=0 bid= exe=systemstats
+  include obj=106 pid=56922 out=0 bid= exe=PerfPowerServices
+  AudioHardwareCreateProcessTap = 0 tap=118
+  AudioHardwareCreateAggregateDevice = 0 dev=119
+  IOProc = 0, start = 0
+  t=1s samples=0 rms=-inf dBFS peak=0.0000
+  t=2s samples=0 rms=-inf dBFS peak=0.0000
+  t=3s samples=0 rms=-inf dBFS peak=0.0000
+  t=4s samples=0 rms=-inf dBFS peak=0.0000
+  t=5s samples=0 rms=-inf dBFS peak=0.0000
+=== SystemTime { tv_sec: 1796533443, tv_nsec: 771490000 } args=["tap", "bundle+", "com.hnc.Discord"]
+  main app pid (NSRunningApplication) = Some(-1)
+  CATapDescription responds to setBundleIDs: true
+  bundleIDs = ["com.hnc.Discord", "com.hnc.Discord.helper.Renderer", "com.hnc.Discord.helper"]
+  responds to setProcessRestoreEnabled: true
+  AudioHardwareCreateProcessTap = 0 tap=118
+  AudioHardwareCreateAggregateDevice = 0 dev=119
+  IOProc = 0, start = 0
+  t=1s samples=95232 rms=-16.6 dBFS peak=0.6747
+  t=2s samples=95232 rms=-15.3 dBFS peak=0.7302
+  t=3s samples=96256 rms=-14.5 dBFS peak=0.7222
+  t=4s samples=96256 rms=-14.1 dBFS peak=0.6750
+  t=5s samples=96256 rms=-14.1 dBFS peak=0.6811
+=== SystemTime { tv_sec: 1796533448, tv_nsec: 952569000 } args=["tap", "resp", "dev.serafim.fast"]
+  main app pid (NSRunningApplication) = Some(37292)
+  include obj=97 pid=37323 out=1 bid=dev.serafim.fast.core exe=YabCore
+  include obj=98 pid=38253 out=0 bid=dev.serafim.fast.helper exe=YabCore Helper
+  include obj=110 pid=37292 out=0 bid=dev.serafim.fast exe=yab
+  AudioHardwareCreateProcessTap = 0 tap=118
+  AudioHardwareCreateAggregateDevice = 0 dev=119
+  IOProc = 0, start = 0
+  t=1s samples=95232 rms=-inf dBFS peak=0.0000
+  t=2s samples=96256 rms=-inf dBFS peak=0.0000
+  t=3s samples=96256 rms=-inf dBFS peak=0.0000
+  t=4s samples=96256 rms=-inf dBFS peak=0.0000
+  t=5s samples=96256 rms=-inf dBFS peak=0.0000
+=== SystemTime { tv_sec: 1796533454, tv_nsec: 104070000 } args=["tap", "bundle+", "dev.serafim.fast"]
+  main app pid (NSRunningApplication) = Some(37292)
+  CATapDescription responds to setBundleIDs: true
+  bundleIDs = ["dev.serafim.fast", "dev.serafim.fast.core", "dev.serafim.fast.helper"]
+  responds to setProcessRestoreEnabled: true
+  AudioHardwareCreateProcessTap = 0 tap=118
+  AudioHardwareCreateAggregateDevice = 0 dev=119
+  IOProc = 0, start = 0
+  t=1s samples=95232 rms=-inf dBFS peak=0.0000
+  t=2s samples=96256 rms=-inf dBFS peak=0.0000
+  t=3s samples=96256 rms=-inf dBFS peak=0.0000
+  t=4s samples=96256 rms=-inf dBFS peak=0.0000
+  t=5s samples=96256 rms=-inf dBFS peak=0.0000
