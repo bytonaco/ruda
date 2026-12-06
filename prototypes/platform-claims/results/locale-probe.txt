@@ -1,0 +1,36 @@
+--- SystemTime { tv_sec: 1796530225, tv_nsec: 205734000 }
+CFLocaleCopyPreferredLanguages: (
+    "en-BR",
+    "pt-BR"
+)
+NSLocale.preferredLanguages: ["en-BR", "pt-BR"]
+NSBundle.localizations: ["en", "es", "pt-BR"]
+NSBundle.preferredLocalizations: ["en"]
+NSLocale.current: "en_BR"
+--- SystemTime { tv_sec: 1796532416, tv_nsec: 54215000 }
+CFLocaleCopyPreferredLanguages: (
+    es
+)
+NSLocale.preferredLanguages: ["es"]
+NSBundle.localizations: ["en", "es", "pt-BR"]
+NSBundle.preferredLocalizations: ["es"]
+NSLocale.current: "es_BR"
+--- SystemTime { tv_sec: 1796532416, tv_nsec: 136008000 }
+CFLocaleCopyPreferredLanguages: (
+    es
+)
+NSLocale.preferredLanguages: ["es"]
+NSBundle.localizations: ["en", "es", "pt-BR"]
+NSBundle.preferredLocalizations: ["es"]
+NSLocale.current: "es_BR"
+--- SystemTime { tv_sec: 1796532458, tv_nsec: 997675000 }
+CFLocaleCopyPreferredLanguages: (
+    "es-BR",
+    en,
+    "en-BR",
+    "pt-BR"
+)
+NSLocale.preferredLanguages: ["es-BR", "en", "en-BR", "pt-BR"]
+NSBundle.localizations: ["en", "es", "pt-BR", "en", "es", "pt-BR"]
+NSBundle.preferredLocalizations: ["es", "es"]
+NSLocale.current: "es_BR"
