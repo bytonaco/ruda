@@ -1,0 +1,25 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+anyhow = "1"
+thiserror = "2"
+ruda-proto = { path = "crates/ruda-proto" }
+ruda-transport = { path = "crates/ruda-transport" }
+ruda-room = { path = "crates/ruda-room" }
+ruda-capture = { path = "crates/ruda-capture" }
+ruda-codec = { path = "crates/ruda-codec" }
+ruda-media = { path = "crates/ruda-media" }
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }

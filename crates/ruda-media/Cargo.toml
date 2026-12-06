@@ -1,0 +1,16 @@
+[package]
+name = "ruda-media"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+ruda-proto.workspace = true
+ruda-capture.workspace = true
+ruda-codec.workspace = true
+thiserror.workspace = true
+
