@@ -88,6 +88,24 @@ fn ninth_refused() {
 }
 
 #[test]
+fn repeat_knock_supersedes_the_old_connection() {
+    check("repeat_knock_supersedes_the_old_connection", |sim| {
+        let (owner, joiner) = knocked(sim);
+        sim.reknock(joiner);
+        assert_eq!(sim.join_state(joiner), &JoinState::Knocking);
+        assert!(sim.run_until(SECOND, |s| s.join_state(joiner) == &JoinState::Waiting));
+        // The old connection closing must not withdraw the request.
+        sim.run_for(SECOND);
+        assert_eq!(sim.requests(owner), [joiner]);
+        sim.admit(owner, joiner);
+        assert!(sim.run_until(SECOND, |s| matches!(
+            s.join_state(joiner),
+            JoinState::Admitted(_)
+        )));
+    });
+}
+
+#[test]
 fn bad_token_refused() {
     check("bad_token_refused", |sim| {
         let owner = sim.add_owner("Owner");

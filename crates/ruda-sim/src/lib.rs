@@ -47,6 +47,18 @@ pub fn check(name: &str, scenario: impl Fn(&mut Sim)) {
     }
 }
 
+fn new_joiner(invite: Invite, profile: Profile) -> Joiner {
+    Joiner::new(invite, profile, APP_VERSION.into(), Caps::empty())
+}
+
+/// Stores `link` as the connection to its Peer. A newer connection
+/// supersedes an older one, which is closed without being reported.
+fn replace_link(links: &mut BTreeMap<EndpointId, Link>, to: EndpointId, link: Link) {
+    if let Some(mut old) = links.insert(to, link) {
+        old.conn.close(ruda_proto::CloseCode::Superseded);
+    }
+}
+
 /// SplitMix64: small, seedable, good enough for scheduling choices.
 struct Rng(u64);
 
@@ -83,6 +95,8 @@ struct Peer {
     endpoint: MemEndpoint,
     role: Role,
     links: BTreeMap<EndpointId, Link>,
+    /// The Invite and Profile a joiner knocks with.
+    knock: Option<(Invite, Profile)>,
     /// Join requests on the Room Owner's screen.
     requests: BTreeSet<EndpointId>,
     /// Every Peer the Room Owner was ever asked about.
@@ -144,6 +158,7 @@ impl Sim {
             endpoint,
             role,
             links: BTreeMap::new(),
+            knock: None,
             requests: BTreeSet::new(),
             asked: BTreeSet::new(),
         });
@@ -171,14 +186,19 @@ impl Sim {
 
     /// Adds a Peer that knocks with `invite` right away.
     pub fn add_joiner(&mut self, name: &str, invite: Invite) -> PeerIx {
-        self.add_peer(|_, _| {
-            Role::Joiner(Joiner::new(
-                invite,
-                Profile { name: name.into() },
-                APP_VERSION.into(),
-                Caps::empty(),
-            ))
-        })
+        let profile = Profile { name: name.into() };
+        let knock = (invite.clone(), profile.clone());
+        let ix = self.add_peer(|_, _| Role::Joiner(new_joiner(invite, profile)));
+        self.peers[ix].knock = Some(knock);
+        ix
+    }
+
+    /// The joiner knocks again on a new connection, as after an app
+    /// restart, while its old connection is still open.
+    pub fn reknock(&mut self, joiner: PeerIx) {
+        let (invite, profile) = self.peers[joiner].knock.clone().expect("peer is a joiner");
+        self.peers[joiner].role = Role::Joiner(new_joiner(invite, profile));
+        self.flush(joiner);
     }
 
     fn owner(&self, ix: PeerIx) -> &OwnerRoom {
@@ -273,7 +293,7 @@ impl Sim {
                 conn,
                 decoder: FrameDecoder::default(),
             };
-            peer.links.insert(link.conn.remote_id(), link);
+            replace_link(&mut peer.links, link.conn.remote_id(), link);
         }
         let remotes: Vec<_> = peer.links.keys().copied().collect();
         for remote in remotes {
@@ -372,13 +392,11 @@ impl Sim {
             match cmd {
                 Command::Connect { to, relay_url } => match peer.endpoint.connect(to, &relay_url) {
                     Ok(conn) => {
-                        peer.links.insert(
-                            to,
-                            Link {
-                                conn,
-                                decoder: FrameDecoder::default(),
-                            },
-                        );
+                        let link = Link {
+                            conn,
+                            decoder: FrameDecoder::default(),
+                        };
+                        replace_link(&mut peer.links, to, link);
                     }
                     Err(_) => self.disconnected(ix, to, CloseReason::Lost, now),
                 },

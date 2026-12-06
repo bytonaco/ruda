@@ -118,6 +118,14 @@ impl OwnerRoom {
         }
     }
 
+    fn welcome(&self) -> ControlMessage {
+        ControlMessage::Welcome(Welcome {
+            proto: PROTO,
+            app_version: self.config.app_version.clone(),
+            caps: self.config.caps,
+        })
+    }
+
     fn is_member(&self, id: EndpointId) -> bool {
         self.members.iter().any(|m| m.endpoint_id == id)
     }
@@ -137,9 +145,23 @@ impl OwnerRoom {
             self.commands.push_back(close(CloseCode::Refused));
             return;
         }
-        // A duplicate knock from a pending Peer or a Member is a stale
-        // connection the transport resolves; the Room keeps its state.
-        if self.pending.contains_key(&from.id) || self.is_member(from.id) {
+        // A repeat knock arrives on a new connection that supersedes the
+        // old one. Answer on it; the request and its deadline stay as they were.
+        let pending = self.pending.contains_key(&from.id);
+        let member = self.is_member(from.id);
+        if pending || member {
+            self.commands.push_back(Command::Send {
+                to: from.id,
+                msg: self.welcome(),
+            });
+            if member {
+                self.commands.push_back(Command::Send {
+                    to: from.id,
+                    msg: ControlMessage::Admitted(Admitted {
+                        roster: self.roster(),
+                    }),
+                });
+            }
             return;
         }
         if self.members.len() >= MAX_MEMBERS {
@@ -149,11 +171,7 @@ impl OwnerRoom {
         let deadline = now + ADMISSION_TIMEOUT;
         self.commands.push_back(Command::Send {
             to: from.id,
-            msg: ControlMessage::Welcome(Welcome {
-                proto: PROTO,
-                app_version: self.config.app_version.clone(),
-                caps: self.config.caps,
-            }),
+            msg: self.welcome(),
         });
         self.commands.push_back(Command::AskOwner {
             peer: from.id,

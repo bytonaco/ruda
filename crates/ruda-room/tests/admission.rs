@@ -235,6 +235,39 @@ fn knocker_hanging_up_withdraws_the_request() {
 }
 
 #[test]
+fn repeat_knock_while_waiting_is_welcomed_on_the_new_connection() {
+    let mut room = owner();
+    room.handle(at(0), knock(1));
+    drain(&mut room);
+    room.handle(at(30), knock(1));
+    let cmds = drain(&mut room);
+    assert!(matches!(
+        &cmds[..],
+        [Command::Send { to, msg: ControlMessage::Welcome(_) }] if *to == peer(1)
+    ));
+    // Same request, same deadline: re-knocking does not buy more time.
+    assert_eq!(room.next_timeout(), Some(ADMISSION_TIMEOUT));
+}
+
+#[test]
+fn repeat_knock_from_a_member_is_admitted_again() {
+    let mut room = owner();
+    room.handle(at(0), knock(1));
+    room.handle(at(1), OwnerEvent::Admit(peer(1)));
+    drain(&mut room);
+    room.handle(at(2), knock(1));
+    let cmds = drain(&mut room);
+    assert!(matches!(
+        &cmds[..],
+        [
+            Command::Send { to: a, msg: ControlMessage::Welcome(_) },
+            Command::Send { to: b, msg: ControlMessage::Admitted(admitted) },
+        ] if *a == peer(1) && *b == peer(1) && admitted.roster.members.len() == 2
+    ));
+    assert_eq!(room.members().len(), 2);
+}
+
+#[test]
 fn invite_matches_the_room() {
     let invite = owner().invite();
     assert_eq!(invite.owner, OWNER);
