@@ -1,0 +1,192 @@
+use ruda_proto::{CloseCode, EndpointId};
+use ruda_transport::mem::{LinkConfig, MemConnection, MemNetwork};
+use ruda_transport::{CloseReason, Connection, Error, Path, Priority, Transport};
+use std::time::Duration;
+
+const A: EndpointId = EndpointId([1; 32]);
+const B: EndpointId = EndpointId([2; 32]);
+
+fn ms(n: u64) -> Duration {
+    Duration::from_millis(n)
+}
+
+/// A dials B over a link with `link`; returns (A side, B side).
+fn pair(link: LinkConfig) -> (MemNetwork, MemConnection, MemConnection) {
+    let net = MemNetwork::new(7);
+    let mut a = net.endpoint(A);
+    let mut b = net.endpoint(B);
+    net.set_link(A, B, link);
+    let relay = b.relay_url();
+    let ca = a.connect(B, &relay).unwrap();
+    assert!(b.accept().is_none(), "handshake takes one link delay");
+    net.advance_to(net.now() + link.delay);
+    let cb = b.accept().expect("incoming connection");
+    (net, ca, cb)
+}
+
+fn link(delay_ms: u64) -> LinkConfig {
+    LinkConfig {
+        delay: ms(delay_ms),
+        ..LinkConfig::default()
+    }
+}
+
+#[test]
+fn accepted_connection_knows_the_dialer() {
+    let (_net, ca, cb) = pair(link(10));
+    assert_eq!(cb.remote_id(), A);
+    assert_eq!(ca.remote_id(), B);
+    assert_eq!(cb.remote_relay_url(), MemNetwork::relay_url_of(A));
+}
+
+#[test]
+fn control_is_ordered_and_arrives_after_the_link_delay() {
+    let (net, mut ca, mut cb) = pair(link(10));
+    ca.send_control(b"one").unwrap();
+    net.set_link(A, B, link(1));
+    ca.send_control(b"two").unwrap();
+    net.advance_to(net.now() + ms(9));
+    assert_eq!(cb.recv_control(), None);
+    net.advance_to(net.now() + ms(1));
+    assert_eq!(cb.recv_control().as_deref(), Some(&b"one"[..]));
+    assert_eq!(cb.recv_control().as_deref(), Some(&b"two"[..]));
+}
+
+#[test]
+fn close_reaches_the_peer_with_its_code() {
+    let (net, mut ca, mut cb) = pair(link(10));
+    ca.send_control(b"bye").unwrap();
+    ca.close(CloseCode::Declined);
+    assert_eq!(
+        ca.close_reason(),
+        Some(CloseReason::Closed(CloseCode::Declined))
+    );
+    assert_eq!(ca.send_control(b"x"), Err(Error::Closed));
+    net.advance_to(net.now() + ms(10));
+    assert_eq!(cb.recv_control().as_deref(), Some(&b"bye"[..]));
+    assert_eq!(
+        cb.close_reason(),
+        Some(CloseReason::Closed(CloseCode::Declined))
+    );
+}
+
+#[test]
+fn connecting_to_an_unknown_peer_fails() {
+    let net = MemNetwork::new(1);
+    let mut a = net.endpoint(A);
+    assert_eq!(
+        a.connect(B, "mem://nowhere").err(),
+        Some(Error::Unreachable)
+    );
+}
+
+#[test]
+fn frames_take_bandwidth_and_delay() {
+    // 1000 bytes at 100 kB/s = 10 ms on the wire, plus 5 ms delay.
+    let (net, mut ca, mut cb) = pair(LinkConfig {
+        delay: ms(5),
+        bandwidth: Some(100_000),
+        ..LinkConfig::default()
+    });
+    ca.send_frame(vec![0; 1000], Priority::Base, ms(100))
+        .unwrap();
+    net.advance_to(net.now() + ms(14));
+    assert_eq!(cb.recv_frame(), None);
+    net.advance_to(net.now() + ms(1));
+    assert_eq!(cb.recv_frame().map(|f| f.len()), Some(1000));
+    assert_eq!(ca.stats().delivered_bytes, 1000);
+}
+
+#[test]
+fn higher_priority_frames_go_first() {
+    let (net, mut ca, mut cb) = pair(LinkConfig {
+        delay: ms(1),
+        bandwidth: Some(100_000),
+        ..LinkConfig::default()
+    });
+    // The first frame occupies the link; the next two queue behind it.
+    ca.send_frame(vec![0; 100], Priority::Base, ms(500))
+        .unwrap();
+    ca.send_frame(vec![1; 100], Priority::Enhancement, ms(500))
+        .unwrap();
+    ca.send_frame(vec![2; 100], Priority::Keyframe, ms(500))
+        .unwrap();
+    net.advance_to(net.now() + ms(100));
+    let order: Vec<u8> = std::iter::from_fn(|| cb.recv_frame())
+        .map(|f| f[0])
+        .collect();
+    assert_eq!(order, [0, 2, 1]);
+}
+
+#[test]
+fn frames_past_their_deadline_are_reset() {
+    let (net, mut ca, mut cb) = pair(LinkConfig {
+        delay: ms(5),
+        bandwidth: Some(100_000),
+        ..LinkConfig::default()
+    });
+    // 10 ms on the wire + 5 ms delay misses a 12 ms deadline.
+    ca.send_frame(vec![0; 1000], Priority::Base, ms(12))
+        .unwrap();
+    net.advance_to(net.now() + ms(100));
+    assert_eq!(cb.recv_frame(), None);
+    assert_eq!(ca.stats().resets, 1);
+    assert_eq!(ca.stats().delivered_bytes, 0);
+}
+
+#[test]
+fn a_superseded_frame_can_be_reset() {
+    let (net, mut ca, mut cb) = pair(LinkConfig {
+        delay: ms(5),
+        bandwidth: Some(10_000),
+        ..LinkConfig::default()
+    });
+    ca.send_frame(vec![0; 100], Priority::Base, ms(500))
+        .unwrap();
+    let stale = ca
+        .send_frame(vec![1; 100], Priority::Base, ms(500))
+        .unwrap();
+    ca.reset_frame(stale);
+    net.advance_to(net.now() + ms(500));
+    let got: Vec<u8> = std::iter::from_fn(|| cb.recv_frame())
+        .map(|f| f[0])
+        .collect();
+    assert_eq!(got, [0]);
+    assert_eq!(ca.stats().resets, 1);
+}
+
+#[test]
+fn datagrams_follow_the_programmed_loss() {
+    let (net, mut ca, mut cb) = pair(link(1));
+    for _ in 0..10 {
+        ca.send_datagram(vec![0; 10]).unwrap();
+    }
+    net.set_link(
+        A,
+        B,
+        LinkConfig {
+            delay: ms(1),
+            loss: 1.0,
+            ..LinkConfig::default()
+        },
+    );
+    for _ in 0..10 {
+        ca.send_datagram(vec![1; 10]).unwrap();
+    }
+    net.advance_to(net.now() + ms(5));
+    let got: Vec<_> = std::iter::from_fn(|| cb.recv_datagram()).collect();
+    assert_eq!(got, vec![vec![0; 10]; 10]);
+}
+
+#[test]
+fn stats_report_rtt_and_path() {
+    let (net, ca, cb) = pair(LinkConfig {
+        delay: ms(20),
+        path: Path::Relayed,
+        ..LinkConfig::default()
+    });
+    assert_eq!(ca.stats().rtt, ms(40));
+    assert_eq!(cb.stats().path, Path::Relayed);
+    net.set_link(A, B, link(3));
+    assert_eq!(ca.stats().path, Path::Direct);
+}

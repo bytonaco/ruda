@@ -1,12 +1,17 @@
-//! Wire types shared by every layer. No dependencies.
+//! Wire types shared by every layer.
 
-/// Protocol version spoken by this build.
-pub const PROTOCOL_VERSION: u32 = 1;
+mod close;
+mod control;
+mod frame;
+mod ids;
+mod invite;
+pub mod varint;
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn protocol_version_starts_at_one() {
-        assert_eq!(super::PROTOCOL_VERSION, 1);
-    }
-}
+pub use close::CloseCode;
+pub use control::{
+    Admitted, Caps, ControlMessage, Hello, HelloKind, PROTO, Profile, ProtoVersion, Roster,
+    RosterEntry, Welcome,
+};
+pub use frame::{FrameDecoder, FrameError, MAX_CONTROL_MESSAGE, encode_frame};
+pub use ids::{EndpointId, InviteToken, RoomId};
+pub use invite::{INVITE_VERSION, Invite, InviteError};

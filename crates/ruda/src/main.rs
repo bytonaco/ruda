@@ -6,7 +6,11 @@ use ruda_room as _;
 use ruda_transport as _;
 
 fn banner() -> String {
-    format!("ruda (protocol v{})", ruda_proto::PROTOCOL_VERSION)
+    format!(
+        "ruda (protocol v{}.{})",
+        ruda_proto::PROTO.major,
+        ruda_proto::PROTO.minor
+    )
 }
 
 fn main() -> Result<()> {
@@ -18,6 +22,6 @@ fn main() -> Result<()> {
 mod tests {
     #[test]
     fn banner_names_protocol_version() {
-        assert_eq!(super::banner(), "ruda (protocol v1)");
+        assert_eq!(super::banner(), "ruda (protocol v1.0)");
     }
 }

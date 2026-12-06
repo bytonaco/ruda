@@ -19,7 +19,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo clippy -p ruda-proto -p ruda-room -p ruda-transport --all-targets -- -D warnings
+      - run: cargo clippy -p ruda-proto -p ruda-room -p ruda-transport -p ruda-sim --all-targets --all-features -- -D warnings
   deny:
     runs-on: ubuntu-latest
     steps:
@@ -35,7 +35,7 @@ jobs:
           components: llvm-tools-preview
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-llvm-cov
-      - run: cargo llvm-cov -p ruda-proto -p ruda-room --summary-only
+      - run: cargo llvm-cov -p ruda-proto -p ruda-room -p ruda-transport -p ruda-sim --all-features --summary-only
   platform:
     strategy:
       fail-fast: false

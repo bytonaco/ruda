@@ -1,10 +1,45 @@
 //! Sans-IO Room state machine: events in, commands out.
+//!
+//! Time is a `Duration` from any fixed origin the driver picks. Nothing
+//! here reads a clock, a socket or a random number generator.
 
-use ruda_proto as _;
+mod joiner;
+mod owner;
 
-/// Room logic failures.
-#[derive(Debug, thiserror::Error)]
-pub enum Error {
-    #[error("room closed")]
-    Closed,
+pub use joiner::{JoinEnd, JoinEvent, JoinState, Joiner};
+pub use owner::{OwnerConfig, OwnerEvent, OwnerRoom};
+
+use ruda_proto::{CloseCode, ControlMessage, EndpointId, Profile};
+use std::time::Duration;
+
+/// Most Members a Room holds, Room Owner included.
+pub const MAX_MEMBERS: usize = 8;
+
+/// How long a knock waits for the Room Owner before auto-reject.
+pub const ADMISSION_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// The remote end of a connection, as the transport reports it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Remote {
+    pub id: EndpointId,
+    pub relay_url: String,
+}
+
+/// What the driver must do next.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Command {
+    /// Dial a Peer.
+    Connect { to: EndpointId, relay_url: String },
+    /// Send a control message on the connection to `to`.
+    Send { to: EndpointId, msg: ControlMessage },
+    /// Close the connection to `to`.
+    Close { to: EndpointId, code: CloseCode },
+    /// Show the Room Owner a join request.
+    AskOwner {
+        peer: EndpointId,
+        profile: Profile,
+        deadline: Duration,
+    },
+    /// Remove a join request from the Room Owner's view.
+    DropRequest { peer: EndpointId },
 }

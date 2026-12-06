@@ -1,0 +1,422 @@
+//! In-memory transport with virtual time and programmable links.
+//!
+//! Time moves only through [`MemNetwork::advance_to`]. Control is reliable
+//! and ordered and pays the link delay. Frames share the link's bandwidth
+//! by priority, and are reset when they would miss their deadline.
+//! Datagrams pay the delay and are dropped at the link's loss rate.
+
+use crate::{CloseReason, Connection, Error, FrameId, Path, PeerId, Priority, Stats, Transport};
+use ruda_proto::CloseCode;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, VecDeque};
+use std::rc::Rc;
+use std::time::Duration;
+
+/// One link between two Peers, the same both ways.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinkConfig {
+    pub delay: Duration,
+    /// Datagram loss probability, 0.0–1.0.
+    pub loss: f64,
+    /// Frame bandwidth in bytes per second; `None` is unlimited.
+    pub bandwidth: Option<u64>,
+    pub path: Path,
+}
+
+impl Default for LinkConfig {
+    fn default() -> Self {
+        LinkConfig {
+            delay: Duration::from_millis(10),
+            loss: 0.0,
+            bandwidth: None,
+            path: Path::Direct,
+        }
+    }
+}
+
+/// The shared in-memory network. Clones share state.
+#[derive(Clone)]
+pub struct MemNetwork(Rc<RefCell<Net>>);
+
+struct Net {
+    now: Duration,
+    rng: u64,
+    endpoints: BTreeMap<PeerId, VecDeque<(Duration, usize)>>,
+    links: BTreeMap<(PeerId, PeerId), LinkConfig>,
+    conns: Vec<Conn>,
+    next_frame: u64,
+}
+
+struct Queued {
+    id: FrameId,
+    bytes: Vec<u8>,
+    priority: Priority,
+    enqueued: Duration,
+    deadline: Duration,
+}
+
+/// Traffic sent by one side.
+#[derive(Default)]
+struct Outbound {
+    queue: Vec<Queued>,
+    busy_until: Duration,
+    last_control: Duration,
+    control: VecDeque<(Duration, Vec<u8>)>,
+    frames: Vec<(Duration, FrameId, Vec<u8>)>,
+    datagrams: Vec<(Duration, Vec<u8>)>,
+    close: Option<(Duration, CloseCode)>,
+    delivered_bytes: u64,
+    resets: u64,
+}
+
+/// What one side has received.
+#[derive(Default)]
+struct Inbound {
+    control: VecDeque<Vec<u8>>,
+    frames: VecDeque<Vec<u8>>,
+    datagrams: VecDeque<Vec<u8>>,
+    closed: Option<CloseReason>,
+}
+
+/// `ends[0]` dialed `ends[1]`. `out[s]` is what side `s` sends.
+struct Conn {
+    ends: [PeerId; 2],
+    out: [Outbound; 2],
+    inb: [Inbound; 2],
+}
+
+impl Net {
+    fn link(&self, a: PeerId, b: PeerId) -> LinkConfig {
+        self.links
+            .get(&(a.min(b), a.max(b)))
+            .copied()
+            .unwrap_or_default()
+    }
+
+    /// SplitMix64.
+    fn next_f64(&mut self) -> f64 {
+        self.rng = self.rng.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.rng;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^= z >> 31;
+        (z >> 11) as f64 / (1u64 << 53) as f64
+    }
+
+    /// Starts queued frames from `side` whose turn on the link comes by `upto`.
+    fn pump(&mut self, key: usize, side: usize, upto: Duration) {
+        let conn = &self.conns[key];
+        let link = self.link(conn.ends[0], conn.ends[1]);
+        let out = &mut self.conns[key].out[side];
+        loop {
+            let Some(oldest) = out.queue.iter().map(|q| q.enqueued).min() else {
+                return;
+            };
+            let start = out.busy_until.max(oldest);
+            if start > upto {
+                return;
+            }
+            let (i, _) = out
+                .queue
+                .iter()
+                .enumerate()
+                .filter(|(_, q)| q.enqueued <= start)
+                .min_by_key(|(_, q)| (q.priority, q.id))
+                .expect("oldest is a candidate");
+            let q = out.queue.remove(i);
+            let wire = link.bandwidth.map_or(Duration::ZERO, |bw| {
+                Duration::from_secs_f64(q.bytes.len() as f64 / bw as f64)
+            });
+            let finish = start + wire;
+            if finish + link.delay > q.deadline {
+                out.resets += 1;
+                out.busy_until = finish.min(q.deadline).max(start);
+            } else {
+                out.busy_until = finish;
+                out.frames.push((finish + link.delay, q.id, q.bytes));
+            }
+        }
+    }
+
+    fn deliver(&mut self, key: usize, side: usize, t: Duration) {
+        let other = 1 - side;
+        let conn = &mut self.conns[key];
+        let out = &mut conn.out[side];
+        let inb = &mut conn.inb[other];
+        let cutoff = out.close.map_or(t, |(at, _)| at.min(t));
+        let open = inb.closed.is_none();
+        while out.control.front().is_some_and(|(at, _)| *at <= cutoff) {
+            let (_, bytes) = out.control.pop_front().expect("front exists");
+            if open {
+                inb.control.push_back(bytes);
+            }
+        }
+        out.frames.sort_by_key(|(at, id, _)| (*at, *id));
+        let n = out.frames.partition_point(|(at, ..)| *at <= cutoff);
+        for (_, _, bytes) in out.frames.drain(..n) {
+            out.delivered_bytes += bytes.len() as u64;
+            if open {
+                inb.frames.push_back(bytes);
+            }
+        }
+        out.datagrams.sort_by_key(|(at, _)| *at);
+        let n = out.datagrams.partition_point(|(at, _)| *at <= cutoff);
+        for (_, bytes) in out.datagrams.drain(..n) {
+            if open {
+                inb.datagrams.push_back(bytes);
+            }
+        }
+        if let Some((at, code)) = out.close
+            && at <= t
+        {
+            out.frames.clear();
+            out.datagrams.clear();
+            inb.closed.get_or_insert(CloseReason::Closed(code));
+        }
+    }
+}
+
+impl MemNetwork {
+    /// `seed` drives every random choice, e.g. datagram loss.
+    pub fn new(seed: u64) -> Self {
+        MemNetwork(Rc::new(RefCell::new(Net {
+            now: Duration::ZERO,
+            rng: seed,
+            endpoints: BTreeMap::new(),
+            links: BTreeMap::new(),
+            conns: Vec::new(),
+            next_frame: 0,
+        })))
+    }
+
+    pub fn now(&self) -> Duration {
+        self.0.borrow().now
+    }
+
+    /// Moves virtual time forward, delivering everything due by `t`.
+    pub fn advance_to(&self, t: Duration) {
+        let mut net = self.0.borrow_mut();
+        let t = t.max(net.now);
+        for key in 0..net.conns.len() {
+            for side in 0..2 {
+                net.pump(key, side, t);
+                net.deliver(key, side, t);
+            }
+        }
+        net.now = t;
+    }
+
+    /// The Relay URL a `mem` endpoint reports.
+    pub fn relay_url_of(id: PeerId) -> String {
+        let hex: String = id.0[..4].iter().map(|b| format!("{b:02x}")).collect();
+        format!("mem://relay/{hex}")
+    }
+
+    /// Joins the network as `id`.
+    pub fn endpoint(&self, id: PeerId) -> MemEndpoint {
+        self.0.borrow_mut().endpoints.entry(id).or_default();
+        MemEndpoint {
+            net: self.clone(),
+            id,
+        }
+    }
+
+    /// Sets the link between `a` and `b`; it applies to traffic sent from now on.
+    pub fn set_link(&self, a: PeerId, b: PeerId, link: LinkConfig) {
+        self.0.borrow_mut().links.insert((a.min(b), a.max(b)), link);
+    }
+}
+
+pub struct MemEndpoint {
+    net: MemNetwork,
+    id: PeerId,
+}
+
+impl Transport for MemEndpoint {
+    type Connection = MemConnection;
+
+    fn local_id(&self) -> PeerId {
+        self.id
+    }
+
+    fn relay_url(&self) -> String {
+        MemNetwork::relay_url_of(self.id)
+    }
+
+    fn connect(&mut self, to: PeerId, _relay_url: &str) -> Result<MemConnection, Error> {
+        let mut net = self.net.0.borrow_mut();
+        if !net.endpoints.contains_key(&to) {
+            return Err(Error::Unreachable);
+        }
+        let key = net.conns.len();
+        net.conns.push(Conn {
+            ends: [self.id, to],
+            out: Default::default(),
+            inb: Default::default(),
+        });
+        let ready = net.now + net.link(self.id, to).delay;
+        net.endpoints
+            .get_mut(&to)
+            .expect("checked above")
+            .push_back((ready, key));
+        Ok(MemConnection {
+            net: self.net.clone(),
+            key,
+            side: 0,
+        })
+    }
+
+    fn accept(&mut self) -> Option<MemConnection> {
+        let mut net = self.net.0.borrow_mut();
+        let now = net.now;
+        let incoming = net.endpoints.get_mut(&self.id)?;
+        if incoming.front().is_some_and(|(at, _)| *at <= now) {
+            let (_, key) = incoming.pop_front()?;
+            return Some(MemConnection {
+                net: self.net.clone(),
+                key,
+                side: 1,
+            });
+        }
+        None
+    }
+}
+
+pub struct MemConnection {
+    net: MemNetwork,
+    key: usize,
+    side: usize,
+}
+
+impl MemConnection {
+    fn link(&self) -> LinkConfig {
+        let net = self.net.0.borrow();
+        let ends = net.conns[self.key].ends;
+        net.link(ends[0], ends[1])
+    }
+
+    fn check_open(&self) -> Result<(), Error> {
+        let net = self.net.0.borrow();
+        match net.conns[self.key].inb[self.side].closed {
+            Some(_) => Err(Error::Closed),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Connection for MemConnection {
+    fn remote_id(&self) -> PeerId {
+        self.net.0.borrow().conns[self.key].ends[1 - self.side]
+    }
+
+    fn remote_relay_url(&self) -> String {
+        MemNetwork::relay_url_of(self.remote_id())
+    }
+
+    fn send_control(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.check_open()?;
+        let delay = self.link().delay;
+        let mut net = self.net.0.borrow_mut();
+        let now = net.now;
+        let out = &mut net.conns[self.key].out[self.side];
+        let at = out.last_control.max(now + delay);
+        out.last_control = at;
+        out.control.push_back((at, bytes.to_vec()));
+        Ok(())
+    }
+
+    fn recv_control(&mut self) -> Option<Vec<u8>> {
+        self.net.0.borrow_mut().conns[self.key].inb[self.side]
+            .control
+            .pop_front()
+    }
+
+    fn send_frame(
+        &mut self,
+        bytes: Vec<u8>,
+        priority: Priority,
+        deadline: Duration,
+    ) -> Result<FrameId, Error> {
+        self.check_open()?;
+        let mut net = self.net.0.borrow_mut();
+        let id = FrameId(net.next_frame);
+        net.next_frame += 1;
+        let now = net.now;
+        net.conns[self.key].out[self.side].queue.push(Queued {
+            id,
+            bytes,
+            priority,
+            enqueued: now,
+            deadline: now + deadline,
+        });
+        net.pump(self.key, self.side, now);
+        Ok(id)
+    }
+
+    fn reset_frame(&mut self, id: FrameId) {
+        let mut net = self.net.0.borrow_mut();
+        let out = &mut net.conns[self.key].out[self.side];
+        let before = out.queue.len() + out.frames.len();
+        out.queue.retain(|q| q.id != id);
+        out.frames.retain(|(_, f, _)| *f != id);
+        if out.queue.len() + out.frames.len() < before {
+            out.resets += 1;
+        }
+    }
+
+    fn recv_frame(&mut self) -> Option<Vec<u8>> {
+        self.net.0.borrow_mut().conns[self.key].inb[self.side]
+            .frames
+            .pop_front()
+    }
+
+    fn send_datagram(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
+        self.check_open()?;
+        let link = self.link();
+        let mut net = self.net.0.borrow_mut();
+        if net.next_f64() < link.loss {
+            return Ok(());
+        }
+        let at = net.now + link.delay;
+        net.conns[self.key].out[self.side]
+            .datagrams
+            .push((at, bytes));
+        Ok(())
+    }
+
+    fn recv_datagram(&mut self) -> Option<Vec<u8>> {
+        self.net.0.borrow_mut().conns[self.key].inb[self.side]
+            .datagrams
+            .pop_front()
+    }
+
+    fn stats(&self) -> Stats {
+        let link = self.link();
+        let net = self.net.0.borrow();
+        let out = &net.conns[self.key].out[self.side];
+        Stats {
+            rtt: link.delay * 2,
+            delivered_bytes: out.delivered_bytes,
+            resets: out.resets,
+            path: link.path,
+        }
+    }
+
+    fn close(&mut self, code: CloseCode) {
+        if self.check_open().is_err() {
+            return;
+        }
+        let delay = self.link().delay;
+        let mut net = self.net.0.borrow_mut();
+        let now = net.now;
+        let conn = &mut net.conns[self.key];
+        let out = &mut conn.out[self.side];
+        out.queue.clear();
+        out.close = Some((out.last_control.max(now + delay), code));
+        conn.inb[self.side].closed = Some(CloseReason::Closed(code));
+    }
+
+    fn close_reason(&self) -> Option<CloseReason> {
+        self.net.0.borrow().conns[self.key].inb[self.side].closed
+    }
+}

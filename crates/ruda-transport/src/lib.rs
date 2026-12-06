@@ -1,10 +1,93 @@
-//! Transport behind a trait (iroh lands here later).
+//! The transport seam. The iroh implementation lands here later; `mem`
+//! gives an in-memory one with virtual time for tests and `ruda-sim`.
 
-use ruda_proto as _;
+#[cfg(feature = "mem")]
+pub mod mem;
 
-/// Transport failures.
-#[derive(Debug, thiserror::Error)]
+use ruda_proto::CloseCode;
+pub use ruda_proto::EndpointId as PeerId;
+use std::time::Duration;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
-    #[error("transport closed")]
+    #[error("connection closed")]
     Closed,
+    #[error("peer unreachable")]
+    Unreachable,
+}
+
+/// Send order on a congested link: lower goes first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Priority {
+    Keyframe,
+    Base,
+    Enhancement,
+}
+
+/// How a connection currently reaches the Peer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Path {
+    #[default]
+    Direct,
+    Relayed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    pub rtt: Duration,
+    /// Frame bytes that reached the Peer.
+    pub delivered_bytes: u64,
+    /// Frames reset before delivery, by deadline or by the caller.
+    pub resets: u64,
+    pub path: Path,
+}
+
+/// Handle to a frame passed to `send_frame`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FrameId(pub u64);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseReason {
+    /// Closed by either side with a code.
+    Closed(CloseCode),
+    /// Timed out or failed without a code.
+    Lost,
+}
+
+/// One connection to one Peer. Every call is non-blocking.
+pub trait Connection {
+    fn remote_id(&self) -> PeerId;
+    fn remote_relay_url(&self) -> String;
+    /// Appends bytes to the ordered, reliable control channel.
+    fn send_control(&mut self, bytes: &[u8]) -> Result<(), Error>;
+    /// The next chunk of control bytes, in order.
+    fn recv_control(&mut self) -> Option<Vec<u8>>;
+    /// Sends one frame on its own stream. It is reset if it cannot be
+    /// delivered within `deadline` of now.
+    fn send_frame(
+        &mut self,
+        bytes: Vec<u8>,
+        priority: Priority,
+        deadline: Duration,
+    ) -> Result<FrameId, Error>;
+    /// Resets a frame not yet delivered, e.g. when a newer one supersedes it.
+    fn reset_frame(&mut self, id: FrameId);
+    fn recv_frame(&mut self) -> Option<Vec<u8>>;
+    /// Unreliable, unordered.
+    fn send_datagram(&mut self, bytes: Vec<u8>) -> Result<(), Error>;
+    fn recv_datagram(&mut self) -> Option<Vec<u8>>;
+    fn stats(&self) -> Stats;
+    fn close(&mut self, code: CloseCode);
+    /// `Some` once the connection is closed, by either side.
+    fn close_reason(&self) -> Option<CloseReason>;
+}
+
+/// The local endpoint: dials and accepts connections.
+pub trait Transport {
+    type Connection: Connection;
+    fn local_id(&self) -> PeerId;
+    /// This endpoint's home Relay.
+    fn relay_url(&self) -> String;
+    fn connect(&mut self, to: PeerId, relay_url: &str) -> Result<Self::Connection, Error>;
+    fn accept(&mut self) -> Option<Self::Connection>;
 }

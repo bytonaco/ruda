@@ -1,0 +1,216 @@
+use crate::{ADMISSION_TIMEOUT, Command, MAX_MEMBERS, Remote};
+use ruda_proto::{
+    Admitted, Caps, CloseCode, ControlMessage, EndpointId, Hello, HelloKind, Invite, InviteToken,
+    PROTO, Profile, RoomId, Roster, RosterEntry, Welcome,
+};
+use std::collections::{BTreeMap, VecDeque};
+use std::time::Duration;
+
+/// Everything a Room Owner needs to open a Room. The caller supplies the
+/// random `room_id` and `token`.
+#[derive(Clone, Debug)]
+pub struct OwnerConfig {
+    pub id: EndpointId,
+    pub relay_url: String,
+    pub profile: Profile,
+    pub room_id: RoomId,
+    pub token: InviteToken,
+    pub app_version: String,
+    pub caps: Caps,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OwnerEvent {
+    /// First control message on an incoming connection.
+    Hello { from: Remote, hello: Hello },
+    /// The Room Owner admits a pending joiner.
+    Admit(EndpointId),
+    /// The Room Owner declines a pending joiner.
+    Decline(EndpointId),
+    /// The connection to a Peer closed.
+    Disconnected(EndpointId),
+}
+
+struct Pending {
+    relay_url: String,
+    name: String,
+    deadline: Duration,
+}
+
+/// The Room as its Room Owner runs it.
+pub struct OwnerRoom {
+    config: OwnerConfig,
+    members: Vec<RosterEntry>,
+    epoch: u64,
+    pending: BTreeMap<EndpointId, Pending>,
+    commands: VecDeque<Command>,
+}
+
+impl OwnerRoom {
+    pub fn new(config: OwnerConfig) -> Self {
+        let owner = RosterEntry {
+            endpoint_id: config.id,
+            relay_url: config.relay_url.clone(),
+            name: config.profile.name.clone(),
+        };
+        OwnerRoom {
+            config,
+            members: vec![owner],
+            epoch: 1,
+            pending: BTreeMap::new(),
+            commands: VecDeque::new(),
+        }
+    }
+
+    pub fn invite(&self) -> Invite {
+        Invite {
+            owner: self.config.id,
+            relay_url: self.config.relay_url.clone(),
+            room_id: self.config.room_id,
+            token: self.config.token,
+        }
+    }
+
+    /// Members in admission order, Room Owner first.
+    pub fn members(&self) -> &[RosterEntry] {
+        &self.members
+    }
+
+    pub fn roster(&self) -> Roster {
+        Roster {
+            epoch: self.epoch,
+            members: self.members.clone(),
+        }
+    }
+
+    pub fn poll_command(&mut self) -> Option<Command> {
+        self.commands.pop_front()
+    }
+
+    /// When `tick` next has work to do.
+    pub fn next_timeout(&self) -> Option<Duration> {
+        self.pending.values().map(|p| p.deadline).min()
+    }
+
+    pub fn tick(&mut self, now: Duration) {
+        let expired: Vec<_> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| p.deadline <= now)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in expired {
+            self.reject(id, CloseCode::AdmissionTimeout);
+        }
+    }
+
+    pub fn handle(&mut self, now: Duration, event: OwnerEvent) {
+        self.tick(now);
+        match event {
+            OwnerEvent::Hello { from, hello } => self.on_hello(now, from, hello),
+            OwnerEvent::Admit(id) => self.admit(id),
+            OwnerEvent::Decline(id) => self.reject(id, CloseCode::Declined),
+            OwnerEvent::Disconnected(id) => {
+                if self.pending.remove(&id).is_some() {
+                    self.commands.push_back(Command::DropRequest { peer: id });
+                }
+            }
+        }
+    }
+
+    fn is_member(&self, id: EndpointId) -> bool {
+        self.members.iter().any(|m| m.endpoint_id == id)
+    }
+
+    fn on_hello(&mut self, now: Duration, from: Remote, hello: Hello) {
+        let close = |code| Command::Close { to: from.id, code };
+        if hello.proto.major != PROTO.major {
+            self.commands
+                .push_back(close(CloseCode::ProtocolIncompatible));
+            return;
+        }
+        let HelloKind::Knock {
+            invite_token,
+            profile,
+        } = hello.kind;
+        if hello.room_id != self.config.room_id || invite_token != self.config.token {
+            self.commands.push_back(close(CloseCode::Refused));
+            return;
+        }
+        // A duplicate knock from a pending Peer or a Member is a stale
+        // connection the transport resolves; the Room keeps its state.
+        if self.pending.contains_key(&from.id) || self.is_member(from.id) {
+            return;
+        }
+        if self.members.len() >= MAX_MEMBERS {
+            self.commands.push_back(close(CloseCode::RoomFull));
+            return;
+        }
+        let deadline = now + ADMISSION_TIMEOUT;
+        self.commands.push_back(Command::Send {
+            to: from.id,
+            msg: ControlMessage::Welcome(Welcome {
+                proto: PROTO,
+                app_version: self.config.app_version.clone(),
+                caps: self.config.caps,
+            }),
+        });
+        self.commands.push_back(Command::AskOwner {
+            peer: from.id,
+            profile: profile.clone(),
+            deadline,
+        });
+        self.pending.insert(
+            from.id,
+            Pending {
+                relay_url: from.relay_url,
+                name: profile.name,
+                deadline,
+            },
+        );
+    }
+
+    fn admit(&mut self, id: EndpointId) {
+        if self.members.len() >= MAX_MEMBERS {
+            self.reject(id, CloseCode::RoomFull);
+            return;
+        }
+        let Some(p) = self.pending.remove(&id) else {
+            return;
+        };
+        self.commands.push_back(Command::DropRequest { peer: id });
+        self.members.push(RosterEntry {
+            endpoint_id: id,
+            relay_url: p.relay_url,
+            name: p.name,
+        });
+        self.epoch += 1;
+        let roster = self.roster();
+        for m in &self.members[1..] {
+            let msg = if m.endpoint_id == id {
+                ControlMessage::Admitted(Admitted {
+                    roster: roster.clone(),
+                })
+            } else {
+                ControlMessage::Roster(roster.clone())
+            };
+            self.commands.push_back(Command::Send {
+                to: m.endpoint_id,
+                msg,
+            });
+        }
+        if self.members.len() >= MAX_MEMBERS {
+            let waiting: Vec<_> = self.pending.keys().copied().collect();
+            for id in waiting {
+                self.reject(id, CloseCode::RoomFull);
+            }
+        }
+    }
+
+    fn reject(&mut self, id: EndpointId, code: CloseCode) {
+        if self.pending.remove(&id).is_some() {
+            self.commands.push_back(Command::Close { to: id, code });
+            self.commands.push_back(Command::DropRequest { peer: id });
+        }
+    }
+}

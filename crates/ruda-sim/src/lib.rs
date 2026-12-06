@@ -1,0 +1,406 @@
+//! Deterministic simulation: N Peers in one thread, real `ruda-room`
+//! state machines over `MemTransport`, virtual time and a seeded RNG.
+//!
+//! Scenarios run through [`check`], which prints the failing seed. Replay
+//! one with `RUDA_SIM_SEED=<seed>`; widen the sweep with `RUDA_SIM_SEEDS=<n>`.
+
+use ruda_proto::ControlMessage;
+use ruda_proto::{
+    Caps, EndpointId, FrameDecoder, Invite, InviteToken, Profile, RoomId, encode_frame,
+};
+use ruda_room::{
+    Command, JoinEvent, JoinState, Joiner, OwnerConfig, OwnerEvent, OwnerRoom, Remote,
+};
+use ruda_transport::mem::{LinkConfig, MemConnection, MemEndpoint, MemNetwork};
+use ruda_transport::{CloseReason, Connection, Path, Transport};
+use std::collections::{BTreeMap, BTreeSet};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::time::Duration;
+
+/// Index of a Peer in the simulation, in the order it was added.
+pub type PeerIx = usize;
+
+const APP_VERSION: &str = "0.1.0";
+const STEP: Duration = Duration::from_millis(5);
+
+/// Runs `scenario` once per seed and names the seed that fails.
+pub fn check(name: &str, scenario: impl Fn(&mut Sim)) {
+    let seeds: Vec<u64> = match std::env::var("RUDA_SIM_SEED") {
+        Ok(seed) => vec![seed.parse().expect("RUDA_SIM_SEED is a u64")],
+        Err(_) => {
+            let n = std::env::var("RUDA_SIM_SEEDS")
+                .ok()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(16);
+            (0..n).collect()
+        }
+    };
+    for seed in seeds {
+        let mut sim = Sim::new(seed);
+        if let Err(panic) = catch_unwind(AssertUnwindSafe(|| scenario(&mut sim))) {
+            eprintln!(
+                "ruda-sim: `{name}` failed with seed {seed}; replay with \
+                 RUDA_SIM_SEED={seed} cargo test -p ruda-sim {name}"
+            );
+            resume_unwind(panic);
+        }
+    }
+}
+
+/// SplitMix64: small, seedable, good enough for scheduling choices.
+struct Rng(u64);
+
+impl Rng {
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut z = self.0;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        z ^ (z >> 31)
+    }
+
+    fn bytes<const N: usize>(&mut self) -> [u8; N] {
+        std::array::from_fn(|_| self.next_u64() as u8)
+    }
+
+    fn range(&mut self, lo: u64, hi: u64) -> u64 {
+        lo + self.next_u64() % (hi - lo)
+    }
+}
+
+enum Role {
+    Owner(Box<OwnerRoom>),
+    Joiner(Joiner),
+}
+
+struct Link {
+    conn: MemConnection,
+    decoder: FrameDecoder,
+}
+
+struct Peer {
+    id: EndpointId,
+    endpoint: MemEndpoint,
+    role: Role,
+    links: BTreeMap<EndpointId, Link>,
+    /// Join requests on the Room Owner's screen.
+    requests: BTreeSet<EndpointId>,
+    /// Every Peer the Room Owner was ever asked about.
+    asked: BTreeSet<EndpointId>,
+}
+
+pub struct Sim {
+    seed: u64,
+    rng: Rng,
+    net: MemNetwork,
+    peers: Vec<Peer>,
+    trace: Vec<String>,
+}
+
+impl Sim {
+    pub fn new(seed: u64) -> Self {
+        let mut rng = Rng(seed);
+        let net = MemNetwork::new(rng.next_u64());
+        Sim {
+            seed,
+            rng,
+            net,
+            peers: Vec::new(),
+            trace: Vec::new(),
+        }
+    }
+
+    pub fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    pub fn now(&self) -> Duration {
+        self.net.now()
+    }
+
+    /// What happened, in order: for checking that a seed replays exactly.
+    pub fn trace(&self) -> &[String] {
+        &self.trace
+    }
+
+    fn add_peer(&mut self, role: impl FnOnce(EndpointId, String) -> Role) -> PeerIx {
+        let id = EndpointId(self.rng.bytes());
+        let endpoint = self.net.endpoint(id);
+        for other in &self.peers {
+            let link = LinkConfig {
+                delay: Duration::from_millis(self.rng.range(2, 80)),
+                path: if self.rng.range(0, 4) == 0 {
+                    Path::Relayed
+                } else {
+                    Path::Direct
+                },
+                ..LinkConfig::default()
+            };
+            self.net.set_link(id, other.id, link);
+        }
+        let role = role(id, endpoint.relay_url());
+        self.peers.push(Peer {
+            id,
+            endpoint,
+            role,
+            links: BTreeMap::new(),
+            requests: BTreeSet::new(),
+            asked: BTreeSet::new(),
+        });
+        let ix = self.peers.len() - 1;
+        self.flush(ix);
+        ix
+    }
+
+    /// Adds a Peer that creates a Room.
+    pub fn add_owner(&mut self, name: &str) -> PeerIx {
+        let room_id = RoomId(self.rng.bytes());
+        let token = InviteToken(self.rng.bytes());
+        self.add_peer(|id, relay_url| {
+            Role::Owner(Box::new(OwnerRoom::new(OwnerConfig {
+                id,
+                relay_url,
+                profile: Profile { name: name.into() },
+                room_id,
+                token,
+                app_version: APP_VERSION.into(),
+                caps: Caps::empty(),
+            })))
+        })
+    }
+
+    /// Adds a Peer that knocks with `invite` right away.
+    pub fn add_joiner(&mut self, name: &str, invite: Invite) -> PeerIx {
+        self.add_peer(|_, _| {
+            Role::Joiner(Joiner::new(
+                invite,
+                Profile { name: name.into() },
+                APP_VERSION.into(),
+                Caps::empty(),
+            ))
+        })
+    }
+
+    fn owner(&self, ix: PeerIx) -> &OwnerRoom {
+        match &self.peers[ix].role {
+            Role::Owner(room) => room,
+            Role::Joiner(_) => panic!("peer {ix} is not a Room Owner"),
+        }
+    }
+
+    fn ix_of(&self, id: EndpointId) -> PeerIx {
+        self.peers
+            .iter()
+            .position(|p| p.id == id)
+            .expect("known peer")
+    }
+
+    pub fn invite(&self, owner: PeerIx) -> Invite {
+        self.owner(owner).invite()
+    }
+
+    /// Members of the Room, Room Owner first.
+    pub fn members(&self, owner: PeerIx) -> Vec<PeerIx> {
+        self.owner(owner)
+            .members()
+            .iter()
+            .map(|m| self.ix_of(m.endpoint_id))
+            .collect()
+    }
+
+    /// Join requests the Room Owner currently sees.
+    pub fn requests(&self, owner: PeerIx) -> Vec<PeerIx> {
+        self.peers[owner]
+            .requests
+            .iter()
+            .map(|id| self.ix_of(*id))
+            .collect()
+    }
+
+    /// Whether the Room Owner was ever asked about `peer`.
+    pub fn was_asked(&self, owner: PeerIx, peer: PeerIx) -> bool {
+        self.peers[owner].asked.contains(&self.peers[peer].id)
+    }
+
+    pub fn join_state(&self, joiner: PeerIx) -> &JoinState {
+        match &self.peers[joiner].role {
+            Role::Joiner(j) => j.state(),
+            Role::Owner(_) => panic!("peer {joiner} is not a joiner"),
+        }
+    }
+
+    pub fn admit(&mut self, owner: PeerIx, joiner: PeerIx) {
+        let id = self.peers[joiner].id;
+        self.owner_event(owner, OwnerEvent::Admit(id));
+    }
+
+    pub fn decline(&mut self, owner: PeerIx, joiner: PeerIx) {
+        let id = self.peers[joiner].id;
+        self.owner_event(owner, OwnerEvent::Decline(id));
+    }
+
+    pub fn run_for(&mut self, d: Duration) {
+        let end = self.now() + d;
+        while self.now() < end {
+            self.step();
+        }
+    }
+
+    /// Steps until `cond` holds or `limit` passes; returns whether it held.
+    pub fn run_until(&mut self, limit: Duration, cond: impl Fn(&Sim) -> bool) -> bool {
+        let end = self.now() + limit;
+        while !cond(self) {
+            if self.now() >= end {
+                return false;
+            }
+            self.step();
+        }
+        true
+    }
+
+    fn step(&mut self) {
+        let now = self.now() + STEP;
+        self.net.advance_to(now);
+        for ix in 0..self.peers.len() {
+            self.poll_peer(ix, now);
+        }
+    }
+
+    fn poll_peer(&mut self, ix: PeerIx, now: Duration) {
+        let peer = &mut self.peers[ix];
+        while let Some(conn) = peer.endpoint.accept() {
+            let link = Link {
+                conn,
+                decoder: FrameDecoder::default(),
+            };
+            peer.links.insert(link.conn.remote_id(), link);
+        }
+        let remotes: Vec<_> = peer.links.keys().copied().collect();
+        for remote in remotes {
+            let peer = &mut self.peers[ix];
+            let Some(link) = peer.links.get_mut(&remote) else {
+                continue;
+            };
+            while let Some(bytes) = link.conn.recv_control() {
+                link.decoder.push(&bytes);
+            }
+            let relay_url = link.conn.remote_relay_url();
+            let mut msgs = Vec::new();
+            loop {
+                match link.decoder.next_message() {
+                    Ok(Some(msg)) => msgs.push(msg),
+                    Ok(None) => break,
+                    Err(_) => {
+                        link.conn.close(ruda_proto::CloseCode::InternalError);
+                        break;
+                    }
+                }
+            }
+            let closed = link.conn.close_reason();
+            for msg in msgs {
+                self.deliver(ix, remote, &relay_url, now, msg);
+            }
+            if let Some(reason) = closed {
+                self.peers[ix].links.remove(&remote);
+                self.disconnected(ix, remote, reason, now);
+            }
+        }
+        if let Role::Owner(room) = &mut self.peers[ix].role {
+            room.tick(now);
+        }
+        self.flush(ix);
+    }
+
+    fn deliver(
+        &mut self,
+        ix: PeerIx,
+        from: EndpointId,
+        relay_url: &str,
+        now: Duration,
+        msg: ControlMessage,
+    ) {
+        self.trace.push(format!("{now:?} {ix} <- {msg:?}"));
+        match &mut self.peers[ix].role {
+            Role::Owner(room) => {
+                if let ControlMessage::Hello(hello) = msg {
+                    let from = Remote {
+                        id: from,
+                        relay_url: relay_url.into(),
+                    };
+                    room.handle(now, OwnerEvent::Hello { from, hello });
+                }
+            }
+            Role::Joiner(j) => j.handle(JoinEvent::Received { from, msg }),
+        }
+    }
+
+    fn disconnected(&mut self, ix: PeerIx, from: EndpointId, reason: CloseReason, now: Duration) {
+        self.trace
+            .push(format!("{now:?} {ix} closed by {reason:?}"));
+        match &mut self.peers[ix].role {
+            Role::Owner(room) => room.handle(now, OwnerEvent::Disconnected(from)),
+            Role::Joiner(j) => {
+                let code = match reason {
+                    CloseReason::Closed(code) => Some(code),
+                    CloseReason::Lost => None,
+                };
+                j.handle(JoinEvent::Closed { from, code });
+            }
+        }
+    }
+
+    fn owner_event(&mut self, owner: PeerIx, event: OwnerEvent) {
+        let now = self.now();
+        match &mut self.peers[owner].role {
+            Role::Owner(room) => room.handle(now, event),
+            Role::Joiner(_) => panic!("peer {owner} is not a Room Owner"),
+        }
+        self.flush(owner);
+    }
+
+    /// Carries out every command the Peer's state machine has queued.
+    fn flush(&mut self, ix: PeerIx) {
+        let now = self.now();
+        loop {
+            let peer = &mut self.peers[ix];
+            let cmd = match &mut peer.role {
+                Role::Owner(room) => room.poll_command(),
+                Role::Joiner(j) => j.poll_command(),
+            };
+            let Some(cmd) = cmd else { return };
+            self.trace.push(format!("{now:?} {ix} -> {cmd:?}"));
+            match cmd {
+                Command::Connect { to, relay_url } => match peer.endpoint.connect(to, &relay_url) {
+                    Ok(conn) => {
+                        peer.links.insert(
+                            to,
+                            Link {
+                                conn,
+                                decoder: FrameDecoder::default(),
+                            },
+                        );
+                    }
+                    Err(_) => self.disconnected(ix, to, CloseReason::Lost, now),
+                },
+                Command::Send { to, msg } => {
+                    if let Some(link) = peer.links.get_mut(&to) {
+                        // A closed link drops the message, as a real one would.
+                        let _ = link.conn.send_control(&encode_frame(&msg));
+                    }
+                }
+                Command::Close { to, code } => {
+                    if let Some(mut link) = peer.links.remove(&to) {
+                        link.conn.close(code);
+                    }
+                }
+                Command::AskOwner { peer: p, .. } => {
+                    peer.requests.insert(p);
+                    peer.asked.insert(p);
+                }
+                Command::DropRequest { peer: p } => {
+                    peer.requests.remove(&p);
+                }
+            }
+        }
+    }
+}

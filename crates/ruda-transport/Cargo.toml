@@ -8,7 +8,14 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# In-memory transport with virtual time, for tests and ruda-sim.
+mem = []
+
 [dependencies]
 ruda-proto.workspace = true
 thiserror.workspace = true
 
+
+[dev-dependencies]
+ruda-transport = { path = ".", features = ["mem"] }
