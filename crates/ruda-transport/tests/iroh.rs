@@ -1,0 +1,362 @@
+//! The iroh transport against iroh's in-process test relay: loopback only,
+//! no n0 network, address lookup and portmapper off.
+
+use iroh::endpoint::{PortmapperConfig, presets};
+use iroh::tls::CaTlsConfig;
+use iroh::{Endpoint, RelayMap, RelayMode, RelayUrl};
+use ruda_proto::{
+    Caps, CloseCode, ControlMessage, EndpointId, FrameDecoder, InviteToken, Profile, RoomId,
+    encode_frame,
+};
+use ruda_room::{
+    Command, JoinEvent, JoinState, Joiner, OwnerConfig, OwnerEvent, OwnerRoom, Remote,
+};
+use ruda_transport::iroh::{ALPN, IrohConnection, IrohTransport};
+use ruda_transport::{CloseReason, Connection, Path, Priority, Transport};
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+const LIMIT: Duration = Duration::from_secs(20);
+
+struct Relay {
+    map: RelayMap,
+    url: RelayUrl,
+    _server: Box<dyn std::any::Any + Send>,
+}
+
+async fn relay() -> Relay {
+    let (map, url, server) = iroh::test_utils::run_relay_server().await.unwrap();
+    Relay {
+        map,
+        url,
+        _server: Box::new(server),
+    }
+}
+
+/// A test endpoint: in-process relay only, no address lookup, no portmapper.
+fn builder(relay: &Relay) -> iroh::endpoint::Builder {
+    Endpoint::builder(presets::Minimal)
+        .relay_mode(RelayMode::Custom(relay.map.clone()))
+        .ca_tls_config(CaTlsConfig::insecure_skip_verify())
+        .portmapper_config(PortmapperConfig::Disabled)
+}
+
+async fn transport(relay: &Relay) -> IrohTransport {
+    transport_from(builder(relay)).await
+}
+
+async fn transport_from(builder: iroh::endpoint::Builder) -> IrohTransport {
+    let ep = builder.bind().await.unwrap();
+    ep.online().await;
+    IrohTransport::from_endpoint(ep)
+}
+
+/// Polls `f` every few ms until it returns `Some`, or panics after `LIMIT`.
+async fn wait<T>(what: &str, mut f: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(v) = f() {
+            return v;
+        }
+        assert!(start.elapsed() < LIMIT, "timed out waiting for {what}");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// Dials `b` from `a`; returns both ends once each has seen a control chunk.
+async fn pair(a: &mut IrohTransport, b: &mut IrohTransport) -> (IrohConnection, IrohConnection) {
+    let mut ca = a.connect(b.local_id(), &b.relay_url()).unwrap();
+    ca.send_control(b"hi").unwrap();
+    let mut cb = wait("accept", || b.accept()).await;
+    assert_eq!(wait("dialer hi", || cb.recv_control()).await, b"hi");
+    cb.send_control(b"yo").unwrap();
+    assert_eq!(wait("acceptor yo", || ca.recv_control()).await, b"yo");
+    (ca, cb)
+}
+
+/// Drives one Room state machine over a transport, like `ruda-sim` does.
+enum Role {
+    Owner(Box<OwnerRoom>),
+    Joiner(Joiner),
+}
+
+struct Peer {
+    transport: IrohTransport,
+    role: Role,
+    links: BTreeMap<EndpointId, (IrohConnection, FrameDecoder)>,
+    asked: Vec<EndpointId>,
+}
+
+impl Peer {
+    fn poll(&mut self, now: Duration) {
+        while let Some(conn) = self.transport.accept() {
+            self.links
+                .insert(conn.remote_id(), (conn, FrameDecoder::default()));
+        }
+        let ids: Vec<_> = self.links.keys().copied().collect();
+        for id in ids {
+            let (conn, dec) = self.links.get_mut(&id).unwrap();
+            while let Some(bytes) = conn.recv_control() {
+                dec.push(&bytes);
+            }
+            let relay_url = conn.remote_relay_url();
+            let mut msgs = Vec::new();
+            while let Some(msg) = dec.next_message().unwrap() {
+                msgs.push(msg);
+            }
+            let closed = conn.close_reason();
+            for msg in msgs {
+                match &mut self.role {
+                    Role::Owner(room) => {
+                        if let ControlMessage::Hello(hello) = msg {
+                            let from = Remote {
+                                id,
+                                relay_url: relay_url.clone(),
+                            };
+                            room.handle(now, OwnerEvent::Hello { from, hello });
+                        }
+                    }
+                    Role::Joiner(j) => j.handle(JoinEvent::Received { from: id, msg }),
+                }
+            }
+            if let Some(reason) = closed {
+                self.links.remove(&id);
+                match &mut self.role {
+                    Role::Owner(room) => room.handle(now, OwnerEvent::Disconnected(id)),
+                    Role::Joiner(j) => {
+                        let code = match reason {
+                            CloseReason::Closed(code) => Some(code),
+                            CloseReason::Lost => None,
+                        };
+                        j.handle(JoinEvent::Closed { from: id, code });
+                    }
+                }
+            }
+        }
+        self.flush();
+    }
+
+    fn flush(&mut self) {
+        loop {
+            let cmd = match &mut self.role {
+                Role::Owner(room) => room.poll_command(),
+                Role::Joiner(j) => j.poll_command(),
+            };
+            let Some(cmd) = cmd else { return };
+            match cmd {
+                Command::Connect { to, relay_url } => {
+                    let conn = self.transport.connect(to, &relay_url).unwrap();
+                    self.links.insert(to, (conn, FrameDecoder::default()));
+                }
+                Command::Send { to, msg } => {
+                    if let Some((conn, _)) = self.links.get_mut(&to) {
+                        let _ = conn.send_control(&encode_frame(&msg));
+                    }
+                }
+                Command::Close { to, code } => {
+                    if let Some((mut conn, _)) = self.links.remove(&to) {
+                        conn.close(code);
+                    }
+                }
+                Command::AskOwner { peer, .. } => self.asked.push(peer),
+                Command::DropRequest { .. } => {}
+            }
+        }
+    }
+
+    fn join_state(&self) -> &JoinState {
+        match &self.role {
+            Role::Joiner(j) => j.state(),
+            Role::Owner(_) => panic!("not a joiner"),
+        }
+    }
+}
+
+fn owner(transport: IrohTransport) -> Peer {
+    let room = OwnerRoom::new(OwnerConfig {
+        id: transport.local_id(),
+        relay_url: transport.relay_url(),
+        profile: Profile { name: "Ana".into() },
+        room_id: RoomId([3; 16]),
+        token: InviteToken([4; 16]),
+        app_version: "0.1.0".into(),
+        caps: Caps::empty(),
+    });
+    Peer {
+        transport,
+        role: Role::Owner(Box::new(room)),
+        links: BTreeMap::new(),
+        asked: Vec::new(),
+    }
+}
+
+fn joiner(transport: IrohTransport, owner: &Peer) -> Peer {
+    let Role::Owner(room) = &owner.role else {
+        panic!("not an owner")
+    };
+    let j = Joiner::new(
+        room.invite(),
+        Profile { name: "Bia".into() },
+        "0.1.0".into(),
+        Caps::empty(),
+    );
+    let mut peer = Peer {
+        transport,
+        role: Role::Joiner(j),
+        links: BTreeMap::new(),
+        asked: Vec::new(),
+    };
+    peer.flush();
+    peer
+}
+
+async fn run_until(peers: &mut [&mut Peer], what: &str, cond: impl Fn(&[&mut Peer]) -> bool) {
+    let start = Instant::now();
+    while !cond(peers) {
+        assert!(start.elapsed() < LIMIT, "timed out waiting for {what}");
+        for p in peers.iter_mut() {
+            p.poll(start.elapsed());
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_peers_complete_admission_over_iroh() {
+    let relay = relay().await;
+    let mut ana = owner(transport(&relay).await);
+    let mut bia = joiner(transport(&relay).await, &ana);
+    let bia_id = bia.transport.local_id();
+
+    run_until(&mut [&mut ana, &mut bia], "join request", |p| {
+        p[0].asked.contains(&bia_id)
+    })
+    .await;
+    if let Role::Owner(room) = &mut ana.role {
+        room.handle(Duration::ZERO, OwnerEvent::Admit(bia_id));
+    }
+    ana.flush();
+    run_until(&mut [&mut ana, &mut bia], "admission", |p| {
+        matches!(p[1].join_state(), JoinState::Admitted(_))
+    })
+    .await;
+
+    let JoinState::Admitted(roster) = bia.join_state() else {
+        unreachable!()
+    };
+    let ids: Vec<_> = roster.members.iter().map(|m| m.endpoint_id).collect();
+    assert_eq!(ids, [ana.transport.local_id(), bia_id]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn close_arrives_after_the_control_bytes_before_it() {
+    let relay = relay().await;
+    let (mut a, mut b) = (transport(&relay).await, transport(&relay).await);
+    let (mut ca, mut cb) = pair(&mut a, &mut b).await;
+    ca.send_control(b"bye").unwrap();
+    ca.close(CloseCode::Declined);
+    assert_eq!(ca.send_control(b"x"), Err(ruda_transport::Error::Closed));
+
+    let reason = wait("close", || cb.close_reason()).await;
+    assert_eq!(reason, CloseReason::Closed(CloseCode::Declined));
+    assert_eq!(cb.recv_control().as_deref(), Some(&b"bye"[..]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn frames_and_datagrams_reach_the_peer() {
+    let relay = relay().await;
+    let (mut a, mut b) = (transport(&relay).await, transport(&relay).await);
+    let (mut ca, mut cb) = pair(&mut a, &mut b).await;
+
+    ca.send_frame(vec![7; 3000], Priority::Keyframe, Duration::from_secs(5))
+        .unwrap();
+    assert_eq!(wait("frame", || cb.recv_frame()).await, vec![7; 3000]);
+    wait("delivered bytes", || {
+        (ca.stats().delivered_bytes == 3000).then_some(())
+    })
+    .await;
+
+    // Datagrams may drop, so send until one lands.
+    let got = wait("datagram", || {
+        ca.send_datagram(b"opus".to_vec()).unwrap();
+        cb.recv_datagram()
+    })
+    .await;
+    assert_eq!(got, b"opus");
+    assert!(ca.stats().rtt > Duration::ZERO);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn frame_past_its_deadline_is_reset() {
+    let relay = relay().await;
+    let (mut a, mut b) = (transport(&relay).await, transport(&relay).await);
+    let (mut ca, mut cb) = pair(&mut a, &mut b).await;
+
+    ca.send_frame(vec![1; 1000], Priority::Base, Duration::ZERO)
+        .unwrap();
+    wait("reset", || (ca.stats().resets == 1).then_some(())).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(cb.recv_frame(), None);
+    assert_eq!(ca.stats().delivered_bytes, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn superseded_frame_is_reset_and_the_next_one_arrives() {
+    let relay = relay().await;
+    let (mut a, mut b) = (transport(&relay).await, transport(&relay).await);
+    let (mut ca, mut cb) = pair(&mut a, &mut b).await;
+
+    let old = ca
+        .send_frame(vec![1; 32 << 20], Priority::Base, Duration::from_secs(10))
+        .unwrap();
+    ca.reset_frame(old);
+    ca.send_frame(vec![2; 100], Priority::Keyframe, Duration::from_secs(10))
+        .unwrap();
+
+    assert_eq!(wait("new frame", || cb.recv_frame()).await, vec![2; 100]);
+    wait("reset", || (ca.stats().resets == 1).then_some(())).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(cb.recv_frame(), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn speaks_only_the_ruda_alpn() {
+    let relay = relay().await;
+    let mut b = transport(&relay).await;
+    let other = builder(&relay).bind().await.unwrap();
+    let to = ruda_transport::iroh::endpoint_id(b.local_id()).unwrap();
+    let addr = iroh::EndpointAddr::new(to).with_relay_url(relay.url.clone());
+
+    assert!(other.connect(addr.clone(), b"not-ruda").await.is_err());
+    let conn = other.connect(addr, ALPN).await.unwrap();
+    assert_eq!(conn.alpn(), b"ruda");
+    wait("accept", || b.accept()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forced_relay_still_connects_and_reports_relayed() {
+    let relay = relay().await;
+    let mut a = transport_from(builder(&relay).clear_ip_transports()).await;
+    let mut b = transport_from(builder(&relay).clear_ip_transports()).await;
+    let (ca, cb) = pair(&mut a, &mut b).await;
+
+    assert_eq!(ca.stats().path, Path::Relayed);
+    assert_eq!(cb.stats().path, Path::Relayed);
+    assert_eq!(ca.remote_id(), b.local_id());
+    assert_eq!(cb.remote_id(), a.local_id());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn relayed_connection_upgrades_to_direct() {
+    let relay = relay().await;
+    let mut a = transport(&relay).await;
+    let mut b = transport(&relay).await;
+    // `connect` dials by EndpointId and relay URL only, so the first
+    // packets go through the relay.
+    let (ca, _cb) = pair(&mut a, &mut b).await;
+
+    wait("direct path", || {
+        (ca.stats().path == Path::Direct).then_some(())
+    })
+    .await;
+}
