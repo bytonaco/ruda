@@ -5,8 +5,9 @@ use iroh::endpoint::{PortmapperConfig, presets};
 use iroh::tls::CaTlsConfig;
 use iroh::{Endpoint, RelayMap, RelayMode, RelayUrl};
 use ruda_proto::{
-    Caps, CloseCode, ControlMessage, EndpointId, FrameDecoder, Hello, HelloKind, Incompatible,
-    InviteToken, PROTO, Profile, ProtoVersion, RoomId, encode_frame,
+    CLOSE_AFTER_BREACHES, Caps, CloseCode, ControlMessage, EndpointId, FrameDecoder, Hello,
+    HelloKind, Incompatible, InviteToken, MAX_AVATAR, PROTO, Profile, ProtoVersion, RoomId,
+    encode_frame,
 };
 use ruda_room::{
     Command, JoinEvent, JoinState, Joiner, OwnerConfig, OwnerEvent, OwnerRoom, Remote,
@@ -368,6 +369,49 @@ async fn relayed_connection_upgrades_to_direct() {
         (ca.stats().path == Path::Direct).then_some(())
     })
     .await;
+}
+
+/// An avatar stream of `len` bytes: type 1, then padding.
+fn avatar(len: usize) -> Vec<u8> {
+    let mut bytes = vec![0; len];
+    bytes[0] = ruda_proto::STREAM_AVATAR as u8;
+    bytes
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn oversize_stream_is_dropped_and_the_next_one_still_arrives() {
+    let relay = relay().await;
+    let (mut a, mut b) = (transport(&relay).await, transport(&relay).await);
+    let (mut ca, mut cb) = pair(&mut a, &mut b).await;
+    let secs = Duration::from_secs(5);
+
+    ca.send_frame(avatar(MAX_AVATAR + 1), Priority::Base, secs)
+        .unwrap();
+    ca.send_frame(avatar(MAX_AVATAR), Priority::Base, secs)
+        .unwrap();
+    let got = wait("avatar at the cap", || cb.recv_frame()).await;
+    assert_eq!(got.len(), MAX_AVATAR);
+    assert_eq!(cb.recv_frame(), None);
+    assert_eq!(cb.close_reason(), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_breaches_close_with_internal_error() {
+    let relay = relay().await;
+    let (mut a, mut b) = (transport(&relay).await, transport(&relay).await);
+    let (mut ca, mut cb) = pair(&mut a, &mut b).await;
+    for _ in 0..CLOSE_AFTER_BREACHES {
+        ca.send_frame(
+            avatar(MAX_AVATAR + 1),
+            Priority::Base,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    }
+    let reason = wait("close", || cb.close_reason()).await;
+    assert_eq!(reason, CloseReason::Closed(CloseCode::InternalError));
+    let reason = wait("close at the sender", || ca.close_reason()).await;
+    assert_eq!(reason, CloseReason::Closed(CloseCode::InternalError));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
