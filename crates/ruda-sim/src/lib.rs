@@ -418,6 +418,8 @@ impl Sim {
                 Command::DropRequest { peer: p } => {
                     peer.requests.remove(&p);
                 }
+                // Admission state machines never drive media.
+                Command::Media(_) => {}
             }
         }
     }
