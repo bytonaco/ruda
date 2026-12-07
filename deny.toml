@@ -7,6 +7,19 @@ targets = [
 
 [advisories]
 version = 2
+# zip 8.6 via velopack (pinned by it). All concern extracting untrusted
+# archives; Velopack only reads its own release packages, hash-checked and
+# fetched from this repo's GitHub Releases. Revisit when Velopack bumps zip.
+ignore = [
+  "RUSTSEC-2026-0367",
+  "RUSTSEC-2026-0368",
+  "RUSTSEC-2026-0369",
+  "RUSTSEC-2026-0429",
+  "RUSTSEC-2026-0545",
+  "RUSTSEC-2026-0546",
+  "RUSTSEC-2026-0547",
+  "RUSTSEC-2026-0548",
+]
 
 [licenses]
 version = 2

@@ -75,10 +75,10 @@ jobs:
         run: vpk download github --repoUrl "$REPO_URL" --token "${{ secrets.GITHUB_TOKEN }}" || true
       - name: Sign and pack
         run: |
-          vpk pack --packId "$PACK_ID" --packVersion "$VERSION" --packDir build \
-            --mainExe ruda --packTitle "Rudá" \
+          vpk pack --packId "$PACK_ID" --packVersion "$VERSION" --packDir build/Ruda.app \
+            --mainExe ruda --packTitle "Rudá" --keychain "$KEYCHAIN" \
             --signAppIdentity "Ruda Release" --signEntitlements packaging/macos/entitlements.plist \
-            --pkgWelcome packaging/macos/pkg/en.lproj/welcome.html
+            --instWelcome packaging/macos/welcome.html
       - name: Publish
         run: |
           vpk upload github --repoUrl "$REPO_URL" --token "${{ secrets.GITHUB_TOKEN }}" \

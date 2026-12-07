@@ -45,3 +45,11 @@ The `.pkg` itself is not signed: a self-signed certificate cannot sign installer
 - Install and uninstall on macOS and on Windows.
 - `ruda://` link opens Rudá at the join step on both.
 - Update from the previous release keeps macOS permissions.
+
+## Installer localization: what vpk can and cannot do
+
+Checked against the Velopack CLI reference. `vpk pack` has no locale option on either OS.
+
+- macOS pkg: `--instWelcome` takes one file, so `packaging/macos/welcome.html` carries en, es and pt-BR sections in it. The pkg's other dialogs (license, install type, buttons) follow the user's macOS language through Apple's installer.
+- macOS app: `InfoPlist.strings` for en, es and pt-BR ship in the bundle's `Resources`.
+- Windows `Setup.exe`: Velopack's setup UI is a fixed English splash; `--instWelcome` and the dialog options apply only to the MSI, which we do not ship. So es/pt-BR Windows installer dialogs cannot be shipped with vpk today.

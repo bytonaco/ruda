@@ -50,8 +50,13 @@ def validate_packaging(root):
     for locale in LOCALES:
         if not (mac / f"{locale}.lproj/InfoPlist.strings").is_file():
             problems.append(f"missing macOS InfoPlist.strings for {locale}")
-        if not (mac / f"pkg/{locale}.lproj/welcome.html").is_file():
-            problems.append(f"missing pkg welcome.html for {locale}")
+    welcome = mac / "welcome.html"
+    if not welcome.is_file():
+        problems.append("missing packaging/macos/welcome.html")
+    else:
+        for locale in LOCALES:
+            if f'lang="{locale}"' not in welcome.read_text():
+                problems.append(f"welcome.html has no {locale} section")
     template = mac / "Info.plist.in"
     if template.is_file():
         text = template.read_text()
@@ -64,7 +69,7 @@ def validate_packaging(root):
     workflow = root / ".github/workflows/release.yml"
     if workflow.is_file():
         text = workflow.read_text()
-        for needle in ("v[0-9]+.[0-9]+.[0-9]+", "vpk", "upload github", "--publish"):
+        for needle in ("v[0-9]+.[0-9]+.[0-9]+", "vpk", "upload github", "--publish", "--instWelcome"):
             if needle not in text:
                 problems.append(f"release.yml lacks {needle!r}")
     elif (root / "packaging").exists():
