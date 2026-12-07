@@ -4,9 +4,10 @@
 //! with the time since its origin. [`run`] is the tokio loop around it.
 
 use crate::avatar;
+use crate::peers::{KnownPeers, display_name, system_today};
 use crate::state::{
-    Intent, JoinOutcome, JoinRequest, Joining, MemberLink, Phase, RoomView, ShareProblem,
-    ShareView, Snapshot,
+    Intent, JoinOutcome, JoinRequest, Joining, KnownPeerView, MemberLink, Phase, RoomView,
+    ShareProblem, ShareView, Snapshot,
 };
 use ruda_media::{Backend, GpuFrame, MediaEngine, MediaEvent, NoMedia, SEND_DEADLINE, Slot};
 use ruda_proto::{
@@ -80,6 +81,11 @@ pub struct Session<T: Transport, B: Backend = NoMedia> {
     avatar: Option<Vec<u8>>,
     /// Avatars Peers sent us, already checked.
     avatars: BTreeMap<EndpointId, Vec<u8>>,
+    /// Every Peer this device shared a Room with.
+    known: KnownPeers,
+    /// Forgotten Peers still in this Room; they are not recorded again
+    /// until the Room is over.
+    forgotten: BTreeSet<EndpointId>,
 }
 
 impl<T: Transport> Session<T> {
@@ -102,6 +108,8 @@ impl<T: Transport, B: Backend> Session<T, B> {
             name: String::new(),
             avatar: None,
             avatars: BTreeMap::new(),
+            known: KnownPeers::new(system_today),
+            forgotten: BTreeSet::new(),
             media: Media {
                 engine,
                 shares: None,
@@ -111,6 +119,57 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 watched: BTreeSet::new(),
                 error: None,
             },
+        }
+    }
+
+    /// Keeps Known Peers in `known` instead of in memory only.
+    pub fn with_known_peers(mut self, known: KnownPeers) -> Self {
+        self.known = known;
+        self
+    }
+
+    /// Room Members and their Profile names, Room Owner first, apart from
+    /// this Peer; empty outside a Room.
+    fn roster_names(&self) -> Vec<(EndpointId, String)> {
+        let local = self.transport.local_id();
+        let named = |members: &[ruda_proto::RosterEntry]| {
+            members
+                .iter()
+                .map(|m| (m.endpoint_id, m.name.clone()))
+                .collect::<Vec<_>>()
+        };
+        let all = match &self.role {
+            Role::Owner(room) => named(room.members()),
+            Role::Joiner {
+                member: Some(member),
+                ..
+            } => member
+                .roster()
+                .members
+                .iter()
+                .map(|m| {
+                    (
+                        m.endpoint_id,
+                        member.name_of(m.endpoint_id).unwrap_or_default(),
+                    )
+                })
+                .collect(),
+            Role::Joiner { joiner, .. } => match joiner.state() {
+                JoinState::Admitted(roster) => named(&roster.members),
+                _ => Vec::new(),
+            },
+            Role::Idle | Role::Ended(_) => Vec::new(),
+        };
+        all.into_iter().filter(|(id, _)| *id != local).collect()
+    }
+
+    /// Every Peer in the Room is a Known Peer with its latest Profile.
+    fn sync_known(&mut self) {
+        for (id, name) in self.roster_names() {
+            if !self.forgotten.contains(&id) {
+                let avatar = self.avatars.get(&id).map(Vec::as_slice);
+                self.known.record(id, &name, avatar);
+            }
         }
     }
 
@@ -258,11 +317,34 @@ impl<T: Transport, B: Backend> Session<T, B> {
             Phase::Room(view) => Phase::Room(self.with_shares(view)),
             other => other,
         };
+        // Nicknames show wherever this device displays a Peer.
+        let phase = match phase {
+            Phase::Room(mut view) => {
+                for (name, id) in view.members.iter_mut().zip(&view.member_ids) {
+                    if let Some(known) = self.known.get(id) {
+                        *name = display_name(known.nickname.as_deref(), name);
+                    }
+                }
+                for share in &mut view.shares {
+                    if let Some(known) = self.known.get(&share.sharer) {
+                        share.name = display_name(known.nickname.as_deref(), &share.name);
+                    }
+                }
+                Phase::Room(view)
+            }
+            other => other,
+        };
+        // Saved avatars first; what Peers sent this time is newer.
         let mut avatars: BTreeMap<EndpointId, Arc<[u8]>> = self
-            .avatars
+            .known
             .iter()
-            .map(|(id, jpeg)| (*id, Arc::from(jpeg.as_slice())))
+            .filter_map(|(id, peer)| Some((*id, peer.avatar.clone()?)))
             .collect();
+        avatars.extend(
+            self.avatars
+                .iter()
+                .map(|(id, jpeg)| (*id, Arc::from(jpeg.as_slice()))),
+        );
         // Our own, so the Room shows it like anyone's.
         if let Some(jpeg) = &self.avatar {
             avatars.insert(self.transport.local_id(), Arc::from(jpeg.as_slice()));
@@ -272,6 +354,17 @@ impl<T: Transport, B: Backend> Session<T, B> {
             offline: None,
             notice: self.notice.clone(),
             avatars,
+            known: self
+                .known
+                .iter()
+                .map(|(id, peer)| KnownPeerView {
+                    id: *id,
+                    name: peer.name.clone(),
+                    nickname: peer.nickname.clone(),
+                    last_seen: peer.last_seen,
+                })
+                .collect(),
+            local: Some(self.transport.local_id()),
         }
     }
 
@@ -310,6 +403,13 @@ impl<T: Transport, B: Backend> Session<T, B> {
             Intent::Admit(id) => self.owner_event(now, OwnerEvent::Admit(id)),
             Intent::Deny(id) => self.owner_event(now, OwnerEvent::Decline(id)),
             Intent::SetProfile { name, avatar } => self.set_profile(now, name, avatar),
+            Intent::SetNickname { peer, nickname } => {
+                self.known.set_nickname(peer, &nickname);
+            }
+            Intent::Forget(peer) => {
+                self.known.forget(&peer);
+                self.forgotten.insert(peer);
+            }
             Intent::Remove(id) => self.owner_event(now, OwnerEvent::Remove(id)),
             Intent::ResetInvite => {
                 let token = InviteToken((self.entropy)());
@@ -563,6 +663,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
         }
         self.requests.clear();
         self.avatars.clear();
+        self.forgotten.clear();
         self.notice = None;
         self.role = Role::Idle;
     }
@@ -666,6 +767,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
         self.flush();
         self.pump_media(now);
         self.flush();
+        self.sync_known();
         self.end_if_out();
     }
 

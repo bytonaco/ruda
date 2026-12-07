@@ -4,7 +4,7 @@ use gpui::{AppContext, Entity, Modifiers, TestAppContext, VisualTestContext};
 use ruda::state::{
     Intent, JoinOutcome, JoinRequest, Joining, MemberLink, Phase, RoomStore, RoomView, Snapshot,
 };
-use ruda::ui::{AdmissionCard, RudaApp, Sidebar, WaitingCard};
+use ruda::ui::{AdmissionCard, FingerprintView, RudaApp, Sidebar, WaitingCard};
 use ruda_proto::EndpointId;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -33,6 +33,7 @@ fn open(cx: &mut TestAppContext, phase: Phase) -> Harness<'_> {
             offline: None,
             notice: None,
             avatars: Default::default(),
+            ..Default::default()
         });
         store
     });
@@ -103,6 +104,14 @@ fn admission_card_shows_name_and_countdown(cx: &mut TestAppContext) {
             peer: BIA,
             name: "Bia".into(),
             countdown: "1:30".into(),
+            fingerprint: FingerprintView {
+                glyphs: ruda::fingerprint::glyphs(&BIA),
+                names: ruda::fingerprint::names("en", &BIA),
+            },
+            known: false,
+            nickname: None,
+            badge: "First-time".into(),
+            was: None,
         }]
     );
 }
@@ -125,6 +134,7 @@ fn admission_cards_follow_the_room_state(cx: &mut TestAppContext) {
             offline: None,
             notice: None,
             avatars: Default::default(),
+            ..Default::default()
         });
         cx.notify();
     });
@@ -227,6 +237,7 @@ fn admitted_joiner_leaves_the_waiting_card(cx: &mut TestAppContext) {
             offline: None,
             notice: None,
             avatars: Default::default(),
+            ..Default::default()
         });
         cx.notify();
     });
