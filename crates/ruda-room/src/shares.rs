@@ -26,6 +26,11 @@ pub enum MediaCommand {
         share_id: ShareId,
         reason: KeyframeReason,
     },
+    /// The link to a watched Share's Sharer dropped: freeze its tile and
+    /// mute its audio until frames come back.
+    Stalled {
+        share_id: ShareId,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -39,6 +44,11 @@ pub enum ShareEvent {
     },
     /// The connection to a Member closed.
     Disconnected(EndpointId),
+    /// A link to a Member works, for the first time or again after a drop.
+    LinkUp(EndpointId),
+    /// A link to a Member dropped; it may come back within grace. Its
+    /// Share stays listed and watched.
+    LinkDown(EndpointId),
     /// The media engine reports the local Share.
     MediaState(ShareState),
     /// The local Member stops sharing.
@@ -74,6 +84,8 @@ pub struct Shares {
     /// Live Shares by Sharer.
     remote: BTreeMap<EndpointId, ShareState>,
     watching: BTreeSet<ShareId>,
+    /// Members whose link is down.
+    down: BTreeSet<EndpointId>,
     commands: VecDeque<Command>,
 }
 
@@ -85,6 +97,7 @@ impl Shares {
             mine: None,
             remote: BTreeMap::new(),
             watching: BTreeSet::new(),
+            down: BTreeSet::new(),
             commands: VecDeque::new(),
         }
     }
@@ -119,6 +132,12 @@ impl Shares {
         self.remote.iter().map(|(id, s)| (*id, *s)).collect()
     }
 
+    /// Whether the link to this Member is down, e.g. to show its tile
+    /// and sidebar row as reconnecting.
+    pub fn is_reconnecting(&self, id: EndpointId) -> bool {
+        self.down.contains(&id)
+    }
+
     pub fn is_watching(&self, share_id: ShareId) -> bool {
         self.watching.contains(&share_id)
     }
@@ -151,6 +170,8 @@ impl Shares {
             ShareEvent::Members(list) => self.on_members(list),
             ShareEvent::Received { from, msg } => self.on_message(from, msg),
             ShareEvent::Disconnected(id) => self.member_gone(id),
+            ShareEvent::LinkUp(id) => self.link_up(id),
+            ShareEvent::LinkDown(id) => self.link_down(id),
             ShareEvent::MediaState(state) => self.on_media_state(state),
             ShareEvent::Stop => {
                 if let Some(mine) = &self.mine {
@@ -179,6 +200,29 @@ impl Shares {
                     self.send(sharer, ControlMessage::KeyframeRequest { share_id, reason });
                 }
             }
+        }
+    }
+
+    fn link_up(&mut self, id: EndpointId) {
+        self.down.remove(&id);
+        if let Some(state) = self.mine.as_ref().and_then(|m| m.state) {
+            self.send(id, ControlMessage::ShareState(state));
+        }
+        // Reconnect means resubscribe: the Sharer starts us with an IDR.
+        if let Some(share_id) = self.remote.get(&id).map(|s| s.share_id)
+            && self.watching.contains(&share_id)
+        {
+            self.send(id, ControlMessage::Subscribe { share_id });
+        }
+    }
+
+    fn link_down(&mut self, id: EndpointId) {
+        self.down.insert(id);
+        self.remove_viewer(id);
+        if let Some(share_id) = self.remote.get(&id).map(|s| s.share_id)
+            && self.watching.contains(&share_id)
+        {
+            self.media(MediaCommand::Stalled { share_id });
         }
     }
 
@@ -248,6 +292,7 @@ impl Shares {
     }
 
     fn member_gone(&mut self, id: EndpointId) {
+        self.down.remove(&id);
         self.remove_viewer(id);
         if let Some(old) = self.remote.remove(&id) {
             self.watching.remove(&old.share_id);

@@ -1,9 +1,9 @@
-use crate::{ADMISSION_TIMEOUT, Command, MAX_MEMBERS, Remote};
+use crate::{ADMISSION_TIMEOUT, Command, GRACE, MAX_MEMBERS, Remote};
 use ruda_proto::{
     Admitted, Caps, CloseCode, Compat, ControlMessage, EndpointId, Hello, HelloKind, Incompatible,
     Invite, InviteToken, PROTO, Profile, RoomId, Roster, RosterEntry, Welcome, negotiate,
 };
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
 
 /// Everything a Room Owner needs to open a Room. The caller supplies the
@@ -51,6 +51,11 @@ pub struct OwnerRoom {
     members: Vec<RosterEntry>,
     epoch: u64,
     pending: BTreeMap<EndpointId, Pending>,
+    /// Members whose link is down, since when. They stay in the roster
+    /// for [`GRACE`].
+    away: BTreeMap<EndpointId, Duration>,
+    /// Members dropped after grace; a late `Resume` learns why.
+    dropped: BTreeSet<EndpointId>,
     commands: VecDeque<Command>,
     ended: bool,
 }
@@ -67,6 +72,8 @@ impl OwnerRoom {
             members: vec![owner],
             epoch: 1,
             pending: BTreeMap::new(),
+            away: BTreeMap::new(),
+            dropped: BTreeSet::new(),
             commands: VecDeque::new(),
             ended: false,
         }
@@ -102,9 +109,18 @@ impl OwnerRoom {
         self.commands.pop_front()
     }
 
+    /// Members whose link is down, still within grace.
+    pub fn reconnecting(&self) -> Vec<EndpointId> {
+        self.away.keys().copied().collect()
+    }
+
     /// When `tick` next has work to do.
     pub fn next_timeout(&self) -> Option<Duration> {
-        self.pending.values().map(|p| p.deadline).min()
+        self.pending
+            .values()
+            .map(|p| p.deadline)
+            .chain(self.away.values().map(|since| *since + GRACE))
+            .min()
     }
 
     pub fn tick(&mut self, now: Duration) {
@@ -117,6 +133,17 @@ impl OwnerRoom {
         for id in expired {
             self.reject(id, CloseCode::AdmissionTimeout);
         }
+        let gone: Vec<_> = self
+            .away
+            .iter()
+            .filter(|(_, since)| **since + GRACE <= now)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in gone {
+            self.away.remove(&id);
+            self.dropped.insert(id);
+            self.drop_member(id, Some(CloseCode::DroppedAfterGrace));
+        }
     }
 
     pub fn handle(&mut self, now: Duration, event: OwnerEvent) {
@@ -126,8 +153,9 @@ impl OwnerRoom {
             OwnerEvent::Admit(id) => self.admit(id),
             OwnerEvent::Decline(id) => self.reject(id, CloseCode::Declined),
             OwnerEvent::Disconnected(id) => {
-                if self.pending.remove(&id).is_some() {
-                    self.commands.push_back(Command::DropRequest { peer: id });
+                self.disconnected_pending(id);
+                if id != self.config.id && self.is_member(id) && !self.ended {
+                    self.away.entry(id).or_insert(now);
                 }
             }
             OwnerEvent::Left(id) => {
@@ -158,6 +186,7 @@ impl OwnerRoom {
             return;
         };
         self.members.remove(at + 1);
+        self.away.remove(&id);
         self.epoch += 1;
         if let Some(code) = close {
             self.commands.push_back(Command::Close { to: id, code });
@@ -173,6 +202,7 @@ impl OwnerRoom {
 
     fn end_room(&mut self) {
         self.ended = true;
+        self.away.clear();
         let waiting: Vec<_> = std::mem::take(&mut self.pending).into_keys().collect();
         for id in waiting {
             self.commands.push_back(Command::DropRequest { peer: id });
@@ -203,14 +233,17 @@ impl OwnerRoom {
 
     fn on_hello(&mut self, now: Duration, from: Remote, hello: Hello) {
         let close = |code| Command::Close { to: from.id, code };
-        let HelloKind::Knock {
-            invite_token,
-            profile,
-        } = hello.kind
-        else {
-            // Members never dial the Room Owner: they reach it by knocking.
-            self.commands.push_back(close(CloseCode::Refused));
-            return;
+        let (invite_token, profile) = match hello.kind {
+            HelloKind::Knock {
+                invite_token,
+                profile,
+            } => (invite_token, profile),
+            HelloKind::Resume { .. } => return self.on_resume(from.id, hello),
+            // Members reach the Room Owner by knocking or resuming.
+            HelloKind::Mesh { .. } => {
+                self.commands.push_back(close(CloseCode::Refused));
+                return;
+            }
         };
         if let Compat::Incompatible { .. } = negotiate(PROTO, hello.proto) {
             self.commands.push_back(Command::Send {
@@ -239,6 +272,7 @@ impl OwnerRoom {
         let pending = self.pending.contains_key(&from.id);
         let member = self.is_member(from.id);
         if pending || member {
+            self.away.remove(&from.id);
             self.commands.push_back(Command::Send {
                 to: from.id,
                 msg: self.welcome(),
@@ -277,6 +311,38 @@ impl OwnerRoom {
         );
     }
 
+    /// A Member redials within grace: no token, no new admission, since
+    /// its key is proven and still in the roster.
+    fn on_resume(&mut self, id: EndpointId, hello: Hello) {
+        let code = if hello.proto.major != PROTO.major {
+            Some(CloseCode::ProtocolIncompatible)
+        } else if self.ended {
+            Some(CloseCode::RoomEnded)
+        } else if hello.room_id != self.config.room_id || id == self.config.id {
+            Some(CloseCode::Refused)
+        } else if self.is_member(id) {
+            None
+        } else if self.dropped.contains(&id) {
+            Some(CloseCode::DroppedAfterGrace)
+        } else {
+            Some(CloseCode::Refused)
+        };
+        if let Some(code) = code {
+            self.commands.push_back(Command::Close { to: id, code });
+            return;
+        }
+        self.away.remove(&id);
+        self.commands.push_back(Command::Send {
+            to: id,
+            msg: self.welcome(),
+        });
+        // It may have missed roster changes while away.
+        self.commands.push_back(Command::Send {
+            to: id,
+            msg: ControlMessage::Roster(self.roster()),
+        });
+    }
+
     fn admit(&mut self, id: EndpointId) {
         if self.members.len() >= MAX_MEMBERS {
             self.reject(id, CloseCode::RoomFull);
@@ -286,6 +352,7 @@ impl OwnerRoom {
             return;
         };
         self.commands.push_back(Command::DropRequest { peer: id });
+        self.dropped.remove(&id);
         self.members.push(RosterEntry {
             endpoint_id: id,
             relay_url: p.relay_url,

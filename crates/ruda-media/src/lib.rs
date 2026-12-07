@@ -9,6 +9,7 @@ mod engine;
 mod keyframe;
 mod share;
 mod slot;
+mod stall;
 mod viewer;
 
 #[cfg(feature = "fake")]
@@ -18,6 +19,7 @@ pub use keyframe::{KEYFRAME_MERGE, KeyframeGate};
 pub use ruda_capture::GpuFrame;
 pub use share::{Clock, Share, ShareHandle, ShareThreads, ViewerSlot, preset_fps};
 pub use slot::{Slot, SlotStats};
+pub use stall::{STALL_UI_AFTER, StallWatch, Tile};
 pub use viewer::{Outgoing, ReceiveOutcome, SEND_DEADLINE, ShareReceiver, ViewerSender, priority};
 
 /// Media pipeline failures.

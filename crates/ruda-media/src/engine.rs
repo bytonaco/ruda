@@ -4,7 +4,7 @@
 
 use crate::share::{Share, ShareHandle};
 use crate::viewer::{Outgoing, ShareReceiver, ViewerSender};
-use crate::{Error, Slot};
+use crate::{Error, Slot, StallWatch, Tile};
 use ruda_capture::{Capture, GpuFrame};
 use ruda_codec::{Decoder, Encoder};
 use ruda_proto::{
@@ -69,6 +69,8 @@ pub struct MediaEngine<B: Backend> {
     share: Option<OwnShare<B>>,
     senders: BTreeMap<EndpointId, ViewerSender>,
     receivers: BTreeMap<ShareId, ShareReceiver<B::Decoder>>,
+    /// Stall UI per watched Share.
+    stalls: BTreeMap<ShareId, StallWatch>,
     /// Slot waits of Shares and decodes already gone.
     past_wait: Duration,
     events: VecDeque<MediaEvent>,
@@ -81,6 +83,7 @@ impl<B: Backend> MediaEngine<B> {
             share: None,
             senders: BTreeMap::new(),
             receivers: BTreeMap::new(),
+            stalls: BTreeMap::new(),
             past_wait: Duration::ZERO,
             events: VecDeque::new(),
         }
@@ -175,6 +178,7 @@ impl<B: Backend> MediaEngine<B> {
     }
 
     pub fn unwatch(&mut self, share_id: ShareId) {
+        self.stalls.remove(&share_id);
         if let Some(r) = self.receivers.remove(&share_id) {
             self.past_wait = self.past_wait.max(r.display().stats().max_wait);
         }
@@ -193,12 +197,33 @@ impl<B: Backend> MediaEngine<B> {
         let Some(receiver) = self.receivers.get_mut(&header.share_id) else {
             return;
         };
-        if let Some(reason) = receiver.receive(now, bytes).keyframe_needed {
+        let errors = receiver.decode_errors();
+        let outcome = receiver.receive(now, bytes);
+        if outcome.keyframe_needed.is_none() && receiver.decode_errors() == errors {
+            self.stalls.entry(header.share_id).or_default().frame(now);
+        }
+        if let Some(reason) = outcome.keyframe_needed {
             self.events.push_back(MediaEvent::KeyframeNeeded {
                 share_id: header.share_id,
                 reason,
             });
         }
+    }
+
+    /// The link to a watched Share's Sharer dropped: its tile freezes.
+    pub fn stalled(&mut self, share_id: ShareId, now: Duration) {
+        if self.receivers.contains_key(&share_id) {
+            self.stalls.entry(share_id).or_default().gap(now);
+        }
+    }
+
+    /// What the tile of a watched Share shows.
+    pub fn tile(&self, share_id: ShareId, now: Duration) -> Option<Tile> {
+        self.receivers.contains_key(&share_id).then(|| {
+            self.stalls
+                .get(&share_id)
+                .map_or(Tile::Live, |w| w.tile(now))
+        })
     }
 
     pub fn decode_errors(&self) -> u64 {
