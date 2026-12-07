@@ -31,6 +31,11 @@ impl Caps {
     pub fn contains(self, other: Caps) -> bool {
         self.0 & other.0 == other.0
     }
+
+    /// Flags both sides have: the only ones a pair may use.
+    pub fn intersect(self, other: Caps) -> Caps {
+        Caps(self.0 & other.0)
+    }
 }
 
 /// What a Peer shows to others. The avatar travels on its own stream.
@@ -105,6 +110,16 @@ pub struct Admitted {
     pub roster: Roster,
 }
 
+/// The acceptor's refusal of a major version it cannot speak. It is
+/// followed by a close with `CloseCode::ProtocolIncompatible`.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct Incompatible {
+    #[n(0)]
+    pub proto: ProtoVersion,
+    #[n(1)]
+    pub app_version: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
 pub enum ControlMessage {
     #[n(0)]
@@ -138,6 +153,9 @@ pub enum ControlMessage {
         #[n(1)]
         reason: KeyframeReason,
     },
+    /// The acceptor cannot speak the dialer's major version.
+    #[n(8)]
+    Incompatible(#[n(0)] Incompatible),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
