@@ -39,7 +39,7 @@ impl GpuFrame {
         match self {
             #[cfg(feature = "fake")]
             GpuFrame::Fake { capture_ts_us, .. } => *capture_ts_us,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             GpuFrame::Native(frame) => frame.capture_ts_us,
         }
     }
@@ -49,7 +49,7 @@ impl GpuFrame {
         match self {
             #[cfg(feature = "fake")]
             GpuFrame::Fake { capture_ts_us, .. } => *capture_ts_us = ts,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
             GpuFrame::Native(frame) => frame.capture_ts_us = ts,
         }
     }
