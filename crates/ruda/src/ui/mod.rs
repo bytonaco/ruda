@@ -5,6 +5,7 @@
 //! it; the view-model methods are what tests assert on.
 
 mod field;
+mod language;
 mod layout;
 mod popout;
 mod profile_form;
@@ -17,6 +18,8 @@ pub use settings::SettingsView;
 
 use crate::avatar;
 use crate::fl;
+use crate::i18n::{self, Language};
+use crate::link;
 use crate::profile;
 use crate::state::{Intent, JoinOutcome, Phase, RoomStore, RoomView, ShareProblem};
 use crate::theme;
@@ -107,6 +110,7 @@ pub struct RudaApp {
     /// This Peer's own avatar: the 256x256 JPEG, if it has one.
     avatar: Option<Vec<u8>>,
     profile_path: Option<PathBuf>,
+    language: Language,
     form: Entity<ProfileForm>,
     settings: Option<WindowHandle<SettingsView>>,
     invite_field: Entity<TextField>,
@@ -156,10 +160,14 @@ impl RudaApp {
         cx.observe(&video, |_, _, cx| cx.notify()).detach();
         let prefill = name.clone().unwrap_or_else(profile::os_name);
         let avatar = profile_path.as_deref().and_then(profile::load_avatar);
+        let language = profile_path
+            .as_deref()
+            .and_then(profile::load_language)
+            .unwrap_or_default();
         let first_avatar = avatar.clone();
         let form = cx.new(|cx| ProfileForm::new(prefill, first_avatar, cx));
         let invite_field =
-            cx.new(|cx| TextField::new(String::new(), fl!("home-join-placeholder").into(), cx));
+            cx.new(|cx| TextField::localized(String::new(), || fl!("home-join-placeholder"), cx));
         // Countdowns redraw once a second.
         let ticker = cx.spawn(async move |this, cx| {
             loop {
@@ -174,6 +182,7 @@ impl RudaApp {
             name,
             avatar,
             profile_path,
+            language,
             form,
             settings: None,
             invite_field,
@@ -485,6 +494,25 @@ impl RudaApp {
         self.name.as_deref()
     }
 
+    /// The language choice: System, or one of the shipped locales.
+    pub fn language(&self) -> Language {
+        self.language
+    }
+
+    /// Switches the UI language live and keeps the choice on this device.
+    /// Every window redraws in the new language.
+    pub fn set_language(&mut self, language: Language, cx: &mut Context<Self>) {
+        self.language = language;
+        i18n::set_language(language);
+        if let Some(path) = &self.profile_path
+            && let Err(e) = profile::save_language(path, language)
+        {
+            eprintln!("could not save the language: {e}");
+        }
+        cx.refresh_windows();
+        cx.notify();
+    }
+
     /// Opens the settings window, or brings it forward.
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         let Some(name) = self.name.clone() else {
@@ -530,7 +558,10 @@ impl RudaApp {
         let Some(name) = self.name.clone() else {
             return;
         };
-        match Invite::parse(self.invite_field.read(cx).text().trim()) {
+        // The field may hold a whole copied Invite message: take its link.
+        let text = self.invite_field.read(cx).text().to_string();
+        let link = link::find_invite(&text).unwrap_or(text.trim());
+        match Invite::parse(link) {
             Ok(invite) => {
                 self.invite_invalid = false;
                 self.copied = false;
@@ -545,7 +576,9 @@ impl RudaApp {
 
     fn copy_invite(&mut self, cx: &mut Context<Self>) {
         if let Some(invite) = self.room(cx).map(|r| r.invite.clone()) {
-            cx.write_to_clipboard(ClipboardItem::new_string(invite));
+            // One line in the sender's language, then the untranslated link.
+            let message = format!("{} {invite}", fl!("invite-share-message"));
+            cx.write_to_clipboard(ClipboardItem::new_string(message));
             self.copied = true;
             cx.notify();
         }
@@ -557,6 +590,12 @@ impl RudaApp {
             .child(title(fl!("first-run-title")))
             .child(muted(fl!("first-run-body")))
             .child(self.form.clone())
+            .child(muted(fl!("language-title")))
+            .child(language::picker(
+                self.language,
+                cx,
+                |this: &mut Self, language, _, cx| this.set_language(language, cx),
+            ))
             .child(
                 div().flex().justify_end().child(
                     button("save-name", fl!("first-run-continue"), Kind::Primary)

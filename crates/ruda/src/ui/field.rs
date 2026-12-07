@@ -8,12 +8,14 @@ use gpui::{
 
 pub struct TextField {
     text: String,
-    placeholder: SharedString,
+    /// Looked up at each render, so a language change shows at once.
+    placeholder: fn() -> String,
     focus: FocusHandle,
 }
 
 impl TextField {
-    pub fn new(text: String, placeholder: SharedString, cx: &mut Context<Self>) -> Self {
+    /// `placeholder` is the hint shown while the field is empty.
+    pub fn localized(text: String, placeholder: fn() -> String, cx: &mut Context<Self>) -> Self {
         TextField {
             text,
             placeholder,
@@ -67,7 +69,7 @@ impl Render for TextField {
         let focused = self.focus.is_focused(window);
         let empty = self.text.is_empty();
         let shown: SharedString = if empty {
-            self.placeholder.clone()
+            (self.placeholder)().into()
         } else {
             self.text.clone().into()
         };

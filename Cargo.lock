@@ -6327,6 +6327,9 @@ name = "ruda"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "fluent-bundle",
+ "fluent-langneg",
+ "fluent-syntax",
  "getrandom 0.4.3",
  "gpui",
  "gpui_platform",
@@ -6340,6 +6343,7 @@ dependencies = [
  "ruda-room",
  "ruda-transport",
  "rust-embed",
+ "sys-locale",
  "thiserror 2.0.21",
  "tokio",
  "unicode-segmentation",
