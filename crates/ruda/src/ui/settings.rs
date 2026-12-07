@@ -5,7 +5,8 @@ use super::profile_form::ProfileForm;
 use super::{Kind, RudaApp, button, card, muted, title};
 use crate::fl;
 use crate::theme;
-use gpui::{Context, Entity, IntoElement, Render, Window, div, prelude::*, px};
+use crate::update::Updater;
+use gpui::{App, Context, Entity, IntoElement, Render, Window, div, prelude::*, px};
 
 pub struct SettingsView {
     app: Entity<RudaApp>,
@@ -52,6 +53,19 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Whether update checks are on.
+    pub fn auto_update(&self, cx: &App) -> bool {
+        cx.try_global::<Updater>().is_none_or(Updater::enabled)
+    }
+
+    /// Turns every update check on or off.
+    pub fn toggle_auto_update(&mut self, cx: &mut Context<Self>) {
+        if let Some(updater) = cx.try_global::<Updater>() {
+            updater.set_enabled(!updater.enabled());
+        }
+        cx.notify();
+    }
+
     pub fn form(&self) -> &Entity<ProfileForm> {
         &self.form
     }
@@ -65,6 +79,7 @@ impl Render for SettingsView {
             self.window_title = window_title;
         }
         let selected = self.app.read(cx).language();
+        let auto_update = self.auto_update(cx);
         div()
             .size_full()
             .bg(theme::surface())
@@ -100,6 +115,39 @@ impl Render for SettingsView {
                                 button("save-profile", fl!("settings-save"), Kind::Primary)
                                     .debug_selector(|| "save-profile".into())
                                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                            ),
+                    )
+                    .w(px(380.)),
+            )
+            .child(
+                card()
+                    .mt_3()
+                    .child(title(fl!("settings-updates")))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(muted(fl!("settings-auto-update")))
+                            .child(
+                                button(
+                                    "toggle-auto-update",
+                                    if auto_update {
+                                        fl!("settings-on")
+                                    } else {
+                                        fl!("settings-off")
+                                    },
+                                    if auto_update {
+                                        Kind::Primary
+                                    } else {
+                                        Kind::Ghost
+                                    },
+                                )
+                                .debug_selector(|| "toggle-auto-update".into())
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.toggle_auto_update(cx)),
+                                ),
                             ),
                     )
                     .w(px(380.)),

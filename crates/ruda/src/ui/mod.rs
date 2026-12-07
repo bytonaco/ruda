@@ -23,6 +23,8 @@ use crate::link;
 use crate::profile;
 use crate::state::{Intent, JoinOutcome, Phase, RoomStore, RoomView, ShareProblem};
 use crate::theme;
+use crate::update::Updater;
+use crate::update_policy::Trigger;
 use field::TextField;
 use gpui::{
     AnyElement, AnyWindowHandle, App, ClipboardItem, Context, Entity, SharedString, Stateful, Task,
@@ -513,6 +515,21 @@ impl RudaApp {
         cx.notify();
     }
 
+    /// The quiet "Restart to update" label, once an update is downloaded.
+    pub fn update_indicator(&self, cx: &App) -> Option<String> {
+        cx.try_global::<Updater>()?.ready_version()?;
+        Some(fl!("update-restart"))
+    }
+
+    /// The indicator was clicked: apply the update and restart.
+    pub fn restart_to_update(&mut self, cx: &mut Context<Self>) {
+        if let Some(updater) = cx.try_global::<Updater>().cloned()
+            && updater.apply(Trigger::Click)
+        {
+            cx.quit();
+        }
+    }
+
     /// Opens the settings window, or brings it forward.
     pub fn open_settings(&mut self, cx: &mut Context<Self>) {
         let Some(name) = self.name.clone() else {
@@ -527,7 +544,7 @@ impl RudaApp {
         }
         let app = cx.entity();
         let avatar = self.avatar.clone();
-        let bounds = gpui::Bounds::centered(None, size(px(440.), px(360.)), cx);
+        let bounds = gpui::Bounds::centered(None, size(px(440.), px(460.)), cx);
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -1144,11 +1161,22 @@ fn outcome_text(outcome: JoinOutcome) -> (String, String) {
 
 impl Render for RudaApp {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let indicator = self.update_indicator(cx);
         let root = div()
             .size_full()
+            .relative()
             .bg(theme::surface())
             .text_color(theme::text())
-            .text_size(theme::text_size());
+            .text_size(theme::text_size())
+            .when_some(indicator, |d, label| {
+                d.child(
+                    div().absolute().bottom_2().right_2().child(
+                        button("restart-to-update", label, Kind::Ghost)
+                            .debug_selector(|| "restart-to-update".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.restart_to_update(cx))),
+                    ),
+                )
+            });
         let centered = |el: AnyElement| {
             div()
                 .size_full()
