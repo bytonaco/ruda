@@ -7,18 +7,34 @@
 
 mod engine;
 mod keyframe;
+#[cfg(target_os = "macos")]
+mod native;
 mod share;
 mod slot;
 mod viewer;
 
 #[cfg(feature = "fake")]
 pub use engine::FakeBackend;
-pub use engine::{Backend, MediaEngine, MediaEvent};
+pub use engine::{Backend, MediaEngine, MediaEvent, NoMedia, Unavailable};
 pub use keyframe::{KEYFRAME_MERGE, KeyframeGate};
+#[cfg(target_os = "macos")]
+pub use native::NativeBackend;
 pub use ruda_capture::GpuFrame;
-pub use share::{Clock, Share, ShareHandle, ShareThreads, ViewerSlot, encode_config, preset_fps};
+pub use share::{
+    Clock, Notify, Share, ShareHandle, ShareThreads, ViewerSlot, encode_config, preset_fps,
+};
 pub use slot::{Slot, SlotStats};
-pub use viewer::{Outgoing, ReceiveOutcome, SEND_DEADLINE, ShareReceiver, ViewerSender, priority};
+pub use viewer::{
+    Outgoing, ReceiveOutcome, ReceiverThread, SEND_DEADLINE, ShareReceiver, ViewerSender, Wake,
+    priority,
+};
+
+/// The real capture and codecs of this platform; [`NoMedia`] where Rudá
+/// has none yet.
+#[cfg(target_os = "macos")]
+pub type PlatformBackend = NativeBackend;
+#[cfg(not(target_os = "macos"))]
+pub type PlatformBackend = NoMedia;
 
 /// Media pipeline failures.
 #[derive(Debug, thiserror::Error)]
@@ -31,4 +47,11 @@ pub enum Error {
     Capture(#[from] ruda_capture::Error),
     #[error(transparent)]
     Codec(#[from] ruda_codec::Error),
+}
+
+impl Error {
+    /// This device has no hardware H.264: "hardware video not available".
+    pub fn is_no_hardware(&self) -> bool {
+        matches!(self, Error::Codec(ruda_codec::Error::NoHardware))
+    }
 }

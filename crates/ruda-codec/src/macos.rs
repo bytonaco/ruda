@@ -174,6 +174,13 @@ unsafe extern "C" {
         info: *mut u32,
     ) -> OSStatus;
     fn VTDecompressionSessionInvalidate(s: *mut c_void);
+    fn VTIsHardwareDecodeSupported(codec: u32) -> u8;
+}
+
+/// Whether this Mac decodes H.264 in hardware.
+pub fn hardware_decode_available() -> bool {
+    // SAFETY: a plain query.
+    unsafe { VTIsHardwareDecodeSupported(CODEC_H264) != 0 }
 }
 
 fn backend(what: &str, status: OSStatus) -> Error {

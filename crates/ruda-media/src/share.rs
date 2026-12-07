@@ -3,7 +3,7 @@
 
 use crate::{Error, KeyframeGate, Slot};
 use ruda_capture::{Capture, GpuFrame};
-use ruda_codec::{EncodeConfig, EncodedFrame, Encoder};
+use ruda_codec::{EncodeConfig, EncodedFrame, Encoder, Error as CodecError};
 use ruda_proto::{Codec, EndpointId, Preset, ShareId, ShareState, ShareStatus};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -59,7 +59,12 @@ struct Fanout {
     viewers: BTreeMap<EndpointId, ViewerSlot>,
     /// Longest slot wait of Viewers already removed.
     removed_wait: Duration,
+    /// Called after each encode, so a sender can go at once.
+    on_encoded: Option<Notify>,
 }
+
+/// A callback from a pipeline thread.
+pub type Notify = Arc<dyn Fn() + Send + Sync>;
 
 /// Shared control of a running Share, usable from any thread.
 #[derive(Clone)]
@@ -90,6 +95,11 @@ impl ShareHandle {
             slot.close();
             f.removed_wait = f.removed_wait.max(slot.stats().max_wait);
         }
+    }
+
+    /// Calls `notify` on the encode thread after every encoded frame.
+    pub fn on_encoded(&self, notify: Notify) {
+        self.lock().on_encoded = Some(notify);
     }
 
     pub fn request_keyframe(&self) {
@@ -139,13 +149,29 @@ struct EncodeStage<E> {
 impl<E: Encoder> EncodeStage<E> {
     fn encode(&mut self, frame: GpuFrame, now: Duration) -> Result<(), Error> {
         let keyframe = self.handle.lock().gate.take(now);
-        let encoded = Arc::new(self.encoder.encode(frame, keyframe)?);
-        let mut f = self.handle.lock();
-        if encoded.keyframe {
-            f.keyframes += 1;
-        }
-        for slot in f.viewers.values() {
-            slot.put(encoded.clone(), now);
+        let encoded = match self.encoder.encode(frame, keyframe) {
+            Ok(encoded) => Arc::new(encoded),
+            Err(CodecError::FrameDropped) => {
+                // The IDR is still owed.
+                if keyframe {
+                    self.handle.lock().gate.request();
+                }
+                return Ok(());
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let notify = {
+            let mut f = self.handle.lock();
+            if encoded.keyframe {
+                f.keyframes += 1;
+            }
+            for slot in f.viewers.values() {
+                slot.put(encoded.clone(), now);
+            }
+            f.on_encoded.clone()
+        };
+        if let Some(notify) = notify {
+            notify();
         }
         Ok(())
     }
@@ -179,6 +205,7 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
                 keyframes: 0,
                 viewers: BTreeMap::new(),
                 removed_wait: Duration::ZERO,
+                on_encoded: None,
             })),
             captured: captured.clone(),
         };
