@@ -1,0 +1,112 @@
+//! The Profile form: first-run card and settings window.
+
+use gpui::{AppContext, Modifiers, TestAppContext};
+use ruda::avatar;
+use ruda::state::{Intent, Phase, RoomStore, Snapshot};
+use ruda::ui::{RudaApp, SettingsView};
+use std::time::Duration;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+fn store(cx: &mut TestAppContext) -> (gpui::Entity<RoomStore>, UnboundedReceiver<Intent>) {
+    let (tx, rx) = unbounded_channel();
+    let store = cx.new(|_| {
+        let mut s = RoomStore::new(|| Duration::ZERO, tx);
+        s.set_snapshot(Snapshot {
+            phase: Phase::Home,
+            ..Snapshot::default()
+        });
+        s
+    });
+    (store, rx)
+}
+
+fn sent(rx: &mut UnboundedReceiver<Intent>) -> Vec<Intent> {
+    std::iter::from_fn(|| rx.try_recv().ok()).collect()
+}
+
+fn dir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("ruda-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+#[gpui::test]
+fn first_run_saves_name_and_avatar_to_files_and_tells_the_driver(cx: &mut TestAppContext) {
+    let (store, mut rx) = store(cx);
+    let path = dir("first-run").join("profile-name");
+    let p = path.clone();
+    let (app, cx) = cx.add_window_view(|_, cx| RudaApp::new(store, None, Some(p), cx));
+    assert_eq!(
+        app.read_with(cx, |a, _| a.profile_name().map(String::from)),
+        None
+    );
+    let jpeg = avatar::solid([10, 20, 30]);
+    app.update(cx, |a, cx| {
+        a.save_profile(" Ana\u{202E}\n".into(), Some(jpeg.clone()), cx)
+    });
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "Ana");
+    assert_eq!(ruda::profile::load_avatar(&path), Some(jpeg.clone()));
+    assert_eq!(
+        sent(&mut rx),
+        [Intent::SetProfile {
+            name: "Ana".into(),
+            avatar: Some(jpeg)
+        }]
+    );
+    // A blank name is never saved.
+    app.update(cx, |a, cx| a.save_profile(" \n".into(), None, cx));
+    assert!(sent(&mut rx).is_empty());
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[gpui::test]
+fn the_saved_avatar_is_loaded_back(cx: &mut TestAppContext) {
+    let d = dir("reload");
+    let path = d.join("profile-name");
+    let jpeg = avatar::solid([1, 2, 3]);
+    ruda::profile::save(&path, "Ana").unwrap();
+    ruda::profile::save_avatar(&path, Some(&jpeg)).unwrap();
+    assert_eq!(ruda::profile::load_avatar(&path), Some(jpeg));
+    // A damaged file is ignored, not trusted.
+    std::fs::write(d.join("avatar.jpg"), b"junk").unwrap();
+    assert_eq!(ruda::profile::load_avatar(&path), None);
+    ruda::profile::save_avatar(&path, None).unwrap();
+    ruda::profile::save_avatar(&path, None).unwrap();
+    let _ = std::fs::remove_dir_all(&d);
+    let _ = cx;
+}
+
+#[gpui::test]
+fn settings_save_sends_the_edited_profile(cx: &mut TestAppContext) {
+    let (store, mut rx) = store(cx);
+    let (app, cx) = cx.add_window_view(|_, cx| RudaApp::new(store, Some("Ana".into()), None, cx));
+    let a = app.clone();
+    let (settings, cx) = cx.add_window_view(|_, cx| SettingsView::new(a, "Ana".into(), None, cx));
+    let form = settings.read_with(cx, |s, _| s.form().clone());
+    form.update(cx, |f, cx| f.set_colour(3, cx));
+    cx.run_until_parked();
+    let bounds = cx.debug_bounds("save-profile").expect("save button");
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    let intents = sent(&mut rx);
+    assert_eq!(
+        intents,
+        [Intent::SetProfile {
+            name: "Ana".into(),
+            avatar: Some(avatar::solid(avatar::PALETTE[3])),
+        }]
+    );
+    assert_eq!(
+        app.read_with(cx, |a, _| a.profile_name().map(String::from)),
+        Some("Ana".into())
+    );
+}
+
+#[gpui::test]
+fn a_picked_file_that_is_not_an_image_leaves_the_avatar_alone(cx: &mut TestAppContext) {
+    let (store, _rx) = store(cx);
+    let (app, cx) = cx.add_window_view(|_, cx| RudaApp::new(store, Some("Ana".into()), None, cx));
+    let (settings, cx) = cx.add_window_view(|_, cx| SettingsView::new(app, "Ana".into(), None, cx));
+    let form = settings.read_with(cx, |s, _| s.form().clone());
+    assert!(!form.update(cx, |f, cx| f.set_image(b"not an image", cx)));
+    assert!(form.read_with(cx, |f, _| f.avatar().is_none() && f.image_error()));
+}

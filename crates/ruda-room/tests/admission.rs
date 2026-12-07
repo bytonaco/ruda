@@ -321,7 +321,10 @@ fn repeat_knock_from_a_member_is_admitted_again() {
         [
             Command::Send { to: a, msg: ControlMessage::Welcome(_) },
             Command::Send { to: b, msg: ControlMessage::Admitted(admitted) },
-        ] if *a == peer(1) && *b == peer(1) && admitted.roster.members.len() == 2
+            Command::Send { to: c, msg: ControlMessage::Profile(_) },
+            Command::SendAvatar { to: d },
+        ] if *a == peer(1) && *b == peer(1) && *c == peer(1) && *d == peer(1)
+            && admitted.roster.members.len() == 2
     ));
     assert_eq!(room.members().len(), 2);
 }

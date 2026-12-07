@@ -51,3 +51,12 @@ join-incompatible-body = The Room Owner uses a Rudá version this one can’t ta
 join-room-ended = The Room ended
 join-room-ended-body = The Room Owner left.
 join-back = Back
+
+profile-choose-image = Choose image…
+profile-image-error = That image can’t be used.
+profile-unnamed = Unnamed
+settings-open = Settings
+settings-title = Settings
+settings-profile = Profile
+settings-save = Save
+settings-saved = Saved

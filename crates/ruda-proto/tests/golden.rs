@@ -127,6 +127,11 @@ fn control_vectors() -> Vec<(&'static str, ControlMessage, &'static str)> {
             }),
             "0d8208818282020165322e312e30",
         ),
+        (
+            "profile",
+            ControlMessage::Profile(Profile { name: "Ana".into() }),
+            "088209818163416e61",
+        ),
     ]
 }
 
@@ -169,6 +174,7 @@ fn control_message_indices_are_frozen() {
             ("unsubscribe", 6),
             ("keyframe_request", 7),
             ("incompatible", 8),
+            ("profile", 9),
         ]
     );
 }

@@ -37,3 +37,31 @@ pub fn save(path: &Path, name: &str) -> std::io::Result<()> {
     }
     std::fs::write(path, name)
 }
+
+/// The avatar file beside the name file.
+fn avatar_path(profile_path: &Path) -> PathBuf {
+    profile_path.with_file_name("avatar.jpg")
+}
+
+/// The saved avatar, if it is still a valid one.
+pub fn load_avatar(profile_path: &Path) -> Option<Vec<u8>> {
+    let bytes = std::fs::read(avatar_path(profile_path)).ok()?;
+    crate::avatar::check_decodes(&bytes).then_some(bytes)
+}
+
+/// Saves the avatar, or removes the file for `None`.
+pub fn save_avatar(profile_path: &Path, jpeg: Option<&[u8]>) -> std::io::Result<()> {
+    let path = avatar_path(profile_path);
+    match jpeg {
+        Some(jpeg) => {
+            if let Some(dir) = path.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            std::fs::write(path, jpeg)
+        }
+        None => match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        },
+    }
+}

@@ -3,23 +3,28 @@
 //! Synchronous and clock-free like the layers below it; the caller polls it
 //! with the time since its origin. [`run`] is the tokio loop around it.
 
+use crate::avatar;
 use crate::state::{Intent, JoinOutcome, JoinRequest, Joining, Phase, RoomView, Snapshot};
 use ruda_proto::{
     Caps, CloseCode, ControlMessage, EndpointId, FrameDecoder, InviteToken, Profile, RoomId,
-    encode_frame, update_notice,
+    encode_avatar_stream, encode_frame, normalize_name, update_notice,
 };
 use ruda_room::{
     ADMISSION_TIMEOUT, Command, JoinEnd, JoinEvent, JoinState, Joiner, Member, MemberEvent,
     OwnerConfig, OwnerEvent, OwnerRoom, Remote,
 };
-use ruda_transport::{CloseReason, Connection, Transport};
+use ruda_transport::{CloseReason, Connection, Priority, Transport};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Supplies fresh random bytes for Room ids and Invite tokens.
 pub type Entropy = Box<dyn FnMut() -> [u8; 16] + Send>;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// How long an avatar may take to reach a Peer before it is given up on.
+const AVATAR_DEADLINE: Duration = Duration::from_secs(20);
 
 enum Role {
     Idle,
@@ -43,6 +48,12 @@ pub struct Session<T: Transport> {
     requests: Vec<JoinRequest>,
     /// Shown after a version refusal; cleared when the Peer leaves.
     notice: Option<String>,
+    /// This Peer's own Profile name; empty until the UI sends it.
+    name: String,
+    /// This Peer's own avatar: a 256x256 JPEG.
+    avatar: Option<Vec<u8>>,
+    /// Avatars Peers sent us, already checked.
+    avatars: BTreeMap<EndpointId, Vec<u8>>,
 }
 
 impl<T: Transport> Session<T> {
@@ -54,6 +65,9 @@ impl<T: Transport> Session<T> {
             links: BTreeMap::new(),
             requests: Vec::new(),
             notice: None,
+            name: String::new(),
+            avatar: None,
+            avatars: BTreeMap::new(),
         }
     }
 
@@ -64,6 +78,7 @@ impl<T: Transport> Session<T> {
             Role::Owner(room) => Phase::Room(RoomView {
                 owner: true,
                 members: room.members().iter().map(|m| m.name.clone()).collect(),
+                ids: room.members().iter().map(|m| m.endpoint_id).collect(),
                 invite: room.invite().to_link(),
                 requests: self.requests.clone(),
             }),
@@ -80,7 +95,13 @@ impl<T: Transport> Session<T> {
                         .roster()
                         .members
                         .iter()
-                        .map(|m| m.name.clone())
+                        .map(|m| member.name_of(m.endpoint_id).unwrap_or_default())
+                        .collect(),
+                    ids: member
+                        .roster()
+                        .members
+                        .iter()
+                        .map(|m| m.endpoint_id)
                         .collect(),
                     invite: invite.clone(),
                     requests: Vec::new(),
@@ -88,6 +109,7 @@ impl<T: Transport> Session<T> {
                 (None, JoinState::Admitted(roster)) => Phase::Room(RoomView {
                     owner: false,
                     members: roster.members.iter().map(|m| m.name.clone()).collect(),
+                    ids: roster.members.iter().map(|m| m.endpoint_id).collect(),
                     invite: invite.clone(),
                     requests: Vec::new(),
                 }),
@@ -96,10 +118,20 @@ impl<T: Transport> Session<T> {
                 }),
             },
         };
+        let mut avatars: BTreeMap<EndpointId, Arc<[u8]>> = self
+            .avatars
+            .iter()
+            .map(|(id, jpeg)| (*id, Arc::from(jpeg.as_slice())))
+            .collect();
+        // Our own, so the Room shows it like anyone's.
+        if let Some(jpeg) = &self.avatar {
+            avatars.insert(self.transport.local_id(), Arc::from(jpeg.as_slice()));
+        }
         Snapshot {
             phase,
             offline: None,
             notice: self.notice.clone(),
+            avatars,
         }
     }
 
@@ -107,6 +139,7 @@ impl<T: Transport> Session<T> {
         match intent {
             Intent::CreateRoom { name } => {
                 self.leave();
+                let name = self.own_name(name);
                 let room = OwnerRoom::new(OwnerConfig {
                     id: self.transport.local_id(),
                     relay_url: self.transport.relay_url(),
@@ -120,6 +153,7 @@ impl<T: Transport> Session<T> {
             }
             Intent::Join { invite, name } => {
                 self.leave();
+                let name = self.own_name(name);
                 let owner = invite.owner;
                 let text = invite.to_link();
                 let joiner =
@@ -134,9 +168,48 @@ impl<T: Transport> Session<T> {
             }
             Intent::Admit(id) => self.owner_event(now, OwnerEvent::Admit(id)),
             Intent::Deny(id) => self.owner_event(now, OwnerEvent::Decline(id)),
+            Intent::SetProfile { name, avatar } => self.set_profile(now, name, avatar),
             Intent::Leave => self.leave(),
         }
         self.flush();
+    }
+
+    /// The Profile name to knock or open a Room with: the one the UI set,
+    /// else the one the intent carries.
+    fn own_name(&self, fallback: String) -> String {
+        if self.name.is_empty() {
+            fallback
+        } else {
+            self.name.clone()
+        }
+    }
+
+    /// Stores the Profile and, in a Room, tells everyone live.
+    fn set_profile(&mut self, now: Duration, name: String, avatar: Option<Vec<u8>>) {
+        self.name = normalize_name(&name);
+        self.avatar = avatar.filter(|a| avatar::check_decodes(a));
+        let profile = Profile {
+            name: self.name.clone(),
+        };
+        match &mut self.role {
+            Role::Owner(room) => room.handle(now, OwnerEvent::SetProfile(profile)),
+            Role::Joiner {
+                member: Some(member),
+                ..
+            } => member.handle(MemberEvent::SetProfile(profile)),
+            _ => {}
+        }
+    }
+
+    /// Sends our avatar to `to`, if we have one.
+    fn send_avatar(&mut self, to: EndpointId) {
+        let Some(jpeg) = &self.avatar else { return };
+        let Ok(stream) = encode_avatar_stream(jpeg) else {
+            return;
+        };
+        if let Some((conn, _)) = self.links.get_mut(&to) {
+            let _ = conn.send_frame(stream, Priority::Base, AVATAR_DEADLINE);
+        }
     }
 
     fn owner_event(&mut self, now: Duration, event: OwnerEvent) {
@@ -160,6 +233,7 @@ impl<T: Transport> Session<T> {
             conn.close(code);
         }
         self.requests.clear();
+        self.avatars.clear();
         self.notice = None;
         self.role = Role::Idle;
     }
@@ -211,6 +285,12 @@ impl<T: Transport> Session<T> {
                 dec.push(&bytes);
             }
             let relay_url = conn.remote_relay_url();
+            while let Some(bytes) = conn.recv_frame() {
+                // Invalid or oversize avatars, and anything else, are dropped.
+                if let Some(jpeg) = avatar::accept_stream(&bytes) {
+                    self.avatars.insert(id, jpeg);
+                }
+            }
             let mut msgs = Vec::new();
             let mut malformed = false;
             loop {
@@ -260,6 +340,8 @@ impl<T: Transport> Session<T> {
                         relay_url: relay_url.to_string(),
                     };
                     room.handle(now, OwnerEvent::Hello { from, hello });
+                } else {
+                    room.handle(now, OwnerEvent::Received { from, msg });
                 }
             }
             Role::Joiner {
@@ -276,7 +358,15 @@ impl<T: Transport> Session<T> {
                 if *joiner.state() == JoinState::Waiting && deadline.is_none() {
                     *deadline = Some(now + ADMISSION_TIMEOUT);
                 }
-                *member = joiner.take_member(self.transport.local_id()).map(Box::new);
+                *member = joiner.take_member(self.transport.local_id()).map(|mut m| {
+                    // An edit made while knocking has not reached the knock.
+                    if !self.name.is_empty() {
+                        m.set_profile(Profile {
+                            name: self.name.clone(),
+                        });
+                    }
+                    Box::new(m)
+                });
             }
             Role::Idle | Role::Ended(_) => {}
         }
@@ -366,6 +456,7 @@ impl<T: Transport> Session<T> {
                 Command::NotifyIncompatible {
                     name, app_version, ..
                 } => self.notice = Some(update_notice(&name, &app_version)),
+                Command::SendAvatar { to } => self.send_avatar(to),
                 // Shares are not wired into the app yet.
                 Command::Media(_) => {}
             }

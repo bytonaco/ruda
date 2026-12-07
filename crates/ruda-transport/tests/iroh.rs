@@ -78,7 +78,7 @@ async fn pair(a: &mut IrohTransport, b: &mut IrohTransport) -> (IrohConnection, 
 /// Drives one Room state machine over a transport, like `ruda-sim` does.
 enum Role {
     Owner(Box<OwnerRoom>),
-    Joiner(Joiner),
+    Joiner(Box<Joiner>),
 }
 
 struct Peer {
@@ -167,7 +167,7 @@ impl Peer {
                     self.notices
                         .push(ruda_proto::update_notice(&name, &app_version));
                 }
-                Command::DropRequest { .. } | Command::Media(_) => {}
+                Command::DropRequest { .. } | Command::SendAvatar { .. } | Command::Media(_) => {}
             }
         }
     }
@@ -211,7 +211,7 @@ fn joiner(transport: IrohTransport, owner: &Peer) -> Peer {
     );
     let mut peer = Peer {
         transport,
-        role: Role::Joiner(j),
+        role: Role::Joiner(Box::new(j)),
         links: BTreeMap::new(),
         asked: Vec::new(),
         notices: Vec::new(),

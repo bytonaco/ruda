@@ -5,19 +5,26 @@
 //! it; the view-model methods are what tests assert on.
 
 mod field;
+mod profile_form;
+mod settings;
 
+pub use profile_form::ProfileForm;
+pub use settings::SettingsView;
+
+use crate::avatar;
 use crate::fl;
 use crate::profile;
 use crate::state::{Intent, JoinOutcome, Phase, RoomStore, RoomView};
 use crate::theme;
 use field::TextField;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, SharedString, Stateful, Task, Window, div,
-    prelude::*, px,
+    AnyElement, App, ClipboardItem, Context, Entity, SharedString, Stateful, Task, Window,
+    WindowBounds, WindowHandle, WindowOptions, div, img, prelude::*, px, rgb, size,
 };
-use ruda_proto::{EndpointId, Invite};
+use ruda_proto::{EndpointId, Invite, initials, normalize_name};
 use ruda_room::MAX_MEMBERS;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 /// One join request as the Room Owner's card shows it.
@@ -58,8 +65,11 @@ pub fn countdown(left: Duration) -> String {
 pub struct RudaApp {
     store: Entity<RoomStore>,
     name: Option<String>,
+    /// This Peer's own avatar: the 256x256 JPEG, if it has one.
+    avatar: Option<Vec<u8>>,
     profile_path: Option<PathBuf>,
-    name_field: Entity<TextField>,
+    form: Entity<ProfileForm>,
+    settings: Option<WindowHandle<SettingsView>>,
     invite_field: Entity<TextField>,
     invite_invalid: bool,
     copied: bool,
@@ -77,7 +87,9 @@ impl RudaApp {
     ) -> Self {
         cx.observe(&store, |_, _, cx| cx.notify()).detach();
         let prefill = name.clone().unwrap_or_else(profile::os_name);
-        let name_field = cx.new(|cx| TextField::new(prefill, fl!("first-run-name").into(), cx));
+        let avatar = profile_path.as_deref().and_then(profile::load_avatar);
+        let first_avatar = avatar.clone();
+        let form = cx.new(|cx| ProfileForm::new(prefill, first_avatar, cx));
         let invite_field =
             cx.new(|cx| TextField::new(String::new(), fl!("home-join-placeholder").into(), cx));
         // Countdowns redraw once a second.
@@ -92,8 +104,10 @@ impl RudaApp {
         RudaApp {
             store,
             name,
+            avatar,
             profile_path,
-            name_field,
+            form,
+            settings: None,
             invite_field,
             invite_invalid: false,
             copied: false,
@@ -173,18 +187,82 @@ impl RudaApp {
         self.store.read(cx).send(intent);
     }
 
+    /// The first-run card's Continue.
     fn save_name(&mut self, cx: &mut Context<Self>) {
-        let name = self.name_field.read(cx).text().trim().to_string();
+        let (name, avatar) = {
+            let form = self.form.read(cx);
+            (form.name(cx), form.avatar().map(<[u8]>::to_vec))
+        };
         if name.is_empty() {
             return;
         }
-        if let Some(path) = &self.profile_path
-            && let Err(e) = profile::save(path, &name)
-        {
-            eprintln!("could not save the Profile: {e}");
+        self.save_profile(name, avatar, cx);
+    }
+
+    /// Keeps the Profile on this device and tells the Room driver, which
+    /// sends it to everyone live.
+    pub fn save_profile(&mut self, name: String, avatar: Option<Vec<u8>>, cx: &mut Context<Self>) {
+        let name = normalize_name(&name);
+        if name.is_empty() {
+            return;
         }
+        if let Some(path) = &self.profile_path {
+            if let Err(e) = profile::save(path, &name) {
+                eprintln!("could not save the Profile: {e}");
+            }
+            if let Err(e) = profile::save_avatar(path, avatar.as_deref()) {
+                eprintln!("could not save the avatar: {e}");
+            }
+        }
+        self.send(
+            Intent::SetProfile {
+                name: name.clone(),
+                avatar: avatar.clone(),
+            },
+            cx,
+        );
         self.name = Some(name);
+        self.avatar = avatar;
         cx.notify();
+    }
+
+    /// This Peer's saved Profile name, once it has one.
+    pub fn profile_name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// Opens the settings window, or brings it forward.
+    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.name.clone() else {
+            return;
+        };
+        if let Some(handle) = self.settings
+            && handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+        {
+            return;
+        }
+        let app = cx.entity();
+        let avatar = self.avatar.clone();
+        let bounds = gpui::Bounds::centered(None, size(px(440.), px(360.)), cx);
+        let opened = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some(fl!("settings-title").into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            move |_, cx| cx.new(|cx| SettingsView::new(app, name, avatar, cx)),
+        );
+        cx.spawn(async move |this, cx| {
+            if let Ok(handle) = opened.await {
+                let _ = this.update(cx, |app, _| app.settings = Some(handle));
+            }
+        })
+        .detach();
     }
 
     fn create_room(&mut self, cx: &mut Context<Self>) {
@@ -224,8 +302,7 @@ impl RudaApp {
             .w(px(360.))
             .child(title(fl!("first-run-title")))
             .child(muted(fl!("first-run-body")))
-            .child(self.name_field.clone())
-            .child(muted(fl!("first-run-note")))
+            .child(self.form.clone())
             .child(
                 div().flex().justify_end().child(
                     button("save-name", fl!("first-run-continue"), Kind::Primary)
@@ -254,7 +331,7 @@ impl RudaApp {
                     .child(title(fl!("home-start-title")))
                     .child(muted(fl!("home-start-body")))
                     .child(
-                        div().flex().child(
+                        div().flex().gap_2().child(
                             button("create-room", fl!("home-create"), Kind::Primary)
                                 .on_click(cx.listener(|this, _, _, cx| this.create_room(cx))),
                         ),
@@ -282,6 +359,13 @@ impl RudaApp {
                                 .child(fl!("home-invite-invalid")),
                         )
                     }),
+            )
+            .child(
+                div().flex().justify_end().child(
+                    button("open-settings", fl!("settings-open"), Kind::Ghost)
+                        .debug_selector(|| "open-settings".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+                ),
             )
             .into_any_element()
     }
@@ -336,24 +420,25 @@ impl RudaApp {
         } else {
             ("leave-room", fl!("room-leave"))
         };
-        let person = |name: &str| {
+        let avatars = self.store.read(cx).snapshot().avatars.clone();
+        let person = |name: &str, id: Option<EndpointId>| {
+            let jpeg = id.and_then(|id| avatars.get(&id));
             div()
                 .flex()
                 .items_center()
                 .gap_2()
                 .py_1()
-                .child(avatar(name))
-                .child(div().flex_1().child(name.to_string()))
+                .child(avatar_view(name, id, jpeg.map(|a| &a[..]), 24.))
+                .child(div().flex_1().child(shown_name(name)))
         };
-        let members = model
-            .members
-            .iter()
-            .enumerate()
-            .map(|(i, m)| person(m).when(i == 0, |d| d.child(muted(fl!("room-owner")))));
+        let members = model.members.iter().enumerate().map(|(i, m)| {
+            person(m, room.ids.get(i).copied()).when(i == 0, |d| d.child(muted(fl!("room-owner"))))
+        });
         let waiting = model
             .waiting
             .iter()
-            .map(|w| person(w).child(muted(fl!("room-waiting-badge"))));
+            .zip(&room.requests)
+            .map(|(w, r)| person(w, Some(r.peer)).child(muted(fl!("room-waiting-badge"))));
         let section = |label: String| {
             div()
                 .text_size(theme::small_size())
@@ -431,13 +516,18 @@ impl RudaApp {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(avatar(&c.name))
+                            .child(avatar_view(
+                                &c.name,
+                                Some(c.peer),
+                                avatars.get(&c.peer).map(|a| &a[..]),
+                                32.,
+                            ))
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
                                     .flex_1()
-                                    .child(c.name.clone())
+                                    .child(shown_name(&c.name))
                                     .child(muted(fl!("admission-title"))),
                             )
                             .child(div().text_color(theme::muted()).child(c.countdown)),
@@ -579,20 +669,42 @@ fn muted(text: impl Into<SharedString>) -> gpui::Div {
     div().text_color(theme::muted()).child(text.into())
 }
 
-/// Coloured initials; the colour follows the name for now.
-fn avatar(name: &str) -> gpui::Div {
-    let initial: String = name
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().collect())
-        .unwrap_or_default();
-    div()
+/// What to show for a Member's name: a Peer whose name was cut to nothing
+/// still gets a label.
+fn shown_name(name: &str) -> String {
+    if name.is_empty() {
+        fl!("profile-unnamed")
+    } else {
+        name.to_string()
+    }
+}
+
+/// A circle: the avatar image when there is one, else the initials on a
+/// colour derived from the EndpointId. The fallback also covers the moment
+/// before an image loads. `id` is `None` for a Profile not yet in a Room.
+fn avatar_view(name: &str, id: Option<EndpointId>, jpeg: Option<&[u8]>, side: f32) -> gpui::Div {
+    let circle = div()
         .flex()
+        .flex_none()
         .items_center()
         .justify_center()
-        .size(px(24.))
+        .size(px(side))
         .rounded_full()
-        .bg(theme::raised())
-        .text_size(theme::small_size())
-        .child(initial)
+        .overflow_hidden();
+    if let Some(jpeg) = jpeg {
+        let image = Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Jpeg,
+            jpeg.to_vec(),
+        ));
+        return circle.child(img(image).size_full().object_fit(gpui::ObjectFit::Cover));
+    }
+    let fill: gpui::Hsla = id.map_or(theme::raised().into(), |id| {
+        let [r, g, b] = avatar::colour_of(id);
+        rgb(u32::from_be_bytes([0, r, g, b])).into()
+    });
+    circle
+        .bg(fill)
+        .text_color(theme::on_accent())
+        .text_size(px(side * 0.42))
+        .child(initials(name))
 }

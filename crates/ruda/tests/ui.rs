@@ -32,6 +32,7 @@ fn open(cx: &mut TestAppContext, phase: Phase) -> Harness<'_> {
             phase,
             offline: None,
             notice: None,
+            avatars: Default::default(),
         });
         store
     });
@@ -50,6 +51,7 @@ fn owner_room(requests: Vec<JoinRequest>) -> Phase {
     Phase::Room(RoomView {
         owner: true,
         members: vec!["Ana".into()],
+        ids: vec![],
         invite: "ruda://join/abc".into(),
         requests,
     })
@@ -121,6 +123,7 @@ fn admission_cards_follow_the_room_state(cx: &mut TestAppContext) {
             phase: owner_room(vec![request(BIA, "Bia", 100), request(CAIO, "Caio", 120)]),
             offline: None,
             notice: None,
+            avatars: Default::default(),
         });
         cx.notify();
     });
@@ -146,6 +149,7 @@ fn joiner_sees_no_admission_cards(cx: &mut TestAppContext) {
         Phase::Room(RoomView {
             owner: false,
             members: vec!["Ana".into(), "Bia".into()],
+            ids: vec![],
             invite: "ruda://join/abc".into(),
             requests: vec![],
         }),
@@ -213,11 +217,13 @@ fn admitted_joiner_leaves_the_waiting_card(cx: &mut TestAppContext) {
             phase: Phase::Room(RoomView {
                 owner: false,
                 members: vec!["Ana".into(), "Bia".into()],
+                ids: vec![],
                 invite: "ruda://join/abc".into(),
                 requests: vec![],
             }),
             offline: None,
             notice: None,
+            avatars: Default::default(),
         });
         cx.notify();
     });
@@ -231,6 +237,7 @@ fn sidebar_lists_members_count_and_waiting_requests(cx: &mut TestAppContext) {
         Phase::Room(RoomView {
             owner: true,
             members: vec!["Ana".into(), "Bia".into(), "Caio".into()],
+            ids: vec![],
             invite: "ruda://join/abc".into(),
             requests: vec![request(EndpointId([4; 32]), "Duda", 100)],
         }),
@@ -253,6 +260,7 @@ fn member_sidebar_has_no_waiting_section(cx: &mut TestAppContext) {
         Phase::Room(RoomView {
             owner: false,
             members: vec!["Ana".into(), "Bia".into()],
+            ids: vec![],
             invite: "ruda://join/abc".into(),
             requests: vec![],
         }),

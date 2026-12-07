@@ -5,6 +5,8 @@
 //! [`Intent`]s back. Times are offsets from the driver's origin `Instant`.
 
 use ruda_proto::{EndpointId, Invite};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -19,6 +21,12 @@ pub enum Intent {
     },
     Admit(EndpointId),
     Deny(EndpointId),
+    /// This Peer's own Profile, at startup and whenever it is edited. The
+    /// avatar is the 256x256 JPEG, if any. Sent to everyone live.
+    SetProfile {
+        name: String,
+        avatar: Option<Vec<u8>>,
+    },
     /// Cancel a knock, leave or end the Room, or dismiss a join outcome.
     Leave,
 }
@@ -30,6 +38,9 @@ pub struct Snapshot {
     pub offline: Option<String>,
     /// "<name> uses Rudá X.Y · update", after a version refusal on either side.
     pub notice: Option<String>,
+    /// Avatars received so far (JPEG bytes) by Peer, for Members and for
+    /// join requests. A Peer without one shows its initials.
+    pub avatars: BTreeMap<EndpointId, Arc<[u8]>>,
 }
 
 impl Snapshot {
@@ -75,6 +86,8 @@ pub struct RoomView {
     pub owner: bool,
     /// Member names, Room Owner first.
     pub members: Vec<String>,
+    /// Each Member's EndpointId, in the order of `members`.
+    pub ids: Vec<EndpointId>,
     pub invite: String,
     /// Pending join requests, oldest first. Only the Room Owner has any.
     pub requests: Vec<JoinRequest>,

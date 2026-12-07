@@ -1,6 +1,7 @@
 use crate::{Command, MAX_MEMBERS};
 use ruda_proto::{
-    Caps, CloseCode, ControlMessage, EndpointId, Hello, HelloKind, PROTO, RoomId, Roster, Welcome,
+    Caps, CloseCode, ControlMessage, EndpointId, Hello, HelloKind, PROTO, Profile, RoomId, Roster,
+    Welcome, normalize_name,
 };
 use std::collections::{BTreeMap, VecDeque};
 
@@ -23,6 +24,9 @@ pub enum MemberEvent {
     },
     /// The connection to `from` closed.
     Closed { from: EndpointId },
+    /// This Member edited its own Profile: send it, avatar included, to
+    /// every open link.
+    SetProfile(Profile),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,17 +45,24 @@ pub struct Member {
     links: BTreeMap<EndpointId, Link>,
     /// Mesh Hellos naming a roster epoch newer than ours, by dialer.
     held: BTreeMap<EndpointId, u64>,
+    /// This Member's own Profile, once known.
+    profile: Option<Profile>,
+    /// Profiles Members sent directly. They override the roster's names.
+    profiles: BTreeMap<EndpointId, Profile>,
     commands: VecDeque<Command>,
 }
 
 impl Member {
     /// `roster` is the one that came with `Admitted`.
-    pub fn new(config: MemberConfig, roster: Roster) -> Self {
+    pub fn new(config: MemberConfig, mut roster: Roster) -> Self {
+        clean_names(&mut roster);
         let mut member = Member {
             config,
             roster,
             links: BTreeMap::new(),
             held: BTreeMap::new(),
+            profile: None,
+            profiles: BTreeMap::new(),
             commands: VecDeque::new(),
         };
         member.dial_roster();
@@ -61,6 +72,23 @@ impl Member {
     /// The latest roster from the Room Owner.
     pub fn roster(&self) -> &Roster {
         &self.roster
+    }
+
+    /// Sets this Member's own Profile, sent to every link made from now on.
+    pub fn set_profile(&mut self, profile: Profile) {
+        self.profile = Some(clean(profile));
+    }
+
+    /// The name to show for `id`: the Profile it sent directly, else the
+    /// Room Owner's roster.
+    pub fn name_of(&self, id: EndpointId) -> Option<String> {
+        self.profiles.get(&id).map(|p| p.name.clone()).or_else(|| {
+            self.roster
+                .members
+                .iter()
+                .find(|m| m.endpoint_id == id)
+                .map(|m| m.name.clone())
+        })
     }
 
     /// Members this one has a working direct link to.
@@ -83,7 +111,13 @@ impl Member {
                 ControlMessage::Welcome(_) => {
                     if let Some(link) = self.links.get_mut(&from) {
                         *link = Link::Connected;
+                        self.introduce(from);
                     }
+                }
+                ControlMessage::Profile(profile)
+                    if from == self.config.owner || self.is_peer(from) =>
+                {
+                    self.profiles.insert(from, clean(profile));
                 }
                 ControlMessage::Roster(roster) if from == self.config.owner => {
                     self.on_roster(roster)
@@ -93,6 +127,15 @@ impl Member {
             MemberEvent::Closed { from } => {
                 self.links.remove(&from);
                 self.held.remove(&from);
+                self.profiles.remove(&from);
+            }
+            MemberEvent::SetProfile(profile) => {
+                self.profile = Some(clean(profile));
+                let mut to: Vec<_> = self.connected();
+                to.push(self.config.owner);
+                for id in to {
+                    self.introduce(id);
+                }
             }
         }
     }
@@ -124,7 +167,12 @@ impl Member {
         if roster.epoch <= self.roster.epoch || roster.members.len() > MAX_MEMBERS {
             return;
         }
+        let mut roster = roster;
+        clean_names(&mut roster);
         self.roster = roster;
+        self.profiles.retain(|id, _| {
+            *id == self.config.owner || self.roster.members.iter().any(|m| m.endpoint_id == *id)
+        });
         let removed: Vec<_> = self
             .links
             .keys()
@@ -175,6 +223,19 @@ impl Member {
             }),
         });
         self.links.insert(to, Link::Connected);
+        self.introduce(to);
+    }
+
+    /// Our Profile, then our avatar, as the first things `to` hears after
+    /// the handshake.
+    fn introduce(&mut self, to: EndpointId) {
+        if let Some(profile) = self.profile.clone() {
+            self.commands.push_back(Command::Send {
+                to,
+                msg: ControlMessage::Profile(profile),
+            });
+            self.commands.push_back(Command::SendAvatar { to });
+        }
     }
 
     /// Of each pair, the Peer with the smaller EndpointId dials.
@@ -203,5 +264,17 @@ impl Member {
                 }),
             });
         }
+    }
+}
+
+/// Applies the name rules a receiver applies to anything it is sent.
+fn clean(mut profile: Profile) -> Profile {
+    profile.name = normalize_name(&profile.name);
+    profile
+}
+
+fn clean_names(roster: &mut Roster) {
+    for m in &mut roster.members {
+        m.name = normalize_name(&m.name);
     }
 }
