@@ -16,7 +16,7 @@ pub use engine::FakeBackend;
 pub use engine::{Backend, MediaEngine, MediaEvent};
 pub use keyframe::{KEYFRAME_MERGE, KeyframeGate};
 pub use ruda_capture::GpuFrame;
-pub use share::{Clock, Share, ShareHandle, ShareThreads, ViewerSlot, preset_fps};
+pub use share::{Clock, Share, ShareHandle, ShareThreads, ViewerSlot, encode_config, preset_fps};
 pub use slot::{Slot, SlotStats};
 pub use viewer::{Outgoing, ReceiveOutcome, SEND_DEADLINE, ShareReceiver, ViewerSender, priority};
 
