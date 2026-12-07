@@ -7,9 +7,29 @@ pub mod macos;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
+use std::time::Duration;
+
 /// Failures reported by the platform backend.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("backend failure: {0}")]
     Backend(String),
+}
+
+/// One captured frame as a native GPU handle. There is no cross-platform
+/// pixel type; platform handles join as cfg-gated variants.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GpuFrame {
+    /// No pixels: just enough to trace a frame end to end.
+    #[cfg(feature = "fake")]
+    Fake { frame_id: u64, capture_ts_us: u64 },
+}
+
+/// A running capture of one Source.
+pub trait Capture: Send {
+    /// Source size in pixels.
+    fn size(&self) -> (u32, u32);
+    /// The newest frame captured since the last poll, if any. Older ones
+    /// are dropped: latency beats completeness. `now` is the pipeline clock.
+    fn poll(&mut self, now: Duration) -> Result<Option<GpuFrame>, Error>;
 }

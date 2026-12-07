@@ -323,6 +323,7 @@ dependencies = [
 name = "ruda-capture"
 version = "0.1.0"
 dependencies = [
+ "ruda-capture",
  "thiserror",
 ]
 
@@ -330,6 +331,8 @@ dependencies = [
 name = "ruda-codec"
 version = "0.1.0"
 dependencies = [
+ "ruda-capture",
+ "ruda-codec",
  "thiserror",
 ]
 
