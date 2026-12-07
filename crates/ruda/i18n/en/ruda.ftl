@@ -162,3 +162,10 @@ fingerprint-emoji-60 = rocket
 fingerprint-emoji-61 = anchor
 fingerprint-emoji-62 = gift
 fingerprint-emoji-63 = clock
+
+settings-advanced = Advanced
+settings-log-level = Log level
+diagnostics-copy = Copy diagnostics
+diagnostics-no-telemetry = Rudá sends nothing about you. The log stays on this device; copy diagnostics to attach it to a bug report.
+diagnostics-g2g-none = Glass to glass: no Share is being watched.
+diagnostics-g2g = Glass to glass, { $name }: { $ms } ms

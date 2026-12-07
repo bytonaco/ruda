@@ -28,6 +28,29 @@ pub enum GpuFrame {
     Native(macos::Frame),
 }
 
+impl GpuFrame {
+    /// When the frame was captured, on the Sharer's pipeline clock. Decoded
+    /// frames carry the stamp of the video frame header they came from.
+    pub fn capture_ts_us(&self) -> u64 {
+        match self {
+            #[cfg(feature = "fake")]
+            GpuFrame::Fake { capture_ts_us, .. } => *capture_ts_us,
+            #[cfg(target_os = "macos")]
+            GpuFrame::Native(frame) => frame.capture_ts_us,
+        }
+    }
+
+    /// Stamps a decoded frame with its capture time.
+    pub fn set_capture_ts_us(&mut self, ts: u64) {
+        match self {
+            #[cfg(feature = "fake")]
+            GpuFrame::Fake { capture_ts_us, .. } => *capture_ts_us = ts,
+            #[cfg(target_os = "macos")]
+            GpuFrame::Native(frame) => frame.capture_ts_us = ts,
+        }
+    }
+}
+
 /// A running capture of one Source.
 pub trait Capture: Send {
     /// Source size in pixels.

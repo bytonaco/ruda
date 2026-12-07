@@ -74,8 +74,8 @@ A datagram starts with a type byte.
 | ---- | ---------- |
 | 0    | audio (reserved) |
 | 1    | `Feedback` |
-| 2    | ping (reserved) |
-| 3    | pong (reserved) |
+| 2    | `Ping`     |
+| 3    | `Pong`     |
 
 `Feedback` goes from a Viewer to the Sharer about every 50 ms while
 subscribed. After the type comes a little-endian header led by
@@ -86,6 +86,17 @@ subscribed. After the type comes a little-endian header led by
 bytes past the fields they know in the header and in each entry. At most
 42 entries, so it fits one datagram. The Sharer's `RateController`
 (`ruda-media`) turns it into a delay-based estimate per Viewer.
+
+`Ping` and `Pong` carry little-endian `u64` microseconds on the sender's own
+clock after the type byte: `Ping` is `t0`; `Pong` is `t0` echoed, `t1`, `t2`.
+Every 2 s each Member sends a `Ping` to every Member it has a link to. The
+answerer replies at once with a `Pong`: `t1` when the `Ping` arrived, `t2`
+when the `Pong` left, both on its clock. With `t3` the asker's clock on
+arrival, `offset = ((t1 - t0) + (t2 - t3)) / 2` and
+`rtt = (t3 - t0) - (t2 - t1)`. The offset feeds only the diagnostics
+glass-to-glass readout (a frame's `capture_ts_us` on the Sharer's clock
+against the Viewer's clock when it is shown); nothing else depends on it.
+Short, unknown or lost datagrams are ignored.
 
 ## Close codes
 

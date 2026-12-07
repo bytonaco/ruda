@@ -160,3 +160,31 @@ fn capture_and_encode_run_on_their_own_threads() {
     assert!(first.expect("a frame").keyframe);
     assert!(second.expect("another frame").frame_id > 0);
 }
+
+/// A decoder like VideoToolbox's: its frames say nothing of when they were
+/// captured.
+struct Unstamped;
+
+impl ruda_codec::Decoder for Unstamped {
+    fn decode(&mut self, _: &[u8]) -> Result<GpuFrame, ruda_codec::Error> {
+        Ok(GpuFrame::Fake {
+            frame_id: 0,
+            capture_ts_us: 0,
+        })
+    }
+}
+
+#[test]
+fn decoded_frames_carry_the_capture_time_of_their_header() {
+    let mut s = share();
+    let slot = s.handle().add_viewer(viewer(1));
+    let mut sender = ViewerSender::new(&s.handle(), slot);
+    s.step(40 * MS).unwrap();
+    let out = sender.poll(42 * MS).unwrap();
+    let (h, _) = decode_video_frame(&out.bytes).unwrap();
+    let mut receiver = ShareReceiver::new(SHARE, Unstamped);
+    receiver.receive(50 * MS, &out.bytes);
+    let frame = receiver.display().take(50 * MS).unwrap();
+    assert_eq!(frame.capture_ts_us(), h.capture_ts_us);
+    assert_ne!(h.capture_ts_us, 0);
+}

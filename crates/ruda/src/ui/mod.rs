@@ -16,8 +16,10 @@ pub use profile_form::ProfileForm;
 pub use settings::SettingsView;
 
 use crate::avatar;
+use crate::diagnostics::Report;
 use crate::fingerprint;
 use crate::fl;
+use crate::logging::{self, LogLevel};
 use crate::peers::{display_name, format_date};
 use crate::profile;
 use crate::state::{Intent, JoinOutcome, Phase, RoomStore, RoomView, ShareProblem};
@@ -148,6 +150,7 @@ pub struct RudaApp {
     profile_path: Option<PathBuf>,
     form: Entity<ProfileForm>,
     settings: Option<WindowHandle<SettingsView>>,
+    log_level: LogLevel,
     invite_field: Entity<TextField>,
     invite_invalid: bool,
     /// The Known Peer being renamed, and its field.
@@ -197,6 +200,10 @@ impl RudaApp {
         cx.observe(&video, |_, _, cx| cx.notify()).detach();
         let prefill = name.clone().unwrap_or_else(profile::os_name);
         let avatar = profile_path.as_deref().and_then(profile::load_avatar);
+        let log_level = profile_path
+            .as_deref()
+            .map(logging::load_level)
+            .unwrap_or_default();
         let first_avatar = avatar.clone();
         let form = cx.new(|cx| ProfileForm::new(prefill, first_avatar, cx));
         let invite_field =
@@ -217,6 +224,7 @@ impl RudaApp {
             profile_path,
             form,
             settings: None,
+            log_level,
             invite_field,
             invite_invalid: false,
             renaming: None,
@@ -682,6 +690,52 @@ impl RudaApp {
         cx.notify();
     }
 
+    /// The level of the log file.
+    pub fn log_level(&self) -> LogLevel {
+        self.log_level
+    }
+
+    /// Changes the level of the running log and keeps it for next time.
+    pub fn set_log_level(&mut self, level: LogLevel, cx: &mut Context<Self>) {
+        self.log_level = level;
+        logging::set_level(level);
+        if let Some(path) = &self.profile_path
+            && let Err(e) = logging::save_level(path, level)
+        {
+            tracing::warn!("could not save the log level: {e}");
+        }
+        cx.notify();
+    }
+
+    /// The text of "Copy diagnostics". It stays on this device until the
+    /// user pastes it somewhere.
+    pub fn diagnostics_report(&self, cx: &App) -> String {
+        let store = self.store.read(cx);
+        let log_dir = self.profile_path.as_deref().map(logging::log_dir);
+        Report {
+            snapshot: store.snapshot().clone(),
+            glass_to_glass: store.glass_to_glass(),
+            log_level: self.log_level.as_str().into(),
+            log_dir: log_dir.as_ref().map(|d| d.display().to_string()),
+            log_tail: log_dir
+                .as_deref()
+                .and_then(logging::latest_log)
+                .unwrap_or_default(),
+        }
+        .to_text()
+    }
+
+    /// Puts the diagnostics report on the clipboard.
+    pub fn copy_diagnostics(&mut self, cx: &mut Context<Self>) {
+        let report = self.diagnostics_report(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string(report));
+    }
+
+    /// Latest glass-to-glass of each watched Share, for the diagnostics view.
+    pub fn glass_to_glass(&self, cx: &App) -> Vec<(String, Duration)> {
+        self.store.read(cx).glass_to_glass()
+    }
+
     /// This Peer's saved Profile name, once it has one.
     pub fn profile_name(&self) -> Option<&str> {
         self.name.as_deref()
@@ -716,7 +770,7 @@ impl RudaApp {
         }
         let app = cx.entity();
         let avatar = self.avatar.clone();
-        let bounds = gpui::Bounds::centered(None, size(px(440.), px(460.)), cx);
+        let bounds = gpui::Bounds::centered(None, size(px(440.), px(600.)), cx);
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -1186,6 +1240,11 @@ impl RudaApp {
             .child(share_button)
             .when_some(bar.error, |d, error| {
                 d.child(div().text_color(theme::danger()).child(error))
+                    .child(
+                        button("copy-diagnostics", fl!("diagnostics-copy"), Kind::Ghost)
+                            .debug_selector(|| "copy-diagnostics".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_diagnostics(cx))),
+                    )
             });
         let notice = self.store.read(cx).snapshot().notice.clone();
         let content = if tile_elements.is_empty() {

@@ -376,3 +376,38 @@ fn close_codes_pick_the_end_message() {
         assert_eq!(JoinOutcome::from_close(code), outcome);
     }
 }
+
+#[test]
+fn linked_peers_measure_each_others_clock_every_two_seconds() {
+    let mut w = world();
+    w.knock();
+    w.ana.handle(w.now(), Intent::Admit(BIA));
+    w.run(100);
+    // Bia's clock runs one second ahead of Ana's.
+    let skew = Duration::from_secs(1);
+    let end = w.now() + Duration::from_millis(2500);
+    while w.net.now() < end {
+        let t = w.net.now() + Duration::from_millis(5);
+        w.net.advance_to(t);
+        w.ana.poll(t);
+        w.bia.poll(t + skew);
+    }
+    let diag = w.ana.snapshot().diagnostics;
+    assert_eq!(diag.len(), 1);
+    assert_eq!(diag[0].peer, BIA);
+    // 10 ms each way, polled every 5 ms.
+    let rtt = diag[0].rtt.expect("a Pong came back");
+    assert!(rtt >= Duration::from_millis(20) && rtt <= Duration::from_millis(35));
+    let offset = diag[0].offset_us.unwrap();
+    assert!((offset - 1_000_000).abs() <= 10_000, "offset {offset}");
+    // Bia measures Ana the other way round.
+    let back = w.bia.snapshot().diagnostics[0].offset_us.unwrap();
+    assert!((back + 1_000_000).abs() <= 10_000, "offset {back}");
+}
+
+#[test]
+fn nothing_is_measured_outside_a_room() {
+    let mut w = world();
+    w.run(3000);
+    assert!(w.ana.snapshot().diagnostics.is_empty());
+}

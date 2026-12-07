@@ -1,5 +1,5 @@
 //! Datagrams: a type byte, then a little-endian header led by its own
-//! length. Only `Feedback` is defined so far; the other types are reserved.
+//! length. `Ping` and `Pong` live in `ping`.
 
 use crate::{MAX_DATAGRAM, MediaError, ShareId};
 

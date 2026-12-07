@@ -4,16 +4,17 @@
 //! with the time since its origin. [`run`] is the tokio loop around it.
 
 use crate::avatar;
+use crate::diagnostics::ClockSync;
 use crate::peers::{KnownPeers, display_name, system_today};
 use crate::state::{
-    Intent, JoinOutcome, JoinRequest, Joining, KnownPeerView, Phase, RoomView, ShareProblem,
-    ShareView, Snapshot,
+    Intent, JoinOutcome, JoinRequest, Joining, KnownPeerView, PeerDiag, Phase, RoomView,
+    ShareProblem, ShareView, Snapshot,
 };
 use ruda_media::{Backend, GpuFrame, MediaEngine, MediaEvent, NoMedia, SEND_DEADLINE, Slot};
 use ruda_proto::{
-    Caps, CloseCode, Codec, ControlMessage, EndpointId, FrameDecoder, InviteToken, Preset, Profile,
-    RoomId, STREAM_AVATAR, ShareId, ShareState, ShareStatus, encode_avatar_stream, encode_frame,
-    normalize_name, update_notice,
+    Caps, CloseCode, Codec, ControlMessage, Datagram, EndpointId, FrameDecoder, InviteToken,
+    Preset, Profile, RoomId, STREAM_AVATAR, ShareId, ShareState, ShareStatus, decode_datagram,
+    encode_avatar_stream, encode_frame, encode_ping, encode_pong, normalize_name, update_notice,
 };
 use ruda_room::{
     ADMISSION_TIMEOUT, Command, JoinEnd, JoinEvent, JoinState, Joiner, MediaCommand, Member,
@@ -31,6 +32,9 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// How long an avatar may take to reach a Peer before it is given up on.
 const AVATAR_DEADLINE: Duration = Duration::from_secs(20);
+
+/// How often each linked Peer is sent a Ping.
+pub const PING_EVERY: Duration = Duration::from_secs(2);
 
 enum Role {
     Idle,
@@ -79,6 +83,9 @@ pub struct Session<T: Transport, B: Backend = NoMedia> {
     /// Forgotten Peers still in this Room; they are not recorded again
     /// until the Room is over.
     forgotten: BTreeSet<EndpointId>,
+    /// Clock offset and round trip per Peer, from Ping/Pong.
+    clocks: BTreeMap<EndpointId, ClockSync>,
+    next_ping: Duration,
 }
 
 impl<T: Transport> Session<T> {
@@ -102,6 +109,8 @@ impl<T: Transport, B: Backend> Session<T, B> {
             avatars: BTreeMap::new(),
             known: KnownPeers::new(system_today),
             forgotten: BTreeSet::new(),
+            clocks: BTreeMap::new(),
+            next_ping: Duration::ZERO,
             media: Media {
                 engine,
                 shares: None,
@@ -319,7 +328,25 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 })
                 .collect(),
             local: Some(self.transport.local_id()),
+            diagnostics: self.diagnostics(),
         }
+    }
+
+    /// What Ping/Pong and the transport know of each Peer in the Room.
+    fn diagnostics(&self) -> Vec<PeerDiag> {
+        self.linked()
+            .into_iter()
+            .filter_map(|id| {
+                let (conn, _) = self.links.get(&id)?;
+                let best = self.clocks.get(&id).and_then(ClockSync::best);
+                Some(PeerDiag {
+                    peer: id,
+                    path: conn.stats().path,
+                    rtt: best.map(|s| Duration::from_micros(s.rtt_us)),
+                    offset_us: best.map(|s| s.offset_us),
+                })
+            })
+            .collect()
     }
 
     pub fn handle(&mut self, now: Duration, intent: Intent) {
@@ -522,6 +549,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
 
     /// Moves video frames between the transport and the media engine.
     fn pump_media(&mut self, now: Duration) {
+        let now_us = now.as_micros() as u64;
         for (id, (conn, _)) in self.links.iter_mut() {
             while let Some(bytes) = conn.recv_frame() {
                 if bytes.first() == Some(&(STREAM_AVATAR as u8)) {
@@ -533,8 +561,21 @@ impl<T: Transport, B: Backend> Session<T, B> {
                     self.media.engine.receive(now, &bytes);
                 }
             }
+            // The one place datagrams are read: Ping/Pong here, the rest
+            // (Feedback) is media's.
             while let Some(bytes) = conn.recv_datagram() {
-                self.media.engine.receive_datagram(now, *id, &bytes);
+                match decode_datagram(&bytes) {
+                    Some(Datagram::Ping { t0 }) => {
+                        let _ = conn.send_datagram(encode_pong(t0, now_us, now_us));
+                    }
+                    Some(Datagram::Pong { t0, t1, t2 }) => {
+                        self.clocks
+                            .entry(*id)
+                            .or_default()
+                            .observe(t0, t1, t2, now_us);
+                    }
+                    None => self.media.engine.receive_datagram(now, *id, &bytes),
+                }
             }
             self.media.engine.link_stats(now, *id, conn.stats());
         }
@@ -597,6 +638,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
         self.requests.clear();
         self.avatars.clear();
         self.forgotten.clear();
+        self.clocks.clear();
         self.notice = None;
         self.role = Role::Idle;
     }
@@ -686,9 +728,24 @@ impl<T: Transport, B: Backend> Session<T, B> {
             room.tick(now);
         }
         self.flush();
+        self.send_pings(now);
         self.pump_media(now);
         self.flush();
         self.sync_known();
+    }
+
+    /// Sends our own Pings; answering and learning is in `pump_media`.
+    fn send_pings(&mut self, now: Duration) {
+        let now_us = now.as_micros() as u64;
+        if now < self.next_ping {
+            return;
+        }
+        self.next_ping = now + PING_EVERY;
+        for id in self.linked() {
+            if let Some((conn, _)) = self.links.get_mut(&id) {
+                let _ = conn.send_datagram(encode_ping(now_us));
+            }
+        }
     }
 
     fn on_message(
@@ -750,6 +807,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
     }
 
     fn on_closed(&mut self, now: Duration, from: EndpointId, code: Option<CloseCode>) {
+        self.clocks.remove(&from);
         self.share_event(ShareEvent::Disconnected(from));
         match &mut self.role {
             Role::Owner(room) => room.handle(now, OwnerEvent::Disconnected(from)),
