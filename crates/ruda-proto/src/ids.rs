@@ -54,3 +54,8 @@ byte_id!(
     InviteToken,
     16
 );
+
+/// Random id of one Share, picked by its Sharer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Encode, Decode)]
+#[cbor(transparent)]
+pub struct ShareId(#[n(0)] pub u64);

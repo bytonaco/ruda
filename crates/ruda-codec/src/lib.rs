@@ -1,4 +1,7 @@
 //! Thin platform wrapper for codec. Platform modules are cfg-gated.
+//!
+//! Encoders take the capture crate's native `GpuFrame` and decoders give
+//! one back, so this crate shares that one type with `ruda-capture`.
 
 #[cfg(feature = "fake")]
 pub mod fake;
@@ -7,9 +10,36 @@ pub mod macos;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
+pub use ruda_capture::GpuFrame;
+
 /// Failures reported by the platform backend.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("backend failure: {0}")]
     Backend(String),
+    /// The decoder has no reference to decode against until an IDR.
+    #[error("decoder needs a keyframe")]
+    NeedKeyframe,
+}
+
+/// One encoder output. Shared by every Viewer as an `Arc`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EncodedFrame {
+    pub frame_id: u64,
+    pub capture_ts_us: u64,
+    /// Temporal layer: 0 base, 1 enhancement.
+    pub layer: u8,
+    pub keyframe: bool,
+    /// AVCC/HVCC access unit.
+    pub data: Vec<u8>,
+}
+
+pub trait Encoder: Send {
+    /// Encodes one frame; `keyframe` forces an IDR.
+    fn encode(&mut self, frame: GpuFrame, keyframe: bool) -> Result<EncodedFrame, Error>;
+}
+
+pub trait Decoder: Send {
+    /// Decodes one access unit into a frame ready to show.
+    fn decode(&mut self, data: &[u8]) -> Result<GpuFrame, Error>;
 }

@@ -5,9 +5,11 @@
 
 mod joiner;
 mod owner;
+mod shares;
 
 pub use joiner::{JoinEnd, JoinEvent, JoinState, Joiner};
 pub use owner::{OwnerConfig, OwnerEvent, OwnerRoom};
+pub use shares::{MediaCommand, ShareError, ShareEvent, Shares};
 
 use ruda_proto::{CloseCode, ControlMessage, EndpointId, Profile};
 use std::time::Duration;
@@ -42,4 +44,6 @@ pub enum Command {
     },
     /// Remove a join request from the Room Owner's view.
     DropRequest { peer: EndpointId },
+    /// Drive the local media engine.
+    Media(MediaCommand),
 }

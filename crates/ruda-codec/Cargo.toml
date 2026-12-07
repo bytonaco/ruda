@@ -9,8 +9,13 @@ publish.workspace = true
 workspace = true
 
 [features]
-fake = []
+fake = ["ruda-capture/fake"]
 
 [dependencies]
+ruda-capture.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+ruda-codec = { path = ".", features = ["fake"] }
+ruda-capture = { workspace = true, features = ["fake"] }
 

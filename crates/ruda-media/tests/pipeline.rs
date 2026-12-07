@@ -1,0 +1,162 @@
+use ruda_capture::GpuFrame;
+use ruda_capture::fake::FakeCapture;
+use ruda_codec::fake::{FakeDecoder, FakeEncoder};
+use ruda_media::{Share, ShareReceiver, ViewerSender, priority};
+use ruda_proto::{EndpointId, Preset, ShareId, decode_video_frame};
+use ruda_transport::Priority;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+const MS: Duration = Duration::from_millis(1);
+const SHARE: ShareId = ShareId(5);
+
+fn viewer(n: u8) -> EndpointId {
+    EndpointId([n; 32])
+}
+
+fn share() -> Share<FakeCapture, FakeEncoder> {
+    Share::new(
+        SHARE,
+        Preset::Balanced,
+        FakeCapture::new(30),
+        FakeEncoder::default(),
+    )
+}
+
+#[test]
+fn share_state_describes_the_live_share() {
+    let s = share();
+    let state = s.handle().state();
+    assert_eq!(state.share_id, SHARE);
+    assert_eq!((state.width, state.height, state.fps), (2560, 1440, 30));
+    assert_eq!(state.preset, Preset::Balanced);
+}
+
+#[test]
+fn one_encode_fans_out_to_every_viewer() {
+    let mut s = share();
+    let a = s.handle().add_viewer(viewer(1));
+    let b = s.handle().add_viewer(viewer(2));
+    s.step(Duration::ZERO).unwrap();
+    let fa = a.take(MS).expect("frame for a");
+    let fb = b.take(MS).expect("frame for b");
+    assert!(Arc::ptr_eq(&fa, &fb));
+    assert!(fa.keyframe);
+}
+
+#[test]
+fn removed_viewer_gets_nothing_more() {
+    let mut s = share();
+    let a = s.handle().add_viewer(viewer(1));
+    s.handle().remove_viewer(viewer(1));
+    s.step(Duration::ZERO).unwrap();
+    assert!(a.take(MS).is_none());
+    assert!(a.is_closed());
+}
+
+#[test]
+fn subscribing_asks_for_an_idr() {
+    let mut s = share();
+    let a = s.handle().add_viewer(viewer(1));
+    let mut keys = Vec::new();
+    for t in (0..2000).step_by(5) {
+        if t == 700 {
+            s.handle().add_viewer(viewer(2));
+        }
+        s.step(MS * t).unwrap();
+        if let Some(f) = a.take(MS * t) {
+            keys.push((f.frame_id, f.keyframe));
+        }
+    }
+    let idrs: Vec<_> = keys.iter().filter(|(_, k)| *k).map(|(id, _)| *id).collect();
+    // 30 fps: the frame at 700 ms is frame 21.
+    assert_eq!(idrs, [0, 21]);
+    assert_eq!(s.handle().keyframes(), 2);
+}
+
+#[test]
+fn priority_puts_keyframes_first_and_base_before_enhancement() {
+    let mut s = share();
+    let a = s.handle().add_viewer(viewer(1));
+    let mut prios = Vec::new();
+    for t in [0, 34, 67] {
+        s.step(MS * t).unwrap();
+        prios.push(priority(&a.take(MS * t).unwrap()));
+    }
+    assert_eq!(
+        prios,
+        [Priority::Keyframe, Priority::Enhancement, Priority::Base]
+    );
+}
+
+#[test]
+fn sender_waits_for_a_keyframe_then_receiver_decodes_every_frame() {
+    let mut s = share();
+    s.handle().add_viewer(viewer(1));
+    // Viewer 2 joins mid-stream: deltas until the next IDR are not sent.
+    s.step(Duration::ZERO).unwrap();
+    let slot = s.handle().add_viewer(viewer(2));
+    let mut sender = ViewerSender::new(&s.handle(), slot);
+    let mut receiver = ShareReceiver::new(SHARE, FakeDecoder::default());
+    let mut shown = Vec::new();
+    for t in (34..1200).step_by(5) {
+        let now = MS * t;
+        s.step(now).unwrap();
+        if let Some(out) = sender.poll(now) {
+            let out = receiver.receive(now, &out.bytes);
+            assert_eq!(out.keyframe_needed, None);
+        }
+        if let Some(GpuFrame::Fake { frame_id, .. }) = receiver.display().take(now) {
+            shown.push(frame_id);
+        }
+    }
+    // First IDR for viewer 2 is merged to 500 ms after frame 0: frame 15.
+    assert_eq!(shown.first(), Some(&15));
+    assert!(shown.windows(2).all(|w| w[1] == w[0] + 1));
+    assert_eq!(receiver.decode_errors(), 0);
+}
+
+#[test]
+fn frames_carry_the_share_header() {
+    let mut s = share();
+    let slot = s.handle().add_viewer(viewer(1));
+    let mut sender = ViewerSender::new(&s.handle(), slot);
+    s.step(10 * MS).unwrap();
+    let sent = sender.poll(12 * MS).unwrap();
+    assert_eq!(sent.priority, Priority::Keyframe);
+    let (h, _) = decode_video_frame(&sent.bytes).unwrap();
+    assert_eq!(h.share_id, SHARE);
+    assert_eq!(h.frame_id, 0);
+    assert!(h.is_keyframe());
+    assert_eq!((h.capture_ts_us, h.send_ts_us), (0, 12_000));
+}
+
+#[test]
+fn receiver_drops_frames_of_other_shares_and_older_generations() {
+    let mut s = share();
+    let slot = s.handle().add_viewer(viewer(1));
+    let mut sender = ViewerSender::new(&s.handle(), slot);
+    s.step(Duration::ZERO).unwrap();
+    let bytes = sender.poll(Duration::ZERO).unwrap().bytes;
+    let mut other = ShareReceiver::new(ShareId(6), FakeDecoder::default());
+    other.receive(MS, &bytes);
+    assert!(other.display().take(MS).is_none());
+    let mut newer = ShareReceiver::new(SHARE, FakeDecoder::default());
+    newer.set_generation(1);
+    newer.receive(MS, &bytes);
+    assert!(newer.display().take(MS).is_none());
+}
+
+#[test]
+fn capture_and_encode_run_on_their_own_threads() {
+    let s = share();
+    let handle = s.handle();
+    let slot = handle.add_viewer(viewer(1));
+    let start = Instant::now();
+    let running = s.spawn(Arc::new(move || start.elapsed()));
+    let first = slot.wait_take(Duration::from_secs(2), || start.elapsed());
+    let second = slot.wait_take(Duration::from_secs(2), || start.elapsed());
+    running.stop();
+    assert!(first.expect("a frame").keyframe);
+    assert!(second.expect("another frame").frame_id > 0);
+}
