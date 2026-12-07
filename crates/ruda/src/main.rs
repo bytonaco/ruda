@@ -96,7 +96,8 @@ fn main() -> Result<()> {
                 }),
                 ..Default::default()
             },
-            move |_, cx| {
+            move |window, cx| {
+                exclude_from_capture(window);
                 let app = cx.new(|cx| RudaApp::new(store, name, profile_path, cx));
                 show_frames(app.read(cx).video(), frame_rx, origin, cx);
                 app
@@ -113,6 +114,22 @@ fn main() -> Result<()> {
     });
     Ok(())
 }
+
+/// Keeps a Rudá window out of every screen capture, Shares included
+/// (macOS leaves Rudá out through its capture filter instead).
+#[cfg(target_os = "windows")]
+fn exclude_from_capture(window: &gpui::Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    if let Ok(handle) = window.window_handle()
+        && let RawWindowHandle::Win32(win32) = handle.as_raw()
+        && let Err(e) = ruda_capture::windows::exclude_window(win32.hwnd.get())
+    {
+        eprintln!("could not exclude the window from capture: {e}");
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn exclude_from_capture(_: &gpui::Window) {}
 
 /// Puts each opened `ruda://` link in the window's join field.
 fn route_links(
@@ -154,7 +171,7 @@ fn show_frames(
                 continue;
             };
             video.update(cx, |v, cx| {
-                v.show(share_id, frame);
+                v.show(share_id, frame, cx);
                 cx.notify();
             });
         }

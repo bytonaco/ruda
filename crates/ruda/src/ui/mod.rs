@@ -123,7 +123,7 @@ impl RudaApp {
                 _ => Vec::new(),
             };
             this.video
-                .update(cx, |v, _| v.retain(|id| watched.contains(&id)));
+                .update(cx, |v, cx| v.retain(|id| watched.contains(&id), cx));
             cx.notify();
         })
         .detach();
@@ -585,8 +585,8 @@ impl RudaApp {
         let tile_elements: Vec<AnyElement> = tiles
             .iter()
             .map(|t| {
-                let picture = match video.frame(t.share_id) {
-                    Some(frame) => video::surface(frame),
+                let picture = match video.picture(t.share_id) {
+                    Some(picture) => picture,
                     None => div()
                         .size_full()
                         .flex()

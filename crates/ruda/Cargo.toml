@@ -26,6 +26,12 @@ whoami = "2"
 getrandom = "0.4"
 velopack = "1.2.161"
 
+[target.'cfg(target_os = "windows")'.dependencies]
+# The `img()` fallback for Share frames (ADR 0002), on GPUI's version.
+image = { version = "0.25", default-features = false }
+# Rudá's window handles, to keep them out of screen capture.
+raw-window-handle = "0.6"
+
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 ruda-transport = { workspace = true, features = ["mem"] }

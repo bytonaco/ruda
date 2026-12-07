@@ -2,33 +2,90 @@
 //! Share, and how one frame is drawn.
 //!
 //! On macOS a frame is an NV12 full-range `CVPixelBuffer` drawn zero-copy
-//! with GPUI's `surface()`. Other platforms draw nothing yet.
+//! with GPUI's `surface()`. On Windows GPUI has no texture path yet
+//! (ADR 0002), so a frame's BGRA readback is drawn with `img()`: the CPU
+//! fallback. Other platforms draw nothing.
 
-use gpui::{AnyElement, div, prelude::*};
+use gpui::{AnyElement, App, RenderImage, div, prelude::*};
 use ruda_media::GpuFrame;
 use ruda_proto::ShareId;
 use std::collections::BTreeMap;
+use std::sync::Arc;
+
+/// One Share's newest frame, and its `img()` image where it has one.
+struct Shown {
+    frame: GpuFrame,
+    image: Option<Arc<RenderImage>>,
+}
 
 /// Frames to show, newest per Share. Each decode thread's wake lands here
 /// on the main thread.
 #[derive(Default)]
 pub struct Video {
-    frames: BTreeMap<ShareId, GpuFrame>,
+    frames: BTreeMap<ShareId, Shown>,
 }
 
 impl Video {
-    pub fn show(&mut self, share_id: ShareId, frame: GpuFrame) {
-        self.frames.insert(share_id, frame);
+    pub fn show(&mut self, share_id: ShareId, mut frame: GpuFrame, cx: &mut App) {
+        let image = cpu_image(&mut frame);
+        let old = self.frames.insert(share_id, Shown { frame, image });
+        free(old, cx);
     }
 
     pub fn frame(&self, share_id: ShareId) -> Option<&GpuFrame> {
-        self.frames.get(&share_id)
+        self.frames.get(&share_id).map(|s| &s.frame)
+    }
+
+    /// One Share's newest frame, filling its parent.
+    pub fn picture(&self, share_id: ShareId) -> Option<AnyElement> {
+        let shown = self.frames.get(&share_id)?;
+        Some(match &shown.image {
+            Some(image) => gpui::img(image.clone())
+                .size_full()
+                .object_fit(gpui::ObjectFit::Contain)
+                .into_any_element(),
+            None => surface(&shown.frame),
+        })
     }
 
     /// Drops frames of Shares no longer watched.
-    pub fn retain(&mut self, watched: impl Fn(ShareId) -> bool) {
-        self.frames.retain(|id, _| watched(*id));
+    pub fn retain(&mut self, watched: impl Fn(ShareId) -> bool, cx: &mut App) {
+        let gone: Vec<ShareId> = self
+            .frames
+            .keys()
+            .copied()
+            .filter(|id| !watched(*id))
+            .collect();
+        for id in gone {
+            free(self.frames.remove(&id), cx);
+        }
     }
+}
+
+/// Frees a replaced frame's image from GPUI's sprite atlas.
+fn free(shown: Option<Shown>, cx: &mut App) {
+    if let Some(image) = shown.and_then(|s| s.image) {
+        cx.drop_image(image, None);
+    }
+}
+
+/// Moves a frame's BGRA readback into an image `img()` can draw.
+#[cfg(target_os = "windows")]
+fn cpu_image(frame: &mut GpuFrame) -> Option<Arc<RenderImage>> {
+    #[allow(irrefutable_let_patterns)]
+    let GpuFrame::Native(frame) = frame else {
+        return None;
+    };
+    let cpu = frame.image.take()?;
+    let cpu = Arc::try_unwrap(cpu).unwrap_or_else(|shared| (*shared).clone());
+    // GPUI's `RenderImage` holds BGRA bytes in an `RgbaImage`.
+    let buffer = image::RgbaImage::from_raw(cpu.width, cpu.height, cpu.bgra)?;
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(buffer)])))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn cpu_image(_: &mut GpuFrame) -> Option<Arc<RenderImage>> {
+    None
 }
 
 /// One frame, filling its parent.
