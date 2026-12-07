@@ -27,6 +27,13 @@ pub enum Intent {
         name: String,
         avatar: Option<Vec<u8>>,
     },
+    /// Gives a Known Peer a local Nickname; blank clears it. Never sent.
+    SetNickname {
+        peer: EndpointId,
+        nickname: String,
+    },
+    /// Deletes a Known Peer's record and avatar.
+    Forget(EndpointId),
     /// Room Owner: remove a Member from the Room.
     Remove(EndpointId),
     /// Room Owner: replace the Invite; the old one stops working.
@@ -50,7 +57,23 @@ pub struct Snapshot {
     pub notice: Option<String>,
     /// Avatars received so far (JPEG bytes) by Peer, for Members and for
     /// join requests. A Peer without one shows its initials.
+    /// Known Peers' avatars are included, so Home can show them too.
     pub avatars: BTreeMap<EndpointId, Arc<[u8]>>,
+    /// Every Known Peer, by EndpointId.
+    pub known: Vec<KnownPeerView>,
+    /// This Peer's own id.
+    pub local: Option<EndpointId>,
+}
+
+/// One Known Peer as the Home list shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownPeerView {
+    pub id: EndpointId,
+    /// The latest Profile name received.
+    pub name: String,
+    pub nickname: Option<String>,
+    /// Days since 1970-01-01 (UTC).
+    pub last_seen: u64,
 }
 
 impl Snapshot {

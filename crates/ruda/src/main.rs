@@ -7,6 +7,7 @@ use anyhow::Result;
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use ruda::fl;
 use ruda::link;
+use ruda::peers;
 use ruda::profile;
 use ruda::session::Session;
 use ruda::state::{Intent, RoomStore, Snapshot};
@@ -215,6 +216,9 @@ async fn drive(
     let notify = encoded.clone();
     media.on_encoded(Arc::new(move || notify.notify_one()));
     let mut session = Session::with_media(transport, Box::new(random), media);
+    if let Some(dir) = profile::default_path().as_deref().map(peers::default_dir) {
+        session = session.with_known_peers(peers::KnownPeers::persistent(dir));
+    }
     let mut last = Snapshot::default();
     loop {
         let poll = if session.media_active() {
