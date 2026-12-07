@@ -16,7 +16,9 @@ pub use profile_form::ProfileForm;
 pub use settings::SettingsView;
 
 use crate::avatar;
+use crate::fingerprint;
 use crate::fl;
+use crate::peers::{display_name, format_date};
 use crate::profile;
 use crate::state::{Intent, JoinOutcome, Phase, RoomStore, RoomView, ShareProblem};
 use crate::theme;
@@ -39,8 +41,43 @@ use video::Video;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdmissionCard {
     pub peer: EndpointId,
+    /// "Nickname (Profile name)" when they differ.
     pub name: String,
     pub countdown: String,
+    pub fingerprint: FingerprintView,
+    /// This device has shared a Room with them before.
+    pub known: bool,
+    pub nickname: Option<String>,
+    /// "Known Peer", "Known Peer: <nickname>" or "First-time".
+    pub badge: String,
+    /// "was: <old name>" when the cached Profile name differs.
+    pub was: Option<String>,
+}
+
+/// A Fingerprint as shown: the emoji, and their names to read aloud.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FingerprintView {
+    pub glyphs: String,
+    pub names: String,
+}
+
+impl FingerprintView {
+    fn of(id: &EndpointId) -> Self {
+        FingerprintView {
+            glyphs: fingerprint::glyphs(id),
+            names: fingerprint::names(&crate::i18n::current_language(), id),
+        }
+    }
+}
+
+/// One Known Peer in the Home list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KnownPeerRow {
+    pub peer: EndpointId,
+    /// "Nickname (Profile name)" when they differ.
+    pub name: String,
+    /// `YYYY-MM-DD`.
+    pub last_seen: String,
 }
 
 /// The joiner's card while knocking, and how the knock ended.
@@ -113,6 +150,8 @@ pub struct RudaApp {
     settings: Option<WindowHandle<SettingsView>>,
     invite_field: Entity<TextField>,
     invite_invalid: bool,
+    /// The Known Peer being renamed, and its field.
+    renaming: Option<(EndpointId, Entity<TextField>)>,
     copied: bool,
     video: Entity<Video>,
     /// The Share filling the Room window, if any.
@@ -180,6 +219,7 @@ impl RudaApp {
             settings: None,
             invite_field,
             invite_invalid: false,
+            renaming: None,
             copied: false,
             video,
             fullscreen: None,
@@ -200,14 +240,174 @@ impl RudaApp {
         let Some(room) = self.room(cx).filter(|r| r.owner) else {
             return Vec::new();
         };
+        let known = &self.store.read(cx).snapshot().known;
         room.requests
             .iter()
-            .map(|r| AdmissionCard {
-                peer: r.peer,
-                name: r.name.clone(),
-                countdown: countdown(r.deadline.saturating_sub(now)),
+            .map(|r| {
+                let cached = known.iter().find(|k| k.id == r.peer);
+                let nickname = cached.and_then(|k| k.nickname.clone());
+                let badge = match (cached, &nickname) {
+                    (None, _) => fl!("admission-badge-first"),
+                    (Some(_), None) => fl!("admission-badge-known"),
+                    (Some(_), Some(nick)) => {
+                        fl!("admission-badge-known-nickname", nickname = nick.as_str())
+                    }
+                };
+                AdmissionCard {
+                    peer: r.peer,
+                    name: display_name(nickname.as_deref(), &r.name),
+                    countdown: countdown(r.deadline.saturating_sub(now)),
+                    fingerprint: FingerprintView::of(&r.peer),
+                    known: cached.is_some(),
+                    nickname,
+                    badge,
+                    was: cached
+                        .filter(|k| k.name != r.name)
+                        .map(|k| fl!("admission-was", name = k.name.as_str())),
+                }
             })
             .collect()
+    }
+
+    /// This Peer's own Fingerprint, for the joiner to read out while the
+    /// Room Owner decides.
+    pub fn own_fingerprint(&self, cx: &App) -> Option<FingerprintView> {
+        let id = self.store.read(cx).snapshot().local?;
+        Some(FingerprintView::of(&id))
+    }
+
+    /// Known Peers, most recently seen first.
+    pub fn known_peers(&self, cx: &App) -> Vec<KnownPeerRow> {
+        let mut known = self.store.read(cx).snapshot().known.clone();
+        known.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then(a.name.cmp(&b.name)));
+        known
+            .into_iter()
+            .map(|k| KnownPeerRow {
+                peer: k.id,
+                name: display_name(k.nickname.as_deref(), &k.name),
+                last_seen: format_date(k.last_seen),
+            })
+            .collect()
+    }
+
+    /// Gives a Known Peer a local Nickname; blank clears it.
+    pub fn set_nickname(&mut self, peer: EndpointId, nickname: String, cx: &mut Context<Self>) {
+        self.send(Intent::SetNickname { peer, nickname }, cx);
+    }
+
+    /// Deletes a Known Peer and its avatar.
+    pub fn forget(&mut self, peer: EndpointId, cx: &mut Context<Self>) {
+        self.send(Intent::Forget(peer), cx);
+    }
+
+    fn start_rename(&mut self, peer: EndpointId, cx: &mut Context<Self>) {
+        let current = self
+            .store
+            .read(cx)
+            .snapshot()
+            .known
+            .iter()
+            .find(|k| k.id == peer)
+            .and_then(|k| k.nickname.clone())
+            .unwrap_or_default();
+        let field = cx
+            .new(|cx| TextField::new(current, fl!("known-peers-nickname-placeholder").into(), cx));
+        self.renaming = Some((peer, field));
+        cx.notify();
+    }
+
+    fn finish_rename(&mut self, cx: &mut Context<Self>) {
+        if let Some((peer, field)) = self.renaming.take() {
+            let text = field.read(cx).text().to_string();
+            self.set_nickname(peer, text, cx);
+        }
+        cx.notify();
+    }
+
+    /// The Home card listing Known Peers.
+    fn known_peers_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.known_peers(cx);
+        let avatars = self.store.read(cx).snapshot().avatars.clone();
+        let names: BTreeMap<EndpointId, String> = self
+            .store
+            .read(cx)
+            .snapshot()
+            .known
+            .iter()
+            .map(|k| (k.id, k.name.clone()))
+            .collect();
+        let items = rows.into_iter().enumerate().map(|(i, row)| {
+            let peer = row.peer;
+            let profile_name = names.get(&peer).cloned().unwrap_or_default();
+            let editing = self
+                .renaming
+                .as_ref()
+                .filter(|(p, _)| *p == peer)
+                .map(|(_, f)| f.clone());
+            let mut line = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .py_1()
+                .child(avatar_view(
+                    &profile_name,
+                    Some(peer),
+                    avatars.get(&peer).map(|a| &a[..]),
+                    24.,
+                ));
+            line = match editing {
+                Some(field) => line.child(div().flex_1().child(field)).child(
+                    button(("save-nickname", i), fl!("known-peers-save"), Kind::Primary)
+                        .debug_selector(move || format!("save-nickname-{i}"))
+                        .on_click(cx.listener(|this, _, _, cx| this.finish_rename(cx))),
+                ),
+                None => line
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .child(shown_name(&row.name))
+                            .child(
+                                div()
+                                    .text_size(theme::small_size())
+                                    .text_color(theme::muted())
+                                    .child(fl!("known-peers-last-seen", date = row.last_seen)),
+                            ),
+                    )
+                    .child(
+                        button(("rename", i), fl!("known-peers-rename"), Kind::Ghost)
+                            .debug_selector(move || format!("rename-{i}"))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.start_rename(peer, cx)),
+                            ),
+                    ),
+            };
+            line.child(
+                button(("forget", i), fl!("known-peers-forget"), Kind::Danger)
+                    .debug_selector(move || format!("forget-{i}"))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if this.renaming.as_ref().is_some_and(|(p, _)| *p == peer) {
+                            this.renaming = None;
+                        }
+                        this.forget(peer, cx)
+                    })),
+            )
+        });
+        let empty = items.len() == 0;
+        card()
+            .child(title(fl!("known-peers-title")))
+            .when(empty, |d| d.child(muted(fl!("known-peers-empty"))))
+            .child(
+                div()
+                    .id("known-peers-list")
+                    .flex()
+                    .flex_col()
+                    .max_h(px(200.))
+                    .overflow_y_scroll()
+                    .children(items),
+            )
+            .into_any_element()
     }
 
     pub fn sidebar(&self, cx: &App) -> Option<Sidebar> {
@@ -631,6 +831,7 @@ impl RudaApp {
                         )
                     }),
             )
+            .child(self.known_peers_card(cx))
             .child(
                 div().flex().justify_end().child(
                     button("open-settings", fl!("settings-open"), Kind::Ghost)
@@ -704,6 +905,16 @@ impl RudaApp {
                     Some(time) => fl!("waiting-time-left", time = time),
                     None => fl!("waiting-knocking"),
                 }))
+                .when_some(self.own_fingerprint(cx), |d, own| {
+                    d.child(muted(fl!("waiting-fingerprint")))
+                        .child(div().text_size(px(22.)).child(own.glyphs))
+                        .child(
+                            div()
+                                .text_size(theme::small_size())
+                                .text_color(theme::muted())
+                                .child(own.names),
+                        )
+                })
                 .child(back(fl!("waiting-cancel"), "cancel-join", cx)),
             WaitingCard::Ended(outcome) => {
                 let (head, mut body) = outcome_text(outcome);
@@ -1029,9 +1240,28 @@ impl RudaApp {
                                     .flex_col()
                                     .flex_1()
                                     .child(c.name.clone())
+                                    .when_some(c.was.clone(), |d, was| d.child(muted(was)))
                                     .child(muted(fl!("admission-title"))),
                             )
                             .child(div().text_color(theme::muted()).child(c.countdown)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(if c.known {
+                                div().text_color(theme::accent()).child(c.badge.clone())
+                            } else {
+                                div().text_color(theme::danger()).child(c.badge.clone())
+                            })
+                            .child(div().text_size(px(20.)).child(c.fingerprint.glyphs.clone()))
+                            .child(
+                                div()
+                                    .text_size(theme::small_size())
+                                    .text_color(theme::muted())
+                                    .child(c.fingerprint.names.clone()),
+                            ),
                     )
                     .child(
                         div()
