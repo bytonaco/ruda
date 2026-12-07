@@ -10,7 +10,7 @@ pub fn grid_rows(count: usize) -> Vec<usize> {
         columns += 1;
     }
     let mut rows = vec![columns; count / columns];
-    if count % columns > 0 {
+    if !count.is_multiple_of(columns) {
         rows.push(count % columns);
     }
     rows

@@ -7,8 +7,8 @@ use super::video::Video;
 use super::{Kind, RudaApp, button, name_chip, share_picture};
 use crate::{fl, theme};
 use gpui::{
-    AnyWindowHandle, App, Bounds, Context, Entity, Render, SharedString, TitlebarOptions,
-    WeakEntity, Window, WindowBounds, WindowKind, WindowOptions, div, prelude::*, px, size,
+    App, Bounds, Context, Entity, Render, SharedString, TitlebarOptions, WeakEntity, Window,
+    WindowBounds, WindowKind, WindowOptions, div, prelude::*, px, size,
 };
 use ruda_proto::ShareId;
 
