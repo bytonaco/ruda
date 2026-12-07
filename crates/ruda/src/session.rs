@@ -1,0 +1,306 @@
+//! The Room driver: runs the sans-IO Room state machine over a transport.
+//!
+//! Synchronous and clock-free like the layers below it; the caller polls it
+//! with the time since its origin. [`run`] is the tokio loop around it.
+
+use crate::state::{Intent, JoinOutcome, JoinRequest, Joining, Phase, RoomView, Snapshot};
+use ruda_proto::{
+    Caps, CloseCode, ControlMessage, EndpointId, FrameDecoder, InviteToken, Profile, RoomId,
+    encode_frame,
+};
+use ruda_room::{
+    ADMISSION_TIMEOUT, Command, JoinEnd, JoinEvent, JoinState, Joiner, OwnerConfig, OwnerEvent,
+    OwnerRoom, Remote,
+};
+use ruda_transport::{CloseReason, Connection, Transport};
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+/// Supplies fresh random bytes for Room ids and Invite tokens.
+pub type Entropy = Box<dyn FnMut() -> [u8; 16] + Send>;
+
+const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+enum Role {
+    Idle,
+    Owner(Box<OwnerRoom>),
+    Joiner {
+        joiner: Joiner,
+        owner: EndpointId,
+        invite: String,
+        deadline: Option<Duration>,
+    },
+    Ended(JoinOutcome),
+}
+
+pub struct Session<T: Transport> {
+    transport: T,
+    entropy: Entropy,
+    role: Role,
+    links: BTreeMap<EndpointId, (T::Connection, FrameDecoder)>,
+    requests: Vec<JoinRequest>,
+}
+
+impl<T: Transport> Session<T> {
+    pub fn new(transport: T, entropy: Entropy) -> Self {
+        Session {
+            transport,
+            entropy,
+            role: Role::Idle,
+            links: BTreeMap::new(),
+            requests: Vec::new(),
+        }
+    }
+
+    pub fn snapshot(&self) -> Snapshot {
+        let phase = match &self.role {
+            Role::Idle => Phase::Home,
+            Role::Ended(outcome) => Phase::JoinEnded(*outcome),
+            Role::Owner(room) => Phase::Room(RoomView {
+                owner: true,
+                members: room.members().iter().map(|m| m.name.clone()).collect(),
+                invite: room.invite().to_link(),
+                requests: self.requests.clone(),
+            }),
+            Role::Joiner {
+                joiner,
+                invite,
+                deadline,
+                ..
+            } => match joiner.state() {
+                JoinState::Admitted(roster) => Phase::Room(RoomView {
+                    owner: false,
+                    members: roster.members.iter().map(|m| m.name.clone()).collect(),
+                    invite: invite.clone(),
+                    requests: Vec::new(),
+                }),
+                _ => Phase::Joining(Joining {
+                    deadline: *deadline,
+                }),
+            },
+        };
+        Snapshot {
+            phase,
+            offline: None,
+        }
+    }
+
+    pub fn handle(&mut self, now: Duration, intent: Intent) {
+        match intent {
+            Intent::CreateRoom { name } => {
+                self.leave();
+                let room = OwnerRoom::new(OwnerConfig {
+                    id: self.transport.local_id(),
+                    relay_url: self.transport.relay_url(),
+                    profile: Profile { name },
+                    room_id: RoomId((self.entropy)()),
+                    token: InviteToken((self.entropy)()),
+                    app_version: APP_VERSION.into(),
+                    caps: Caps::empty(),
+                });
+                self.role = Role::Owner(Box::new(room));
+            }
+            Intent::Join { invite, name } => {
+                self.leave();
+                let owner = invite.owner;
+                let text = invite.to_link();
+                let joiner =
+                    Joiner::new(invite, Profile { name }, APP_VERSION.into(), Caps::empty());
+                self.role = Role::Joiner {
+                    joiner,
+                    owner,
+                    invite: text,
+                    deadline: None,
+                };
+            }
+            Intent::Admit(id) => self.owner_event(now, OwnerEvent::Admit(id)),
+            Intent::Deny(id) => self.owner_event(now, OwnerEvent::Decline(id)),
+            Intent::Leave => self.leave(),
+        }
+        self.flush();
+    }
+
+    fn owner_event(&mut self, now: Duration, event: OwnerEvent) {
+        if let Role::Owner(room) = &mut self.role {
+            room.handle(now, event);
+        }
+    }
+
+    /// Ends whatever this Peer is doing and returns Home.
+    fn leave(&mut self) {
+        let code = match &mut self.role {
+            Role::Owner(_) => CloseCode::RoomEnded,
+            Role::Joiner { joiner, .. } => {
+                joiner.handle(JoinEvent::Cancel);
+                CloseCode::Leave
+            }
+            Role::Idle | Role::Ended(_) => CloseCode::Leave,
+        };
+        self.flush();
+        for (_, (mut conn, _)) in std::mem::take(&mut self.links) {
+            conn.close(code);
+        }
+        self.requests.clear();
+        self.role = Role::Idle;
+    }
+
+    /// Moves bytes between the transport and the Room state machine.
+    pub fn poll(&mut self, now: Duration) {
+        while let Some(conn) = self.transport.accept() {
+            if matches!(self.role, Role::Owner(_)) {
+                self.links
+                    .insert(conn.remote_id(), (conn, FrameDecoder::default()));
+            } else {
+                let mut conn = conn;
+                conn.close(CloseCode::Refused);
+            }
+        }
+        let ids: Vec<_> = self.links.keys().copied().collect();
+        for id in ids {
+            let Some((conn, dec)) = self.links.get_mut(&id) else {
+                continue;
+            };
+            while let Some(bytes) = conn.recv_control() {
+                dec.push(&bytes);
+            }
+            let relay_url = conn.remote_relay_url();
+            let mut msgs = Vec::new();
+            let mut malformed = false;
+            loop {
+                match dec.next_message() {
+                    Ok(Some(msg)) => msgs.push(msg),
+                    Ok(None) => break,
+                    Err(_) => {
+                        malformed = true;
+                        break;
+                    }
+                }
+            }
+            let closed = conn.close_reason();
+            for msg in msgs {
+                self.on_message(now, id, &relay_url, msg);
+            }
+            if malformed && let Some((mut conn, _)) = self.links.remove(&id) {
+                conn.close(CloseCode::InternalError);
+                self.on_closed(now, id, None);
+            } else if let Some(reason) = closed {
+                self.links.remove(&id);
+                let code = match reason {
+                    CloseReason::Closed(code) => Some(code),
+                    CloseReason::Lost => None,
+                };
+                self.on_closed(now, id, code);
+            }
+        }
+        if let Role::Owner(room) = &mut self.role {
+            room.tick(now);
+        }
+        self.flush();
+    }
+
+    fn on_message(
+        &mut self,
+        now: Duration,
+        from: EndpointId,
+        relay_url: &str,
+        msg: ControlMessage,
+    ) {
+        match &mut self.role {
+            Role::Owner(room) => {
+                if let ControlMessage::Hello(hello) = msg {
+                    let from = Remote {
+                        id: from,
+                        relay_url: relay_url.to_string(),
+                    };
+                    room.handle(now, OwnerEvent::Hello { from, hello });
+                }
+            }
+            Role::Joiner {
+                joiner, deadline, ..
+            } => {
+                joiner.handle(JoinEvent::Received { from, msg });
+                if *joiner.state() == JoinState::Waiting && deadline.is_none() {
+                    *deadline = Some(now + ADMISSION_TIMEOUT);
+                }
+            }
+            Role::Idle | Role::Ended(_) => {}
+        }
+    }
+
+    fn on_closed(&mut self, now: Duration, from: EndpointId, code: Option<CloseCode>) {
+        match &mut self.role {
+            Role::Owner(room) => room.handle(now, OwnerEvent::Disconnected(from)),
+            Role::Joiner { joiner, owner, .. } => {
+                if *owner != from {
+                    return;
+                }
+                let admitted = matches!(joiner.state(), JoinState::Admitted(_));
+                joiner.handle(JoinEvent::Closed { from, code });
+                let outcome = if admitted {
+                    JoinOutcome::RoomEnded
+                } else {
+                    match joiner.state() {
+                        JoinState::Ended(end) => outcome(end),
+                        _ => return,
+                    }
+                };
+                self.role = Role::Ended(outcome);
+            }
+            Role::Idle | Role::Ended(_) => {}
+        }
+    }
+
+    fn flush(&mut self) {
+        loop {
+            let cmd = match &mut self.role {
+                Role::Owner(room) => room.poll_command(),
+                Role::Joiner { joiner, .. } => joiner.poll_command(),
+                Role::Idle | Role::Ended(_) => None,
+            };
+            let Some(cmd) = cmd else { return };
+            match cmd {
+                Command::Connect { to, relay_url } => {
+                    match self.transport.connect(to, &relay_url) {
+                        Ok(conn) => {
+                            self.links.insert(to, (conn, FrameDecoder::default()));
+                        }
+                        Err(_) => self.role = Role::Ended(JoinOutcome::Unreachable),
+                    }
+                }
+                Command::Send { to, msg } => {
+                    if let Some((conn, _)) = self.links.get_mut(&to) {
+                        let _ = conn.send_control(&encode_frame(&msg));
+                    }
+                }
+                Command::Close { to, code } => {
+                    if let Some((mut conn, _)) = self.links.remove(&to) {
+                        conn.close(code);
+                    }
+                }
+                Command::AskOwner {
+                    peer,
+                    profile,
+                    deadline,
+                } => self.requests.push(JoinRequest {
+                    peer,
+                    name: profile.name,
+                    deadline,
+                }),
+                Command::DropRequest { peer } => self.requests.retain(|r| r.peer != peer),
+            }
+        }
+    }
+}
+
+fn outcome(end: &JoinEnd) -> JoinOutcome {
+    match end {
+        JoinEnd::Closed(CloseCode::Declined) => JoinOutcome::Declined,
+        JoinEnd::Closed(CloseCode::RoomFull) => JoinOutcome::RoomFull,
+        JoinEnd::Closed(CloseCode::AdmissionTimeout) => JoinOutcome::TimedOut,
+        JoinEnd::Closed(CloseCode::ProtocolIncompatible) => JoinOutcome::Incompatible,
+        JoinEnd::Closed(CloseCode::RoomEnded) => JoinOutcome::RoomEnded,
+        JoinEnd::Closed(_) | JoinEnd::ConnectionLost | JoinEnd::Cancelled => {
+            JoinOutcome::Unreachable
+        }
+    }
+}
