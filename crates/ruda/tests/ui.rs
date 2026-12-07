@@ -52,6 +52,7 @@ fn owner_room(requests: Vec<JoinRequest>) -> Phase {
         members: vec!["Ana".into()],
         invite: "ruda://join/abc".into(),
         requests,
+        ..Default::default()
     })
 }
 
@@ -148,6 +149,7 @@ fn joiner_sees_no_admission_cards(cx: &mut TestAppContext) {
             members: vec!["Ana".into(), "Bia".into()],
             invite: "ruda://join/abc".into(),
             requests: vec![],
+            ..Default::default()
         }),
     );
     assert!(h.admission_cards().is_empty());
@@ -215,6 +217,7 @@ fn admitted_joiner_leaves_the_waiting_card(cx: &mut TestAppContext) {
                 members: vec!["Ana".into(), "Bia".into()],
                 invite: "ruda://join/abc".into(),
                 requests: vec![],
+                ..Default::default()
             }),
             offline: None,
             notice: None,
@@ -233,6 +236,7 @@ fn sidebar_lists_members_count_and_waiting_requests(cx: &mut TestAppContext) {
             members: vec!["Ana".into(), "Bia".into(), "Caio".into()],
             invite: "ruda://join/abc".into(),
             requests: vec![request(EndpointId([4; 32]), "Duda", 100)],
+            ..Default::default()
         }),
     );
     let sidebar = h.app.read_with(h.cx, |app, cx| app.sidebar(cx));
@@ -255,6 +259,7 @@ fn member_sidebar_has_no_waiting_section(cx: &mut TestAppContext) {
             members: vec!["Ana".into(), "Bia".into()],
             invite: "ruda://join/abc".into(),
             requests: vec![],
+            ..Default::default()
         }),
     );
     let sidebar = h.app.read_with(h.cx, |app, cx| app.sidebar(cx)).unwrap();
