@@ -65,6 +65,8 @@ impl Snapshot {
     }
 }
 
+// One `Phase` lives in each snapshot, sent only when the Room changes.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Phase {
     #[default]
