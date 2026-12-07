@@ -1,0 +1,222 @@
+//! View-model tests: the app window over a fake Room-state entity.
+
+use gpui::{AppContext, Entity, Modifiers, TestAppContext, VisualTestContext};
+use ruda::state::{
+    Intent, JoinOutcome, JoinRequest, Joining, Phase, RoomStore, RoomView, Snapshot,
+};
+use ruda::ui::{AdmissionCard, RudaApp, WaitingCard};
+use ruda_proto::EndpointId;
+use std::cell::Cell;
+use std::rc::Rc;
+use std::time::Duration;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+const BIA: EndpointId = EndpointId([2; 32]);
+const CAIO: EndpointId = EndpointId([3; 32]);
+
+struct Harness<'a> {
+    app: Entity<RudaApp>,
+    store: Entity<RoomStore>,
+    clock: Rc<Cell<Duration>>,
+    intents: UnboundedReceiver<Intent>,
+    cx: &'a mut VisualTestContext,
+}
+
+fn open(cx: &mut TestAppContext, phase: Phase) -> Harness<'_> {
+    let clock = Rc::new(Cell::new(Duration::from_secs(10)));
+    let (tx, intents) = unbounded_channel();
+    let c = clock.clone();
+    let store = cx.new(|_| {
+        let mut store = RoomStore::new(move || c.get(), tx);
+        store.set_snapshot(Snapshot {
+            phase,
+            offline: None,
+        });
+        store
+    });
+    let s = store.clone();
+    let (app, cx) = cx.add_window_view(|_, cx| RudaApp::new(s, Some("Ana".into()), None, cx));
+    Harness {
+        app,
+        store,
+        clock,
+        intents,
+        cx,
+    }
+}
+
+fn owner_room(requests: Vec<JoinRequest>) -> Phase {
+    Phase::Room(RoomView {
+        owner: true,
+        members: vec!["Ana".into()],
+        invite: "ruda://join/abc".into(),
+        requests,
+    })
+}
+
+fn request(peer: EndpointId, name: &str, deadline_s: u64) -> JoinRequest {
+    JoinRequest {
+        peer,
+        name: name.into(),
+        deadline: Duration::from_secs(deadline_s),
+    }
+}
+
+impl Harness<'_> {
+    fn admission_cards(&mut self) -> Vec<AdmissionCard> {
+        self.app
+            .read_with(self.cx, |app, cx| app.admission_cards(cx))
+    }
+
+    fn waiting_card(&mut self) -> Option<WaitingCard> {
+        self.app.read_with(self.cx, |app, cx| app.waiting_card(cx))
+    }
+
+    fn click(&mut self, selector: &'static str) {
+        self.cx.run_until_parked();
+        let bounds = self
+            .cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("no element {selector}"));
+        self.cx.simulate_click(bounds.center(), Modifiers::none());
+    }
+
+    fn sent(&mut self) -> Vec<Intent> {
+        let mut out = Vec::new();
+        while let Ok(i) = self.intents.try_recv() {
+            out.push(i);
+        }
+        out
+    }
+}
+
+#[gpui::test]
+fn admission_card_shows_name_and_countdown(cx: &mut TestAppContext) {
+    let mut h = open(cx, owner_room(vec![request(BIA, "Bia", 100)]));
+    assert_eq!(
+        h.admission_cards(),
+        [AdmissionCard {
+            peer: BIA,
+            name: "Bia".into(),
+            countdown: "1:30".into(),
+        }]
+    );
+}
+
+#[gpui::test]
+fn admission_countdown_follows_the_clock_and_stops_at_zero(cx: &mut TestAppContext) {
+    let mut h = open(cx, owner_room(vec![request(BIA, "Bia", 100)]));
+    h.clock.set(Duration::from_millis(95_500));
+    assert_eq!(h.admission_cards()[0].countdown, "0:05");
+    h.clock.set(Duration::from_secs(101));
+    assert_eq!(h.admission_cards()[0].countdown, "0:00");
+}
+
+#[gpui::test]
+fn admission_cards_follow_the_room_state(cx: &mut TestAppContext) {
+    let mut h = open(cx, owner_room(vec![request(BIA, "Bia", 100)]));
+    h.store.update(h.cx, |s, cx| {
+        s.set_snapshot(Snapshot {
+            phase: owner_room(vec![request(BIA, "Bia", 100), request(CAIO, "Caio", 120)]),
+            offline: None,
+        });
+        cx.notify();
+    });
+    let names: Vec<_> = h.admission_cards().into_iter().map(|c| c.name).collect();
+    assert_eq!(names, ["Bia", "Caio"]);
+}
+
+#[gpui::test]
+fn admit_and_deny_send_intents(cx: &mut TestAppContext) {
+    let mut h = open(
+        cx,
+        owner_room(vec![request(BIA, "Bia", 100), request(CAIO, "Caio", 120)]),
+    );
+    h.click("admit-0");
+    h.click("deny-1");
+    assert_eq!(h.sent(), [Intent::Admit(BIA), Intent::Deny(CAIO)]);
+}
+
+#[gpui::test]
+fn joiner_sees_no_admission_cards(cx: &mut TestAppContext) {
+    let mut h = open(
+        cx,
+        Phase::Room(RoomView {
+            owner: false,
+            members: vec!["Ana".into(), "Bia".into()],
+            invite: "ruda://join/abc".into(),
+            requests: vec![],
+        }),
+    );
+    assert!(h.admission_cards().is_empty());
+    assert_eq!(h.waiting_card(), None);
+}
+
+#[gpui::test]
+fn waiting_card_counts_down_and_cancels(cx: &mut TestAppContext) {
+    let mut h = open(
+        cx,
+        Phase::Joining(Joining {
+            deadline: Some(Duration::from_secs(130)),
+        }),
+    );
+    assert_eq!(
+        h.waiting_card(),
+        Some(WaitingCard::Waiting {
+            countdown: Some("2:00".into())
+        })
+    );
+    h.click("cancel-join");
+    assert_eq!(h.sent(), [Intent::Leave]);
+}
+
+#[gpui::test]
+fn waiting_card_has_no_countdown_while_knocking(cx: &mut TestAppContext) {
+    let mut h = open(cx, Phase::Joining(Joining { deadline: None }));
+    assert_eq!(
+        h.waiting_card(),
+        Some(WaitingCard::Waiting { countdown: None })
+    );
+}
+
+#[gpui::test]
+fn waiting_card_shows_how_the_knock_ended(cx: &mut TestAppContext) {
+    for outcome in [
+        JoinOutcome::Declined,
+        JoinOutcome::RoomFull,
+        JoinOutcome::TimedOut,
+    ] {
+        let mut h = open(cx, Phase::JoinEnded(outcome));
+        assert_eq!(h.waiting_card(), Some(WaitingCard::Ended(outcome)));
+        h.click("dismiss-join");
+        assert_eq!(h.sent(), [Intent::Leave]);
+    }
+}
+
+#[gpui::test]
+fn room_window_names_the_room_and_copies_the_invite(cx: &mut TestAppContext) {
+    let mut h = open(cx, owner_room(vec![]));
+    let title = h.app.read_with(h.cx, |app, cx| app.room_title(cx));
+    assert_eq!(title.as_deref(), Some("Ana’s Room"));
+    h.click("copy-invite");
+    let copied = h.cx.read_from_clipboard().and_then(|c| c.text());
+    assert_eq!(copied.as_deref(), Some("ruda://join/abc"));
+}
+
+#[gpui::test]
+fn admitted_joiner_leaves_the_waiting_card(cx: &mut TestAppContext) {
+    let mut h = open(cx, Phase::Joining(Joining { deadline: None }));
+    h.store.update(h.cx, |s, cx| {
+        s.set_snapshot(Snapshot {
+            phase: Phase::Room(RoomView {
+                owner: false,
+                members: vec!["Ana".into(), "Bia".into()],
+                invite: "ruda://join/abc".into(),
+                requests: vec![],
+            }),
+            offline: None,
+        });
+        cx.notify();
+    });
+    assert_eq!(h.waiting_card(), None);
+}

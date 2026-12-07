@@ -24,8 +24,15 @@ allow = [
   "BlueOak-1.0.0",
   # webpki-roots (Mozilla CA root data, pulled in by iroh's relay TLS).
   "CDLA-Permissive-2.0",
+  # File-level copyleft, used unmodified: dwrote, option-ext and cbindgen
+  # (a build tool) come in through GPUI.
+  "MPL-2.0",
 ]
 # LGPL (and any other license not listed) is rejected.
 
 [bans]
 multiple-versions = "warn"
+
+[sources]
+# GPUI and Zed's forks of its dependencies, at pinned revs.
+allow-org = { github = ["zed-industries"] }
