@@ -38,6 +38,17 @@ pub enum WaitingCard {
     Ended(JoinOutcome),
 }
 
+/// The Room sidebar: every Member, the count out of 8, and the Room
+/// Owner's pending join requests.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sidebar {
+    /// Room Owner first.
+    pub members: Vec<String>,
+    pub count: String,
+    /// Names waiting for admission, oldest first.
+    pub waiting: Vec<String>,
+}
+
 /// `m:ss` left, rounded up so it reads 0:00 only once time is up.
 pub fn countdown(left: Duration) -> String {
     let secs = left.as_millis().div_ceil(1000);
@@ -112,6 +123,23 @@ impl RudaApp {
             .collect()
     }
 
+    pub fn sidebar(&self, cx: &App) -> Option<Sidebar> {
+        let room = self.room(cx)?;
+        Some(Sidebar {
+            members: room.members.clone(),
+            count: fl!(
+                "room-member-count",
+                count = room.members.len(),
+                max = MAX_MEMBERS
+            ),
+            waiting: if room.owner {
+                room.requests.iter().map(|r| r.name.clone()).collect()
+            } else {
+                Vec::new()
+            },
+        })
+    }
+
     pub fn waiting_card(&self, cx: &App) -> Option<WaitingCard> {
         let store = self.store.read(cx);
         match &store.snapshot().phase {
@@ -127,6 +155,18 @@ impl RudaApp {
     pub fn room_title(&self, cx: &App) -> Option<String> {
         let owner = self.room(cx)?.members.first()?;
         Some(fl!("room-name", owner = owner.as_str()))
+    }
+
+    /// A `ruda://` link was opened: put it in the join field, ready to Join.
+    pub fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
+        self.invite_field
+            .update(cx, |f, cx| f.set_text(url.trim().to_string(), cx));
+        self.invite_invalid = false;
+        cx.notify();
+    }
+
+    pub fn invite_text(&self, cx: &App) -> String {
+        self.invite_field.read(cx).text().to_string()
     }
 
     fn send(&self, intent: Intent, cx: &App) {
@@ -265,7 +305,12 @@ impl RudaApp {
                 }))
                 .child(back(fl!("waiting-cancel"), "cancel-join", cx)),
             WaitingCard::Ended(outcome) => {
-                let (head, body) = outcome_text(outcome);
+                let (head, mut body) = outcome_text(outcome);
+                if outcome == JoinOutcome::Incompatible
+                    && let Some(notice) = self.store.read(cx).snapshot().notice.clone()
+                {
+                    body = notice;
+                }
                 card.child(title(head)).child(muted(body)).child(back(
                     fl!("join-back"),
                     "dismiss-join",
@@ -278,11 +323,9 @@ impl RudaApp {
 
     fn room_window(&self, room: &RoomView, cx: &mut Context<Self>) -> AnyElement {
         let name = self.room_title(cx).unwrap_or_default();
-        let count = fl!(
-            "room-member-count",
-            count = room.members.len(),
-            max = MAX_MEMBERS
-        );
+        let Some(model) = self.sidebar(cx) else {
+            return div().into_any_element();
+        };
         let copy_label = if self.copied {
             fl!("room-invite-copied")
         } else {
@@ -293,16 +336,31 @@ impl RudaApp {
         } else {
             ("leave-room", fl!("room-leave"))
         };
-        let members = room.members.iter().enumerate().map(|(i, m)| {
+        let person = |name: &str| {
             div()
                 .flex()
                 .items_center()
                 .gap_2()
                 .py_1()
-                .child(avatar(m))
-                .child(div().flex_1().child(m.clone()))
-                .when(i == 0, |d| d.child(muted(fl!("room-owner"))))
-        });
+                .child(avatar(name))
+                .child(div().flex_1().child(name.to_string()))
+        };
+        let members = model
+            .members
+            .iter()
+            .enumerate()
+            .map(|(i, m)| person(m).when(i == 0, |d| d.child(muted(fl!("room-owner")))));
+        let waiting = model
+            .waiting
+            .iter()
+            .map(|w| person(w).child(muted(fl!("room-waiting-badge"))));
+        let section = |label: String| {
+            div()
+                .text_size(theme::small_size())
+                .text_color(theme::muted())
+                .pb_1()
+                .child(label)
+        };
         let sidebar = div()
             .flex()
             .flex_col()
@@ -319,7 +377,7 @@ impl RudaApp {
                     .items_center()
                     .justify_between()
                     .child(title(name))
-                    .child(muted(count)),
+                    .child(muted(model.count.clone())),
             )
             .child(
                 button("copy-invite", copy_label, Kind::Ghost)
@@ -330,15 +388,18 @@ impl RudaApp {
                 div()
                     .flex()
                     .flex_col()
-                    .child(
-                        div()
-                            .text_size(theme::small_size())
-                            .text_color(theme::muted())
-                            .pb_1()
-                            .child(fl!("room-members")),
-                    )
+                    .child(section(fl!("room-members")))
                     .children(members),
             )
+            .when(!model.waiting.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .child(section(fl!("room-waiting")))
+                        .children(waiting),
+                )
+            })
             .child(div().flex_1())
             .child(
                 button(leave_id, leave_label, Kind::Danger)
@@ -350,7 +411,13 @@ impl RudaApp {
             .flex()
             .items_center()
             .justify_center()
-            .child(muted(fl!("room-stage-empty")));
+            .flex_col()
+            .gap_2()
+            .child(muted(fl!("room-stage-empty")))
+            .when_some(
+                self.store.read(cx).snapshot().notice.clone(),
+                |d, notice| d.child(div().text_color(theme::danger()).child(notice)),
+            );
         let cards = self
             .admission_cards(cx)
             .into_iter()

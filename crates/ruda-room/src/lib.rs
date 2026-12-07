@@ -4,14 +4,16 @@
 //! here reads a clock, a socket or a random number generator.
 
 mod joiner;
+mod member;
 mod owner;
 mod shares;
 
 pub use joiner::{JoinEnd, JoinEvent, JoinState, Joiner};
+pub use member::{Member, MemberConfig, MemberEvent};
 pub use owner::{OwnerConfig, OwnerEvent, OwnerRoom};
 pub use shares::{MediaCommand, ShareError, ShareEvent, Shares};
 
-use ruda_proto::{CloseCode, ControlMessage, EndpointId, Profile};
+use ruda_proto::{CloseCode, ControlMessage, EndpointId, Profile, ProtoVersion};
 use std::time::Duration;
 
 /// Most Members a Room holds, Room Owner included.
@@ -44,6 +46,14 @@ pub enum Command {
     },
     /// Remove a join request from the Room Owner's view.
     DropRequest { peer: EndpointId },
+    /// A knock was refused for its protocol major; show
+    /// `ruda_proto::update_notice(name, app_version)`.
+    NotifyIncompatible {
+        peer: EndpointId,
+        name: String,
+        proto: ProtoVersion,
+        app_version: String,
+    },
     /// Drive the local media engine.
     Media(MediaCommand),
 }

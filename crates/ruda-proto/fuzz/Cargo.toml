@@ -1,0 +1,50 @@
+[package]
+name = "ruda-proto-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+ruda-proto = { path = ".." }
+
+# Not a member of the Rudá workspace: it needs nightly and cargo-fuzz.
+[workspace]
+
+[[bin]]
+name = "control_frames"
+path = "fuzz_targets/control_frames.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "video_frame"
+path = "fuzz_targets/video_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "invite"
+path = "fuzz_targets/invite.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "recv_limits"
+path = "fuzz_targets/recv_limits.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "varint"
+path = "fuzz_targets/varint.rs"
+test = false
+doc = false
+bench = false

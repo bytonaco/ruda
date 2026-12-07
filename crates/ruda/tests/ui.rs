@@ -4,7 +4,7 @@ use gpui::{AppContext, Entity, Modifiers, TestAppContext, VisualTestContext};
 use ruda::state::{
     Intent, JoinOutcome, JoinRequest, Joining, Phase, RoomStore, RoomView, Snapshot,
 };
-use ruda::ui::{AdmissionCard, RudaApp, WaitingCard};
+use ruda::ui::{AdmissionCard, RudaApp, Sidebar, WaitingCard};
 use ruda_proto::EndpointId;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -31,6 +31,7 @@ fn open(cx: &mut TestAppContext, phase: Phase) -> Harness<'_> {
         store.set_snapshot(Snapshot {
             phase,
             offline: None,
+            notice: None,
         });
         store
     });
@@ -119,6 +120,7 @@ fn admission_cards_follow_the_room_state(cx: &mut TestAppContext) {
         s.set_snapshot(Snapshot {
             phase: owner_room(vec![request(BIA, "Bia", 100), request(CAIO, "Caio", 120)]),
             offline: None,
+            notice: None,
         });
         cx.notify();
     });
@@ -215,8 +217,67 @@ fn admitted_joiner_leaves_the_waiting_card(cx: &mut TestAppContext) {
                 requests: vec![],
             }),
             offline: None,
+            notice: None,
         });
         cx.notify();
     });
     assert_eq!(h.waiting_card(), None);
+}
+
+#[gpui::test]
+fn sidebar_lists_members_count_and_waiting_requests(cx: &mut TestAppContext) {
+    let h = open(
+        cx,
+        Phase::Room(RoomView {
+            owner: true,
+            members: vec!["Ana".into(), "Bia".into(), "Caio".into()],
+            invite: "ruda://join/abc".into(),
+            requests: vec![request(EndpointId([4; 32]), "Duda", 100)],
+        }),
+    );
+    let sidebar = h.app.read_with(h.cx, |app, cx| app.sidebar(cx));
+    assert_eq!(
+        sidebar,
+        Some(Sidebar {
+            members: vec!["Ana".into(), "Bia".into(), "Caio".into()],
+            count: "3/8".into(),
+            waiting: vec!["Duda".into()],
+        })
+    );
+}
+
+#[gpui::test]
+fn member_sidebar_has_no_waiting_section(cx: &mut TestAppContext) {
+    let h = open(
+        cx,
+        Phase::Room(RoomView {
+            owner: false,
+            members: vec!["Ana".into(), "Bia".into()],
+            invite: "ruda://join/abc".into(),
+            requests: vec![],
+        }),
+    );
+    let sidebar = h.app.read_with(h.cx, |app, cx| app.sidebar(cx)).unwrap();
+    assert_eq!(sidebar.count, "2/8");
+    assert!(sidebar.waiting.is_empty());
+}
+
+#[gpui::test]
+fn opening_a_link_fills_the_invite_field_on_the_home_screen(cx: &mut TestAppContext) {
+    let h = open(cx, Phase::Home);
+    h.app
+        .update(h.cx, |app, cx| app.open_link("ruda://join/abc", cx));
+    let text = h.app.read_with(h.cx, |app, cx| app.invite_text(cx));
+    assert_eq!(text, "ruda://join/abc");
+}
+
+#[gpui::test]
+fn a_second_link_replaces_the_first(cx: &mut TestAppContext) {
+    let h = open(cx, Phase::Home);
+    h.app
+        .update(h.cx, |app, cx| app.open_link("ruda://join/abc", cx));
+    h.app
+        .update(h.cx, |app, cx| app.open_link("ruda://join/def", cx));
+    let text = h.app.read_with(h.cx, |app, cx| app.invite_text(cx));
+    assert_eq!(text, "ruda://join/def");
 }

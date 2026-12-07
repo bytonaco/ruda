@@ -1,0 +1,3 @@
+"CFBundleName" = "Rudá";
+"CFBundleDisplayName" = "Rudá";
+"NSAudioCaptureUsageDescription" = "O Rudá só captura o áudio de um aplicativo quando você o compartilha.";

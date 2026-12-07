@@ -6,14 +6,14 @@
 //! one with `RUDA_SIM_SEED=<seed>`; widen the sweep with `RUDA_SIM_SEEDS=<n>`.
 
 use ruda_media::{FakeBackend, MediaEngine, MediaEvent, SEND_DEADLINE};
-use ruda_proto::ControlMessage;
 use ruda_proto::{
-    Caps, EndpointId, FrameDecoder, Invite, InviteToken, KeyframeReason, Preset, Profile, RoomId,
-    Roster, ShareId, ShareState, encode_frame,
+    Caps, CloseCode, ControlMessage, EndpointId, FrameDecoder, Hello, HelloKind, Invite,
+    InviteToken, KeyframeReason, PROTO, Preset, Profile, RoomId, Roster, ShareId, ShareState,
+    encode_frame,
 };
 use ruda_room::{
-    Command, JoinEvent, JoinState, Joiner, MediaCommand, OwnerConfig, OwnerEvent, OwnerRoom,
-    Remote, ShareError, ShareEvent, Shares,
+    Command, JoinEvent, JoinState, Joiner, MediaCommand, Member, MemberEvent, OwnerConfig,
+    OwnerEvent, OwnerRoom, Remote, ShareError, ShareEvent, Shares,
 };
 use ruda_transport::mem::{LinkConfig, MemConnection, MemEndpoint, MemNetwork};
 use ruda_transport::{CloseReason, Connection, Path, Transport};
@@ -56,10 +56,12 @@ fn new_joiner(invite: Invite, profile: Profile) -> Joiner {
 }
 
 /// Stores `link` as the connection to its Peer. A newer connection
-/// supersedes an older one, which is closed without being reported.
-fn replace_link(links: &mut BTreeMap<EndpointId, Link>, to: EndpointId, link: Link) {
-    if let Some(mut old) = links.insert(to, link) {
-        old.conn.close(ruda_proto::CloseCode::Superseded);
+/// supersedes an older one, which is closed without being reported to
+/// the Room state machine.
+fn replace_link(peer: &mut Peer, to: EndpointId, link: Link) {
+    if let Some(mut old) = peer.links.insert(to, link) {
+        old.conn.close(CloseCode::Superseded);
+        peer.closes.push((to, CloseCode::Superseded));
     }
 }
 
@@ -86,7 +88,8 @@ impl Rng {
 
 enum Role {
     Owner(Box<OwnerRoom>),
-    Joiner(Joiner),
+    /// Knocking, then, once admitted, a Member of the mesh too.
+    Joiner(Box<Joiner>, Option<Box<Member>>),
 }
 
 struct Link {
@@ -101,14 +104,19 @@ struct Peer {
     links: BTreeMap<EndpointId, Link>,
     /// The Invite and Profile a joiner knocks with.
     knock: Option<(Invite, Profile)>,
+    /// Connections that ended with a close code, by remote, in order.
+    closes: Vec<(EndpointId, CloseCode)>,
     /// Join requests on the Room Owner's screen.
     requests: BTreeSet<EndpointId>,
     /// Every Peer the Room Owner was ever asked about.
     asked: BTreeSet<EndpointId>,
+    /// "uses Rudá X.Y · update" notices shown to the Room Owner.
+    notices: Vec<String>,
     shares: Shares,
     media: MediaEngine<FakeBackend>,
     /// Roster epoch last given to `shares`.
-    members_epoch: u64,
+    /// Members last given to `shares`: those with a working link.
+    members_seen: Vec<EndpointId>,
     /// Shares this Peer watches.
     watched: BTreeSet<ShareId>,
     /// Frame ids shown per watched Share, in order.
@@ -179,11 +187,13 @@ impl Sim {
             role,
             links: BTreeMap::new(),
             knock: None,
+            closes: Vec::new(),
             requests: BTreeSet::new(),
             asked: BTreeSet::new(),
+            notices: Vec::new(),
             shares: Shares::new(id),
             media: MediaEngine::new(FakeBackend),
-            members_epoch: 0,
+            members_seen: Vec::new(),
             watched: BTreeSet::new(),
             shown: BTreeMap::new(),
             frames_from: BTreeMap::new(),
@@ -216,7 +226,7 @@ impl Sim {
     pub fn add_joiner(&mut self, name: &str, invite: Invite) -> PeerIx {
         let profile = Profile { name: name.into() };
         let knock = (invite.clone(), profile.clone());
-        let ix = self.add_peer(|_, _| Role::Joiner(new_joiner(invite, profile)));
+        let ix = self.add_peer(|_, _| Role::Joiner(Box::new(new_joiner(invite, profile)), None));
         self.peers[ix].knock = Some(knock);
         ix
     }
@@ -225,15 +235,75 @@ impl Sim {
     /// restart, while its old connection is still open.
     pub fn reknock(&mut self, joiner: PeerIx) {
         let (invite, profile) = self.peers[joiner].knock.clone().expect("peer is a joiner");
-        self.peers[joiner].role = Role::Joiner(new_joiner(invite, profile));
+        self.peers[joiner].role = Role::Joiner(Box::new(new_joiner(invite, profile)), None);
         self.flush(joiner);
     }
 
     fn owner(&self, ix: PeerIx) -> &OwnerRoom {
         match &self.peers[ix].role {
             Role::Owner(room) => room,
-            Role::Joiner(_) => panic!("peer {ix} is not a Room Owner"),
+            Role::Joiner(..) => panic!("peer {ix} is not a Room Owner"),
         }
+    }
+
+    pub fn id(&self, ix: PeerIx) -> EndpointId {
+        self.peers[ix].id
+    }
+
+    /// The roster as this Peer trusts it: its own as Room Owner, else the
+    /// latest from the Room Owner.
+    pub fn roster(&self, ix: PeerIx) -> Option<Roster> {
+        match &self.peers[ix].role {
+            Role::Owner(room) => Some(room.roster()),
+            Role::Joiner(_, member) => member.as_ref().map(|m| m.roster().clone()),
+        }
+    }
+
+    /// Whether `a` and `b` each hold a working Room link to the other.
+    pub fn linked(&self, a: PeerIx, b: PeerIx) -> bool {
+        self.link_up(a, b) && self.link_up(b, a)
+    }
+
+    fn link_up(&self, from: PeerIx, to: PeerIx) -> bool {
+        link_up(&self.peers[from], self.peers[to].id)
+    }
+
+    /// Connections of this Peer that ended with a close code, either side's.
+    pub fn closes(&self, ix: PeerIx) -> Vec<(PeerIx, CloseCode)> {
+        self.peers[ix]
+            .closes
+            .iter()
+            .map(|(id, code)| (self.ix_of(*id), *code))
+            .collect()
+    }
+
+    /// `from` opens a new connection to `to` and sends a mesh Hello with
+    /// its latest roster epoch, as after a redial.
+    pub fn dial_mesh(&mut self, from: PeerIx, to: PeerIx) {
+        let to_id = self.peers[to].id;
+        let relay_url = self.peers[to].endpoint.relay_url();
+        let epoch = self.roster(from).map_or(0, |r| r.epoch);
+        let peer = &mut self.peers[from];
+        let room_id = peer.knock.as_ref().expect("peer is a joiner").0.room_id;
+        let conn = peer
+            .endpoint
+            .connect(to_id, &relay_url)
+            .expect("mem connect");
+        let mut link = Link {
+            conn,
+            decoder: FrameDecoder::default(),
+        };
+        let hello = ControlMessage::Hello(Hello {
+            proto: PROTO,
+            app_version: APP_VERSION.into(),
+            caps: Caps::empty(),
+            room_id,
+            kind: HelloKind::Mesh {
+                roster_epoch: epoch,
+            },
+        });
+        let _ = link.conn.send_control(&encode_frame(&hello));
+        replace_link(peer, to_id, link);
     }
 
     fn ix_of(&self, id: EndpointId) -> PeerIx {
@@ -270,9 +340,14 @@ impl Sim {
         self.peers[owner].asked.contains(&self.peers[peer].id)
     }
 
+    /// Incompatible-version notices the Room Owner has been shown.
+    pub fn notices(&self, owner: PeerIx) -> &[String] {
+        &self.peers[owner].notices
+    }
+
     pub fn join_state(&self, joiner: PeerIx) -> &JoinState {
         match &self.peers[joiner].role {
-            Role::Joiner(j) => j.state(),
+            Role::Joiner(j, _) => j.state(),
             Role::Owner(_) => panic!("peer {joiner} is not a joiner"),
         }
     }
@@ -441,14 +516,18 @@ impl Sim {
         }
     }
 
-    /// Gives the Room Owner's latest roster to its share tracking.
+    /// Gives the trusted roster to the Peer's share tracking.
     fn sync_members(&mut self, ix: PeerIx) {
         let peer = &mut self.peers[ix];
-        if let Role::Owner(room) = &peer.role {
-            let roster = room.roster();
-            if roster.epoch != peer.members_epoch {
-                set_members(peer, &roster);
-            }
+        let linked: Vec<_> = peer
+            .links
+            .keys()
+            .copied()
+            .filter(|id| link_up(peer, *id))
+            .collect();
+        if linked != peer.members_seen {
+            peer.members_seen = linked.clone();
+            peer.shares.handle(ShareEvent::Members(linked));
         }
     }
 
@@ -459,7 +538,7 @@ impl Sim {
                 conn,
                 decoder: FrameDecoder::default(),
             };
-            replace_link(&mut peer.links, link.conn.remote_id(), link);
+            replace_link(peer, link.conn.remote_id(), link);
         }
         let remotes: Vec<_> = peer.links.keys().copied().collect();
         for remote in remotes {
@@ -514,17 +593,12 @@ impl Sim {
     ) {
         self.trace.push(format!("{now:?} {ix} <- {msg:?}"));
         let peer = &mut self.peers[ix];
-        if let Role::Joiner(_) = peer.role
-            && let ControlMessage::Admitted(ruda_proto::Admitted { roster })
-            | ControlMessage::Roster(roster) = &msg
-        {
-            set_members(peer, roster);
-        }
         peer.shares.handle(ShareEvent::Received {
             from,
             msg: msg.clone(),
         });
-        match &mut self.peers[ix].role {
+        let id = peer.id;
+        match &mut peer.role {
             Role::Owner(room) => {
                 if let ControlMessage::Hello(hello) = msg {
                     let from = Remote {
@@ -534,17 +608,28 @@ impl Sim {
                     room.handle(now, OwnerEvent::Hello { from, hello });
                 }
             }
-            Role::Joiner(j) => j.handle(JoinEvent::Received { from, msg }),
+            Role::Joiner(_, Some(member)) => member.handle(MemberEvent::Received { from, msg }),
+            Role::Joiner(j, member) => {
+                j.handle(JoinEvent::Received { from, msg });
+                *member = j.take_member(id).map(Box::new);
+            }
         }
+        self.sync_members(ix);
     }
 
     fn disconnected(&mut self, ix: PeerIx, from: EndpointId, reason: CloseReason, now: Duration) {
         self.trace
             .push(format!("{now:?} {ix} closed by {reason:?}"));
+        if let CloseReason::Closed(code) = reason {
+            self.peers[ix].closes.push((from, code));
+        }
         self.peers[ix].shares.handle(ShareEvent::Disconnected(from));
         match &mut self.peers[ix].role {
             Role::Owner(room) => room.handle(now, OwnerEvent::Disconnected(from)),
-            Role::Joiner(j) => {
+            Role::Joiner(j, member) => {
+                if let Some(member) = member {
+                    member.handle(MemberEvent::Closed { from });
+                }
                 let code = match reason {
                     CloseReason::Closed(code) => Some(code),
                     CloseReason::Lost => None,
@@ -558,7 +643,7 @@ impl Sim {
         let now = self.now();
         match &mut self.peers[owner].role {
             Role::Owner(room) => room.handle(now, event),
-            Role::Joiner(_) => panic!("peer {owner} is not a Room Owner"),
+            Role::Joiner(..) => panic!("peer {owner} is not a Room Owner"),
         }
         self.flush(owner);
     }
@@ -570,7 +655,9 @@ impl Sim {
             let peer = &mut self.peers[ix];
             let cmd = match &mut peer.role {
                 Role::Owner(room) => room.poll_command(),
-                Role::Joiner(j) => j.poll_command(),
+                Role::Joiner(j, member) => j
+                    .poll_command()
+                    .or_else(|| member.as_mut().and_then(|m| m.poll_command())),
             }
             .or_else(|| peer.shares.poll_command());
             let Some(cmd) = cmd else { return };
@@ -582,7 +669,7 @@ impl Sim {
                             conn,
                             decoder: FrameDecoder::default(),
                         };
-                        replace_link(&mut peer.links, to, link);
+                        replace_link(peer, to, link);
                     }
                     Err(_) => self.disconnected(ix, to, CloseReason::Lost, now),
                 },
@@ -595,6 +682,7 @@ impl Sim {
                 Command::Close { to, code } => {
                     if let Some(mut link) = peer.links.remove(&to) {
                         link.conn.close(code);
+                        peer.closes.push((to, code));
                     }
                 }
                 Command::AskOwner { peer: p, .. } => {
@@ -604,16 +692,31 @@ impl Sim {
                 Command::DropRequest { peer: p } => {
                     peer.requests.remove(&p);
                 }
+                Command::NotifyIncompatible {
+                    name, app_version, ..
+                } => peer
+                    .notices
+                    .push(ruda_proto::update_notice(&name, &app_version)),
                 Command::Media(cmd) => apply_media(peer, cmd),
             }
         }
     }
 }
 
-fn set_members(peer: &mut Peer, roster: &Roster) {
-    peer.members_epoch = roster.epoch;
-    let ids = roster.members.iter().map(|m| m.endpoint_id).collect();
-    peer.shares.handle(ShareEvent::Members(ids));
+/// Whether `peer` holds an open link to `to` that its Room state trusts:
+/// the Room Owner's link to a Member, or a Member's to the Room Owner or a
+/// mesh peer.
+fn link_up(peer: &Peer, to: EndpointId) -> bool {
+    let open = peer
+        .links
+        .get(&to)
+        .is_some_and(|l| l.conn.close_reason().is_none());
+    let owner = peer.knock.as_ref().map(|(invite, _)| invite.owner);
+    open && match &peer.role {
+        Role::Owner(room) => room.members().iter().any(|m| m.endpoint_id == to),
+        Role::Joiner(_, Some(member)) => Some(to) == owner || member.connected().contains(&to),
+        Role::Joiner(_, None) => false,
+    }
 }
 
 /// Runs a Room media command, then hands media's events back to the Room.

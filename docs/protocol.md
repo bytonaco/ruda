@@ -1,0 +1,122 @@
+# Protocol reference (`proto 1.0`)
+
+The wire contract between Peers. It lives in `crates/ruda-proto`. This page
+lists what is frozen. The golden vectors in `crates/ruda-proto/tests/golden.rs`
+fail CI when any of it changes.
+
+## Transport
+
+One QUIC connection per Peer pair, ALPN `ruda`. The dialer opens one bi
+stream for control. Each video frame and each avatar goes on its own uni
+stream. Audio goes as datagrams.
+
+## Control channel
+
+Each message is a LEB128 length, then one CBOR body (`minicbor`). A body is
+`[variant index, [field 0, field 1, ...]]`. Fields are CBOR arrays addressed by
+index.
+
+| Index | Message          | Direction                  |
+| ----- | ---------------- | -------------------------- |
+| 0     | `Hello`          | dialer to acceptor         |
+| 1     | `Welcome`        | acceptor to dialer         |
+| 2     | `Admitted`       | Room Owner to joiner       |
+| 3     | `Roster`         | Room Owner to Members      |
+| 4     | `ShareState`     | Sharer to every Member     |
+| 5     | `Subscribe`      | Viewer to Sharer           |
+| 6     | `Unsubscribe`    | Viewer to Sharer           |
+| 7     | `KeyframeRequest`| Viewer to Sharer           |
+| 8     | `Incompatible`   | acceptor to dialer         |
+
+Enum members that are indexed too (`HelloKind`, `ShareStatus`, `Codec`,
+`Preset`, `KeyframeReason`, `PauseReason`) follow the same rule: an index is
+never reused or renumbered.
+
+## Media streams
+
+A uni stream starts with a type varint.
+
+| Type | Stream        |
+| ---- | ------------- |
+| 0    | video frame   |
+| 1    | avatar image  |
+
+A video frame is the type, then a little-endian header, then the codec
+payload. The header begins with `header_len: u16` (counting itself), so a
+reader skips any bytes past the fields it knows. `proto 1.0` writes 40 bytes:
+`header_len`, `share_id u64`, `generation u32`, `frame_id u64`, `layer u8`,
+`flags u8`, `capture_ts_us u64`, `send_ts_us u64`. New fields are appended.
+
+## Close codes
+
+Sent as the QUIC application close code. No reason text travels.
+
+| Code | Name                  |
+| ---- | --------------------- |
+| 0    | `Leave`               |
+| 1    | `RoomEnded`           |
+| 2    | `Removed`             |
+| 3    | `DroppedAfterGrace`   |
+| 4    | `ProtocolIncompatible`|
+| 5    | `Declined`            |
+| 6    | `RoomFull`            |
+| 7    | `AdmissionTimeout`    |
+| 8    | `Refused`             |
+| 9    | `Superseded`          |
+| 10   | `InternalError`       |
+
+## Compatibility rules
+
+- **Major mismatch.** The acceptor sends `Incompatible { proto, app_version }`
+  and closes with `4 ProtocolIncompatible`. Both sides show
+  "<name> uses Rudá X.Y · update" (`ruda_proto::update_notice`). The dialer's
+  name comes from its `Hello`. The dialer only learns the acceptor's version.
+- **Minor is additive.** A pair speaks `min(minor)` (`ruda_proto::negotiate`).
+  A feature gates on a `caps` flag both sides set, never on a version number
+  (`Caps::intersect`).
+- **Unknown fields** after the last known field of a message are skipped.
+- **Unknown message variants** are skipped, and the stream carries on. A
+  malformed message is not skipped: the decoder reports it and the caller
+  closes with `10 InternalError`.
+- **Media headers** are read through `header_len`, so older readers ignore
+  appended fields. A `header_len` below the known length is malformed.
+- **Never** reuse or renumber an index, reorder header fields, or change a
+  field's type. Add a message or an appended field instead.
+
+## Receive limits
+
+Enforced by `ruda_proto::RecvLimits`, which transports call on every incoming
+item. Sizes count a whole uni stream.
+
+| Item                         | Limit             |
+| ---------------------------- | ----------------- |
+| Control message body         | 16 KiB            |
+| Avatar stream                | 64 KiB            |
+| Video frame stream           | 4 MiB             |
+| Concurrent incoming uni streams | 32             |
+| Datagram                     | 1200 bytes        |
+
+A breach drops the item. After 8 breaches on one connection (`CLOSE_AFTER_BREACHES`)
+the connection closes with `10 InternalError`. An oversize or malformed control
+message poisons the control decoder, and the driver closes with
+`10 InternalError` at once. Unknown stream types pass the limits and are
+ignored by the reader.
+
+## Keeping the contract
+
+- `tests/golden.rs`: golden bytes for every control message, the video
+  frame, the invite text, and the index of every message. Never edit a vector
+  to make it pass.
+- `tests/frozen/proto_1_0.rs`: a frozen copy of the last released minor's
+  wire types. `tests/frozen_compat.rs` runs the current build against it in
+  both directions, including a handshake. When a release bumps the minor,
+  copy the released types to `tests/frozen/proto_1_<n>.rs` and keep the older
+  copies running.
+- `tests/tolerance.rs`: unknown fields and variants from a newer minor.
+- `tests/hostile_input.rs`: random bytes never panic a decoder.
+- `crates/ruda-proto/fuzz`: `cargo-fuzz` targets for every decoder
+  (`control_frames`, `video_frame`, `invite`, `recv_limits`, `varint`). The
+  `fuzz` workflow runs each for two minutes every night. Locally:
+  `cd crates/ruda-proto && cargo +nightly fuzz run control_frames`.
+- `ruda-transport/tests/iroh.rs`: a real iroh `Incompatible` refusal and the
+  receive limits over a live connection.
