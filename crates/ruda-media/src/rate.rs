@@ -1,0 +1,400 @@
+//! Delay-based rate control. Sans-IO: the caller passes the time.
+//!
+//! Each Viewer's Feedback gives, per frame, when it arrived on the Viewer's
+//! clock; the Sharer knows when it sent it. The change in one-way delay
+//! between consecutive frames feeds a GCC-style trendline: a rising queue
+//! is over-use and cuts that Viewer's estimate to 85% of what it received;
+//! otherwise the estimate ramps up. The encoder runs at the slowest
+//! subscribed Viewer's estimate, capped by the preset target and held at
+//! the floor; below the floor is the layer policy's business. Only the
+//! bitrate changes: never fps, resolution or keyframes.
+
+use ruda_proto::{EndpointId, Feedback, Preset};
+use ruda_transport::{Path, Stats};
+use std::collections::{BTreeMap, VecDeque};
+use std::time::Duration;
+
+/// Lowest bitrate a Quality Preset keeps before the layer policy steps in.
+pub fn preset_floor(preset: Preset) -> u32 {
+    match preset {
+        Preset::Smooth => 3_000_000,
+        Preset::Balanced => 1_500_000,
+        Preset::Light => 500_000,
+        Preset::Custom => crate::preset_bitrate(preset) / 100 * 35,
+    }
+}
+
+/// Sent frames remembered per Viewer, to match Feedback against.
+const SENT_MEMORY: usize = 256;
+/// Delay samples in the trendline window.
+const TREND_WINDOW: usize = 20;
+/// Weight of the previous value when smoothing accumulated delay.
+const SMOOTHING: f64 = 0.9;
+/// Scales the trendline slope into milliseconds, as in GCC.
+const TREND_GAIN: f64 = 4.0;
+/// Receive rate is measured over this much arrival time.
+const RATE_WINDOW_MS: f64 = 500.0;
+/// Share of the received rate an over-used path is cut to.
+const BACKOFF: f64 = 0.85;
+/// Growth per second far from, and near, the last cut.
+const FAST_RAMP: f64 = 1.5;
+const SLOW_RAMP: f64 = 1.08;
+/// No estimate goes lower than this.
+const MIN_ESTIMATE: f64 = 50_000.0;
+/// After a cut, the queue gets this long (or two RTTs) to drain.
+const MIN_HOLD: Duration = Duration::from_millis(300);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Signal {
+    Normal,
+    Overuse,
+    Underuse,
+}
+
+/// GCC's trendline over-use detector with an adaptive threshold.
+#[derive(Debug)]
+struct Detector {
+    prev: Option<(f64, f64)>,
+    first_recv_ms: Option<f64>,
+    acc_ms: f64,
+    smoothed_ms: f64,
+    samples: VecDeque<(f64, f64)>,
+    deltas: u32,
+    threshold_ms: f64,
+    last_sample_ms: Option<f64>,
+    overuse_ms: f64,
+    overuse_count: u32,
+    prev_trend: f64,
+    signal: Signal,
+}
+
+impl Detector {
+    fn new() -> Self {
+        Detector {
+            prev: None,
+            first_recv_ms: None,
+            acc_ms: 0.0,
+            smoothed_ms: 0.0,
+            samples: VecDeque::new(),
+            deltas: 0,
+            threshold_ms: 12.5,
+            last_sample_ms: None,
+            overuse_ms: 0.0,
+            overuse_count: 0,
+            prev_trend: 0.0,
+            signal: Signal::Normal,
+        }
+    }
+
+    /// One frame: sent at `send_ms` (Sharer clock), arrived at `recv_ms`
+    /// (Viewer clock).
+    fn frame(&mut self, send_ms: f64, recv_ms: f64) {
+        let Some((prev_send, prev_recv)) = self.prev else {
+            self.prev = Some((send_ms, recv_ms));
+            self.first_recv_ms = Some(recv_ms);
+            return;
+        };
+        if send_ms <= prev_send || recv_ms < prev_recv {
+            return;
+        }
+        self.prev = Some((send_ms, recv_ms));
+        let gradient = (recv_ms - prev_recv) - (send_ms - prev_send);
+        self.deltas = self.deltas.saturating_add(1);
+        self.acc_ms += gradient;
+        self.smoothed_ms = SMOOTHING * self.smoothed_ms + (1.0 - SMOOTHING) * self.acc_ms;
+        let t = recv_ms - self.first_recv_ms.unwrap_or(recv_ms);
+        self.samples.push_back((t, self.smoothed_ms));
+        if self.samples.len() > TREND_WINDOW {
+            self.samples.pop_front();
+        }
+        let since = self
+            .last_sample_ms
+            .map_or(0.0, |last| (recv_ms - last).min(100.0));
+        self.last_sample_ms = Some(recv_ms);
+        if self.samples.len() < TREND_WINDOW {
+            return;
+        }
+        let trend = f64::from(self.deltas.min(60)) * slope(&self.samples) * TREND_GAIN;
+        self.detect(trend, since);
+        self.adapt(trend, since);
+    }
+
+    fn detect(&mut self, trend: f64, since: f64) {
+        if trend > self.threshold_ms {
+            self.overuse_ms += since;
+            self.overuse_count += 1;
+            if self.overuse_ms > 10.0 && self.overuse_count > 1 && trend >= self.prev_trend {
+                self.overuse_ms = 0.0;
+                self.overuse_count = 0;
+                self.signal = Signal::Overuse;
+            }
+        } else {
+            self.overuse_ms = 0.0;
+            self.overuse_count = 0;
+            self.signal = if trend < -self.threshold_ms {
+                Signal::Underuse
+            } else {
+                Signal::Normal
+            };
+        }
+        self.prev_trend = trend;
+    }
+
+    fn adapt(&mut self, trend: f64, since: f64) {
+        let size = trend.abs();
+        if size > self.threshold_ms + 15.0 {
+            return;
+        }
+        let k = if size < self.threshold_ms {
+            0.039
+        } else {
+            0.0087
+        };
+        self.threshold_ms =
+            (self.threshold_ms + k * (size - self.threshold_ms) * since).clamp(6.0, 600.0);
+    }
+}
+
+/// Least-squares slope of `(x, y)` points; 0 when undefined.
+fn slope(points: &VecDeque<(f64, f64)>) -> f64 {
+    let n = points.len() as f64;
+    let (sx, sy) = points
+        .iter()
+        .fold((0.0, 0.0), |(sx, sy), (x, y)| (sx + x, sy + y));
+    let (mx, my) = (sx / n, sy / n);
+    let (num, den) = points.iter().fold((0.0, 0.0), |(num, den), (x, y)| {
+        (num + (x - mx) * (y - my), den + (x - mx) * (x - mx))
+    });
+    if den > 0.0 && (num / den).is_finite() {
+        num / den
+    } else {
+        0.0
+    }
+}
+
+/// One Viewer's estimate and what it was derived from.
+#[derive(Debug)]
+struct ViewerRate {
+    estimate: f64,
+    detector: Detector,
+    sent: VecDeque<(u64, Duration)>,
+    last_seq: Option<u32>,
+    /// Arrivals in the receive-rate window: (Viewer ms, bytes).
+    arrivals: VecDeque<(f64, u32)>,
+    last_update: Option<Duration>,
+    last_cut: Option<f64>,
+    hold_until: Duration,
+    rtt: Duration,
+    path: Option<Path>,
+    resets: Option<u64>,
+    stalls: u64,
+}
+
+impl ViewerRate {
+    fn new(estimate: f64) -> Self {
+        ViewerRate {
+            estimate,
+            detector: Detector::new(),
+            sent: VecDeque::new(),
+            last_seq: None,
+            arrivals: VecDeque::new(),
+            last_update: None,
+            last_cut: None,
+            hold_until: Duration::ZERO,
+            rtt: Duration::ZERO,
+            path: None,
+            resets: None,
+            stalls: 0,
+        }
+    }
+
+    /// Restarts at `floor` on a new path: nothing measured on the old one
+    /// says anything about it.
+    fn restart(&mut self, floor: f64, now: Duration) {
+        self.estimate = floor;
+        self.detector = Detector::new();
+        self.arrivals.clear();
+        self.last_cut = None;
+        self.last_update = Some(now);
+        self.hold_until = now;
+    }
+
+    /// Bits per second the Viewer received over the rate window.
+    fn received_bps(&self) -> Option<f64> {
+        let (first, _) = *self.arrivals.front()?;
+        let (last, _) = *self.arrivals.back()?;
+        let span = last - first;
+        if span < 100.0 {
+            return None;
+        }
+        let bytes: f64 = self
+            .arrivals
+            .iter()
+            .skip(1)
+            .map(|(_, b)| f64::from(*b))
+            .sum();
+        Some(bytes * 8.0 * 1000.0 / span)
+    }
+
+    fn cut(&mut self, now: Duration) {
+        let received = self.received_bps().unwrap_or(self.estimate);
+        self.estimate = self.estimate.min(BACKOFF * received);
+        self.last_cut = Some(self.estimate);
+        self.hold_until = now + MIN_HOLD.max(self.rtt * 2);
+    }
+
+    fn update(&mut self, now: Duration) {
+        let dt = self
+            .last_update
+            .map_or(Duration::ZERO, |last| now.saturating_sub(last))
+            .min(Duration::from_secs(1));
+        self.last_update = Some(now);
+        if now < self.hold_until {
+            return;
+        }
+        match self.detector.signal {
+            Signal::Overuse => self.cut(now),
+            Signal::Underuse => {}
+            Signal::Normal => {
+                let near = self.last_cut.is_some_and(|c| self.estimate <= c * 1.2);
+                let ramp = if near { SLOW_RAMP } else { FAST_RAMP };
+                self.estimate *= ramp.powf(dt.as_secs_f64());
+            }
+        }
+    }
+}
+
+/// Picks the encoder bitrate of one Share from its Viewers' paths.
+#[derive(Debug)]
+pub struct RateController {
+    target: u32,
+    floor: u32,
+    viewers: BTreeMap<EndpointId, ViewerRate>,
+}
+
+impl RateController {
+    /// `target` is the preset's bitrate; the encoder never goes below
+    /// `floor`.
+    pub fn new(target: u32, floor: u32) -> Self {
+        RateController {
+            target,
+            floor: floor.min(target),
+            viewers: BTreeMap::new(),
+        }
+    }
+
+    pub fn for_preset(preset: Preset) -> Self {
+        Self::new(crate::preset_bitrate(preset), preset_floor(preset))
+    }
+
+    pub fn target(&self) -> u32 {
+        self.target
+    }
+
+    pub fn floor(&self) -> u32 {
+        self.floor
+    }
+
+    /// A new Viewer starts at the target and backs off if its path can't
+    /// carry it.
+    pub fn add_viewer(&mut self, viewer: EndpointId) {
+        let target = f64::from(self.target);
+        self.viewers
+            .entry(viewer)
+            .or_insert_with(|| ViewerRate::new(target));
+    }
+
+    pub fn remove_viewer(&mut self, viewer: EndpointId) {
+        self.viewers.remove(&viewer);
+    }
+
+    /// A frame of `bytes` went to `viewer` at `now`.
+    pub fn on_sent(&mut self, viewer: EndpointId, frame_id: u64, _bytes: usize, now: Duration) {
+        if let Some(v) = self.viewers.get_mut(&viewer) {
+            v.sent.push_back((frame_id, now));
+            if v.sent.len() > SENT_MEMORY {
+                v.sent.pop_front();
+            }
+        }
+    }
+
+    pub fn on_feedback(&mut self, viewer: EndpointId, now: Duration, fb: &Feedback) {
+        let Some(v) = self.viewers.get_mut(&viewer) else {
+            return;
+        };
+        if v.last_seq
+            .is_some_and(|last| fb.seq.wrapping_sub(last) as i32 <= 0)
+        {
+            return;
+        }
+        v.last_seq = Some(fb.seq);
+        v.stalls += u64::from(fb.stalls);
+        for f in &fb.frames {
+            let Some(&(_, sent)) = v.sent.iter().find(|(id, _)| *id == f.frame_id) else {
+                continue;
+            };
+            let recv_ms = f.last_recv_us as f64 / 1000.0;
+            v.detector.frame(sent.as_secs_f64() * 1000.0, recv_ms);
+            v.arrivals.push_back((recv_ms, f.bytes));
+            while v
+                .arrivals
+                .front()
+                .is_some_and(|(t, _)| *t < recv_ms - RATE_WINDOW_MS || *t > recv_ms)
+            {
+                v.arrivals.pop_front();
+            }
+        }
+        v.update(now);
+        self.clamp(viewer);
+    }
+
+    /// The Viewer's connection stats: RTT, deadline resets and path.
+    pub fn on_stats(&mut self, viewer: EndpointId, now: Duration, stats: &Stats) {
+        let floor = f64::from(self.floor);
+        let Some(v) = self.viewers.get_mut(&viewer) else {
+            return;
+        };
+        v.rtt = stats.rtt;
+        if v.path.is_some_and(|p| p != stats.path) {
+            v.restart(floor, now);
+        }
+        v.path = Some(stats.path);
+        if v.resets.is_some_and(|r| stats.resets > r) && now >= v.hold_until {
+            v.cut(now);
+        }
+        v.resets = Some(stats.resets);
+        self.clamp(viewer);
+    }
+
+    fn clamp(&mut self, viewer: EndpointId) {
+        let target = f64::from(self.target);
+        if let Some(v) = self.viewers.get_mut(&viewer) {
+            v.estimate = if v.estimate.is_nan() {
+                target
+            } else {
+                v.estimate.clamp(MIN_ESTIMATE.min(target), target)
+            };
+        }
+    }
+
+    /// A Viewer's delay-based estimate, in bits per second.
+    pub fn estimate(&self, viewer: EndpointId) -> Option<u32> {
+        self.viewers.get(&viewer).map(|v| v.estimate as u32)
+    }
+
+    /// Stalls a Viewer has reported so far.
+    pub fn stalls(&self, viewer: EndpointId) -> Option<u64> {
+        self.viewers.get(&viewer).map(|v| v.stalls)
+    }
+
+    /// The encoder bitrate: the slowest Viewer's estimate, between the
+    /// floor and the target.
+    pub fn bitrate(&self) -> u32 {
+        self.viewers
+            .values()
+            .map(|v| v.estimate as u32)
+            .min()
+            .unwrap_or(self.target)
+            .clamp(self.floor, self.target)
+    }
+}

@@ -7,14 +7,17 @@
 //! how the deterministic simulation drives it. [`MediaEngine::threaded`]
 //! is the app's: capture, encode and each decode get their own threads.
 
+use crate::RateController;
 use crate::share::{Clock, Notify, Share, ShareHandle, ShareThreads};
 use crate::viewer::{Outgoing, ReceiverThread, ShareReceiver, ViewerSender, Wake};
 use crate::{Error, Slot, StallWatch, Tile};
 use ruda_capture::{Capture, GpuFrame};
 use ruda_codec::{Decoder, Encoder};
 use ruda_proto::{
-    EndpointId, KeyframeReason, Preset, ShareId, ShareState, ShareStatus, decode_video_frame,
+    DATAGRAM_FEEDBACK, EndpointId, Feedback, FrameReport, KeyframeReason, Preset, ShareId,
+    ShareState, ShareStatus, decode_feedback, decode_video_frame, encode_feedback,
 };
+use ruda_transport::Stats;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 use std::time::Duration;
@@ -47,8 +50,11 @@ impl Backend for FakeBackend {
         )))
     }
 
-    fn encoder(&mut self, _: Preset, _: (u32, u32)) -> Result<Self::Encoder, Error> {
-        Ok(Default::default())
+    /// Frames are padded to the preset's bitrate, so links feel it.
+    fn encoder(&mut self, preset: Preset, size: (u32, u32)) -> Result<Self::Encoder, Error> {
+        Ok(ruda_codec::fake::FakeEncoder::new(crate::encode_config(
+            preset, size,
+        )))
     }
 
     fn decoder(&mut self) -> Result<Self::Decoder, Error> {
@@ -106,6 +112,22 @@ impl Backend for NoMedia {
     fn decoder(&mut self) -> Result<Unavailable, Error> {
         Err(ruda_codec::Error::NoHardware.into())
     }
+}
+
+/// A watching Viewer sends its Sharer Feedback this often.
+pub const FEEDBACK_INTERVAL: Duration = Duration::from_millis(50);
+/// No frame for this long counts as one stall in the Feedback.
+pub const STALL_GAP: Duration = Duration::from_millis(250);
+
+/// What a Viewer has seen of one watched Share since its last Feedback.
+#[derive(Default)]
+struct Report {
+    generation: u32,
+    seq: u32,
+    stalls: u16,
+    frames: Vec<FrameReport>,
+    last_arrival: Option<Duration>,
+    last_sent: Option<Duration>,
 }
 
 /// What media tells the Room.
@@ -172,6 +194,10 @@ pub struct MediaEngine<B: Backend> {
     receivers: BTreeMap<ShareId, Decode<B::Decoder>>,
     /// Stall UI per watched Share.
     stalls: BTreeMap<ShareId, StallWatch>,
+    /// Bitrate policy of the local Share.
+    rate: Option<RateController>,
+    /// Feedback owed to the Sharer of each watched Share.
+    reports: BTreeMap<ShareId, Report>,
     /// Slot waits of Shares and decodes already gone.
     past_wait: Duration,
     events: VecDeque<MediaEvent>,
@@ -186,6 +212,8 @@ impl<B: Backend> MediaEngine<B> {
             senders: BTreeMap::new(),
             receivers: BTreeMap::new(),
             stalls: BTreeMap::new(),
+            rate: None,
+            reports: BTreeMap::new(),
             past_wait: Duration::ZERO,
             events: VecDeque::new(),
         }
@@ -241,6 +269,7 @@ impl<B: Backend> MediaEngine<B> {
         let capture = self.backend.capture(preset)?;
         let encoder = self.backend.encoder(preset, capture.size())?;
         let share = Share::new(share_id, preset, capture, encoder);
+        self.rate = Some(RateController::for_preset(preset));
         self.events
             .push_back(MediaEvent::ShareState(share.handle().state()));
         self.share = Some(match &self.threads {
@@ -264,6 +293,7 @@ impl<B: Backend> MediaEngine<B> {
             threads.stop();
         }
         self.senders.clear();
+        self.rate = None;
         let mut state = handle.state();
         state.state = ShareStatus::Ended;
         self.events.push_back(MediaEvent::ShareState(state));
@@ -274,6 +304,10 @@ impl<B: Backend> MediaEngine<B> {
             let slot = handle.add_viewer(viewer);
             self.senders
                 .insert(viewer, ViewerSender::new(&handle, slot));
+            if let Some(rate) = &mut self.rate {
+                rate.add_viewer(viewer);
+            }
+            self.apply_rate();
         }
     }
 
@@ -281,6 +315,10 @@ impl<B: Backend> MediaEngine<B> {
         if let Some(handle) = self.own(share_id) {
             handle.remove_viewer(viewer);
             self.senders.remove(&viewer);
+            if let Some(rate) = &mut self.rate {
+                rate.remove_viewer(viewer);
+            }
+            self.apply_rate();
         }
     }
 
@@ -301,10 +339,82 @@ impl<B: Backend> MediaEngine<B> {
 
     /// The next frame for each Viewer, ready for its connection.
     pub fn outgoing(&mut self, now: Duration) -> Vec<(EndpointId, Outgoing)> {
-        self.senders
+        let out: Vec<_> = self
+            .senders
             .iter_mut()
             .filter_map(|(id, s)| s.poll(now).map(|out| (*id, out)))
-            .collect()
+            .collect();
+        if let Some(rate) = &mut self.rate {
+            for (viewer, o) in &out {
+                rate.on_sent(*viewer, o.frame_id, o.bytes.len(), now);
+            }
+        }
+        out
+    }
+
+    /// Takes one datagram from `from`. Feedback about the local Share
+    /// feeds its rate control; other datagrams are not media's.
+    pub fn receive_datagram(&mut self, now: Duration, from: EndpointId, bytes: &[u8]) {
+        if bytes.first() != Some(&DATAGRAM_FEEDBACK) {
+            return;
+        }
+        let Ok(fb) = decode_feedback(bytes) else {
+            return;
+        };
+        let Some(handle) = self.own(fb.share_id) else {
+            return;
+        };
+        if fb.generation != handle.state().generation {
+            return;
+        }
+        if let Some(rate) = &mut self.rate {
+            rate.on_feedback(from, now, &fb);
+        }
+        self.apply_rate();
+    }
+
+    /// The connection stats of the link to `peer`; they matter when it
+    /// watches the local Share.
+    pub fn link_stats(&mut self, now: Duration, peer: EndpointId, stats: Stats) {
+        if let Some(rate) = &mut self.rate {
+            rate.on_stats(peer, now, &stats);
+        }
+        self.apply_rate();
+    }
+
+    /// The local Share's rate control, if it is sharing.
+    pub fn rate(&self) -> Option<&RateController> {
+        self.rate.as_ref()
+    }
+
+    fn apply_rate(&self) {
+        if let (Some(rate), Some(handle)) = (&self.rate, self.share()) {
+            handle.set_bitrate(rate.bitrate());
+        }
+    }
+
+    /// Feedback datagrams due now, one per watched Share, for the caller
+    /// to send to that Share's Sharer.
+    pub fn poll_feedback(&mut self, now: Duration) -> Vec<(ShareId, Vec<u8>)> {
+        let mut out = Vec::new();
+        for (share_id, r) in &mut self.reports {
+            if r.last_sent
+                .is_some_and(|last| now < last + FEEDBACK_INTERVAL)
+            {
+                continue;
+            }
+            r.last_sent = Some(now);
+            r.seq = r.seq.wrapping_add(1);
+            let fb = Feedback {
+                share_id: *share_id,
+                generation: r.generation,
+                seq: r.seq,
+                stalls: std::mem::take(&mut r.stalls),
+                frames: std::mem::take(&mut r.frames),
+            };
+            out.push((*share_id, encode_feedback(&fb)));
+        }
+        out
     }
 
     /// Starts the one decode of a subscribed Share.
@@ -316,12 +426,14 @@ impl<B: Backend> MediaEngine<B> {
                 Some(threads) => Decode::Thread(receiver.spawn(threads.wake.clone())),
             };
             self.receivers.insert(share_id, decode);
+            self.reports.insert(share_id, Report::default());
         }
         Ok(())
     }
 
     pub fn unwatch(&mut self, share_id: ShareId) {
         self.stalls.remove(&share_id);
+        self.reports.remove(&share_id);
         if let Some(r) = self.receivers.remove(&share_id) {
             self.past_wait = self.past_wait.max(r.display().stats().max_wait);
         }
@@ -337,6 +449,24 @@ impl<B: Backend> MediaEngine<B> {
         let Ok((header, _)) = decode_video_frame(bytes) else {
             return;
         };
+        if let Some(r) = self.reports.get_mut(&header.share_id)
+            && header.generation >= r.generation
+        {
+            if r.last_arrival.is_some_and(|last| now >= last + STALL_GAP) {
+                r.stalls = r.stalls.saturating_add(1);
+            }
+            r.last_arrival = Some(now);
+            r.generation = header.generation;
+            let at = now.as_micros() as u64;
+            // The transport hands over whole frames: first and last byte
+            // arrive together as far as media can tell.
+            r.frames.push(FrameReport {
+                frame_id: header.frame_id,
+                bytes: bytes.len().min(u32::MAX as usize) as u32,
+                first_recv_us: at,
+                last_recv_us: at,
+            });
+        }
         match self.receivers.get_mut(&header.share_id) {
             Some(Decode::Inline(receiver)) => {
                 let errors = receiver.decode_errors();

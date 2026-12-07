@@ -86,6 +86,27 @@ anything invalid is dropped silently. The Room Owner's roster carries names and
 re-sends with a higher epoch when one changes. A `Profile` received directly
 overrides the roster's name. Avatars only travel on direct links.
 
+## Datagrams
+
+A datagram starts with a type byte.
+
+| Type | Datagram   |
+| ---- | ---------- |
+| 0    | audio (reserved) |
+| 1    | `Feedback` |
+| 2    | ping (reserved) |
+| 3    | pong (reserved) |
+
+`Feedback` goes from a Viewer to the Sharer about every 50 ms while
+subscribed. After the type comes a little-endian header led by
+`header_len: u8` (counting itself; `proto 1.0` writes 19): `share_id u64`,
+`generation u32`, `seq u32`, `stalls u16`. Then `count u8`, `entry_len u8`
+(`proto 1.0` writes 28) and `count` entries of `frame_id u64`, `bytes u32`,
+`first_recv_us u64`, `last_recv_us u64` on the Viewer's clock. Readers skip
+bytes past the fields they know in the header and in each entry. At most
+42 entries, so it fits one datagram. The Sharer's `RateController`
+(`ruda-media`) turns it into a delay-based estimate per Viewer.
+
 ## Close codes
 
 Sent as the QUIC application close code. No reason text travels.
@@ -144,7 +165,7 @@ ignored by the reader.
 ## Keeping the contract
 
 - `tests/golden.rs`: golden bytes for every control message, the video
-  frame, the invite text, and the index of every message. Never edit a vector
+  frame (`tests/feedback.rs` holds the `Feedback` datagram's), the invite text, and the index of every message. Never edit a vector
   to make it pass.
 - `tests/frozen/proto_1_0.rs`: a frozen copy of the last released minor's
   wire types. `tests/frozen_compat.rs` runs the current build against it in
@@ -154,7 +175,8 @@ ignored by the reader.
 - `tests/tolerance.rs`: unknown fields and variants from a newer minor.
 - `tests/hostile_input.rs`: random bytes never panic a decoder.
 - `crates/ruda-proto/fuzz`: `cargo-fuzz` targets for every decoder
-  (`control_frames`, `video_frame`, `invite`, `recv_limits`, `varint`, `avatar`). The
+  (`control_frames`, `video_frame`, `invite`, `recv_limits`, `varint`, `avatar`,
+  `feedback`). The
   `fuzz` workflow runs each for two minutes every night. Locally:
   `cd crates/ruda-proto && cargo +nightly fuzz run control_frames`.
 - `ruda-transport/tests/iroh.rs`: a real iroh `Incompatible` refusal and the

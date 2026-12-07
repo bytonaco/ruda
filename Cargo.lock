@@ -6376,6 +6376,7 @@ dependencies = [
 name = "ruda-media"
 version = "0.1.0"
 dependencies = [
+ "proptest",
  "ruda-capture",
  "ruda-codec",
  "ruda-media",
@@ -6420,6 +6421,7 @@ version = "0.1.0"
 dependencies = [
  "iroh",
  "keyring",
+ "noq-proto",
  "ruda-proto",
  "ruda-room",
  "ruda-transport",

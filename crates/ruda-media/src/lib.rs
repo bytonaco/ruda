@@ -9,6 +9,7 @@ mod engine;
 mod keyframe;
 #[cfg(target_os = "macos")]
 mod native;
+mod rate;
 mod share;
 mod slot;
 mod stall;
@@ -16,13 +17,17 @@ mod viewer;
 
 #[cfg(feature = "fake")]
 pub use engine::FakeBackend;
-pub use engine::{Backend, MediaEngine, MediaEvent, NoMedia, Unavailable};
+pub use engine::{
+    Backend, FEEDBACK_INTERVAL, MediaEngine, MediaEvent, NoMedia, STALL_GAP, Unavailable,
+};
 pub use keyframe::{KEYFRAME_MERGE, KeyframeGate};
 #[cfg(target_os = "macos")]
 pub use native::NativeBackend;
+pub use rate::{RateController, preset_floor};
 pub use ruda_capture::GpuFrame;
 pub use share::{
-    Clock, Notify, Share, ShareHandle, ShareThreads, ViewerSlot, encode_config, preset_fps,
+    Clock, Notify, Share, ShareHandle, ShareThreads, ViewerSlot, encode_config, preset_bitrate,
+    preset_fps,
 };
 pub use slot::{Slot, SlotStats};
 pub use stall::{STALL_UI_AFTER, StallWatch, Tile};
