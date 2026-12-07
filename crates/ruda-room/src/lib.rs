@@ -4,10 +4,12 @@
 //! here reads a clock, a socket or a random number generator.
 
 mod joiner;
+mod member;
 mod owner;
 mod shares;
 
 pub use joiner::{JoinEnd, JoinEvent, JoinState, Joiner};
+pub use member::{Member, MemberConfig, MemberEvent};
 pub use owner::{OwnerConfig, OwnerEvent, OwnerRoom};
 pub use shares::{MediaCommand, ShareError, ShareEvent, Shares};
 

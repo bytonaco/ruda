@@ -446,3 +446,20 @@ fn joiner_cancel_hangs_up() {
     );
     assert_eq!(j.state(), &JoinState::Ended(JoinEnd::Cancelled));
 }
+
+#[test]
+fn owner_refuses_mesh_hello() {
+    let mut room = owner();
+    let OwnerEvent::Hello { from, mut hello } = knock(1) else {
+        unreachable!()
+    };
+    hello.kind = HelloKind::Mesh { roster_epoch: 1 };
+    room.handle(at(0), OwnerEvent::Hello { from, hello });
+    assert_eq!(
+        drain(&mut room),
+        [Command::Close {
+            to: peer(1),
+            code: CloseCode::Refused
+        }]
+    );
+}

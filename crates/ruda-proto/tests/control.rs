@@ -164,6 +164,20 @@ fn unknown_trailing_fields_are_skipped() {
     let ControlMessage::Hello(h) = &msgs[0] else {
         panic!("not hello")
     };
-    let HelloKind::Knock { profile, .. } = &h.kind;
+    let HelloKind::Knock { profile, .. } = &h.kind else {
+        panic!("not a knock")
+    };
     assert_eq!(profile.name, "Ana");
+}
+
+#[test]
+fn mesh_hello_carries_the_roster_epoch() {
+    let mesh = Hello {
+        kind: HelloKind::Mesh { roster_epoch: 5 },
+        ..hello()
+    };
+    let bytes = encode_frame(&ControlMessage::Hello(mesh.clone()));
+    // Index 1 is kept for `Resume`: Mesh is variant 2.
+    assert!(bytes.ends_with(&[0x82, 0x02, 0x81, 0x05]), "{bytes:02x?}");
+    assert_eq!(decode_all(&bytes), vec![ControlMessage::Hello(mesh)]);
 }

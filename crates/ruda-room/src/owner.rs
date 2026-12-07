@@ -135,7 +135,12 @@ impl OwnerRoom {
         let HelloKind::Knock {
             invite_token,
             profile,
-        } = hello.kind;
+        } = hello.kind
+        else {
+            // Members never dial the Room Owner: they reach it by knocking.
+            self.commands.push_back(close(CloseCode::Refused));
+            return;
+        };
         if let Compat::Incompatible { .. } = negotiate(PROTO, hello.proto) {
             self.commands.push_back(Command::Send {
                 to: from.id,

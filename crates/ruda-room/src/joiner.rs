@@ -1,7 +1,7 @@
-use crate::Command;
+use crate::{Command, MAX_MEMBERS, Member, MemberConfig, MemberEvent};
 use ruda_proto::{
     Caps, CloseCode, ControlMessage, EndpointId, Hello, HelloKind, Incompatible, Invite, PROTO,
-    Profile, Roster,
+    Profile, RoomId, Roster,
 };
 use std::collections::VecDeque;
 
@@ -41,7 +41,13 @@ pub enum JoinEnd {
 /// A Peer knocking on a Room with an Invite.
 pub struct Joiner {
     owner: EndpointId,
+    room_id: RoomId,
+    app_version: String,
+    caps: Caps,
     state: JoinState,
+    /// Hellos from other Peers before admission, for the Member to answer.
+    early: Vec<(EndpointId, Hello)>,
+    member_taken: bool,
     commands: VecDeque<Command>,
     incompatible: Option<Incompatible>,
 }
@@ -49,9 +55,10 @@ pub struct Joiner {
 impl Joiner {
     pub fn new(invite: Invite, profile: Profile, app_version: String, caps: Caps) -> Self {
         let owner = invite.owner;
+        let room_id = invite.room_id;
         let hello = Hello {
             proto: PROTO,
-            app_version,
+            app_version: app_version.clone(),
             caps,
             room_id: invite.room_id,
             kind: HelloKind::Knock {
@@ -61,7 +68,12 @@ impl Joiner {
         };
         Joiner {
             owner,
+            room_id,
+            app_version,
+            caps,
             state: JoinState::Knocking,
+            early: Vec::new(),
+            member_taken: false,
             incompatible: None,
             commands: VecDeque::from([
                 Command::Connect {
@@ -90,6 +102,33 @@ impl Joiner {
         self.commands.pop_front()
     }
 
+    /// Once admitted, the Member that keeps this Peer's mesh links,
+    /// handed out once. `id` is this Peer's own EndpointId.
+    pub fn take_member(&mut self, id: EndpointId) -> Option<Member> {
+        let JoinState::Admitted(roster) = &self.state else {
+            return None;
+        };
+        if self.member_taken {
+            return None;
+        }
+        self.member_taken = true;
+        let config = MemberConfig {
+            id,
+            owner: self.owner,
+            room_id: self.room_id,
+            app_version: self.app_version.clone(),
+            caps: self.caps,
+        };
+        let mut member = Member::new(config, roster.clone());
+        for (from, hello) in self.early.drain(..) {
+            member.handle(MemberEvent::Received {
+                from,
+                msg: ControlMessage::Hello(hello),
+            });
+        }
+        Some(member)
+    }
+
     fn knocking(&self) -> bool {
         matches!(self.state, JoinState::Knocking | JoinState::Waiting)
     }
@@ -99,9 +138,20 @@ impl Joiner {
             return;
         }
         match event {
+            // A Member that saw us in a newer roster dialed early.
+            JoinEvent::Received {
+                from,
+                msg: ControlMessage::Hello(hello),
+            } if from != self.owner => {
+                if self.early.len() < MAX_MEMBERS {
+                    self.early.push((from, hello));
+                }
+            }
             // Only the Room Owner's link speaks for the Room.
-            JoinEvent::Received { from, .. } | JoinEvent::Closed { from, .. }
-                if from != self.owner => {}
+            JoinEvent::Received { from, .. } if from != self.owner => {}
+            JoinEvent::Closed { from, .. } if from != self.owner => {
+                self.early.retain(|(id, _)| *id != from);
+            }
             JoinEvent::Received { msg, .. } => match msg {
                 ControlMessage::Welcome(_) => self.state = JoinState::Waiting,
                 ControlMessage::Admitted(a) => self.state = JoinState::Admitted(a.roster),
