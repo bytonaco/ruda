@@ -4,7 +4,7 @@
 //! main thread keeps the latest in a [`RoomStore`] entity and sends
 //! [`Intent`]s back. Times are offsets from the driver's origin `Instant`.
 
-use ruda_proto::{EndpointId, Invite};
+use ruda_proto::{CloseCode, EndpointId, Invite};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -19,6 +19,10 @@ pub enum Intent {
     },
     Admit(EndpointId),
     Deny(EndpointId),
+    /// Room Owner: remove a Member from the Room.
+    Remove(EndpointId),
+    /// Room Owner: replace the Invite; the old one stops working.
+    ResetInvite,
     /// Cancel a knock, leave or end the Room, or dismiss a join outcome.
     Leave,
 }
@@ -67,6 +71,29 @@ pub enum JoinOutcome {
     Unreachable,
     Incompatible,
     RoomEnded,
+    /// The Room Owner removed this Member.
+    Removed,
+    /// The Invite is wrong, reset or no longer usable.
+    Refused,
+}
+
+impl JoinOutcome {
+    /// The end message a close code stands for; only codes are on the wire.
+    pub fn from_close(code: CloseCode) -> Self {
+        match code {
+            CloseCode::Declined => JoinOutcome::Declined,
+            CloseCode::RoomFull => JoinOutcome::RoomFull,
+            CloseCode::AdmissionTimeout => JoinOutcome::TimedOut,
+            CloseCode::ProtocolIncompatible => JoinOutcome::Incompatible,
+            CloseCode::RoomEnded => JoinOutcome::RoomEnded,
+            CloseCode::Removed => JoinOutcome::Removed,
+            CloseCode::Refused => JoinOutcome::Refused,
+            CloseCode::Leave
+            | CloseCode::DroppedAfterGrace
+            | CloseCode::Superseded
+            | CloseCode::InternalError => JoinOutcome::Unreachable,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -75,6 +102,8 @@ pub struct RoomView {
     pub owner: bool,
     /// Member names, Room Owner first.
     pub members: Vec<String>,
+    /// The EndpointId of each entry of `members`.
+    pub member_ids: Vec<EndpointId>,
     pub invite: String,
     /// Pending join requests, oldest first. Only the Room Owner has any.
     pub requests: Vec<JoinRequest>,
