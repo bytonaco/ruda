@@ -3,10 +3,11 @@
 use proptest::prelude::*;
 use ruda_proto::{
     Admitted, Caps, ControlMessage, EndpointId, Hello, HelloKind, InviteToken, PROTO, Profile,
-    RoomId, Roster,
+    RoomId, Roster, RosterEntry, Welcome,
 };
 use ruda_room::{
-    Command, JoinEvent, JoinState, Joiner, MAX_MEMBERS, OwnerConfig, OwnerEvent, OwnerRoom, Remote,
+    Command, JoinEvent, JoinState, Joiner, MAX_MEMBERS, Member, MemberConfig, MemberEvent,
+    OwnerConfig, OwnerEvent, OwnerRoom, Remote,
 };
 use std::collections::BTreeSet;
 use std::time::Duration;
@@ -153,6 +154,114 @@ proptest! {
                     &JoinState::Admitted(Roster { epoch: p as u64, members: vec![] })
                 ),
                 _ => prop_assert_eq!(joiner.state(), &JoinState::Knocking),
+            }
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+enum MeshOp {
+    /// A roster snapshot: sender, epoch, Member ids.
+    Roster(u8, u64, Vec<u8>),
+    Hello(u8, u64),
+    Welcome(u8),
+    Close(u8),
+}
+
+fn mesh_op() -> impl Strategy<Value = MeshOp> {
+    let peer = 0u8..14;
+    prop_oneof![
+        3 => (prop::bool::weighted(0.8), 0u64..30, prop::collection::vec(1u8..14, 0..11))
+            .prop_map(|(owner, epoch, ids)| MeshOp::Roster(if owner { 0 } else { 3 }, epoch, ids)),
+        3 => (peer.clone(), 0u64..30).prop_map(|(p, e)| MeshOp::Hello(p, e)),
+        1 => peer.clone().prop_map(MeshOp::Welcome),
+        1 => peer.prop_map(MeshOp::Close),
+    ]
+}
+
+fn roster_of(epoch: u64, ids: &[u8]) -> Roster {
+    let mut seen = BTreeSet::new();
+    Roster {
+        epoch,
+        members: std::iter::once(0)
+            .chain(ids.iter().copied())
+            .filter(|n| seen.insert(*n))
+            .map(|n| RosterEntry {
+                endpoint_id: id(n),
+                relay_url: "mem://r".into(),
+                name: "x".into(),
+            })
+            .collect(),
+    }
+}
+
+proptest! {
+    #[test]
+    fn member_trusts_only_the_owners_latest_roster(
+        ops in prop::collection::vec(mesh_op(), 0..120),
+    ) {
+        const ME: u8 = 7;
+        let mut member = Member::new(
+            MemberConfig {
+                id: id(ME),
+                owner: OWNER,
+                room_id: ROOM,
+                app_version: "0.1.0".into(),
+                caps: Caps::empty(),
+            },
+            roster_of(1, &[ME]),
+        );
+        let mut accepted = member.roster().clone();
+        for op in ops {
+            let event = match op.clone() {
+                MeshOp::Roster(from, epoch, ids) => MemberEvent::Received {
+                    from: id(from),
+                    msg: ControlMessage::Roster(roster_of(epoch, &ids)),
+                },
+                MeshOp::Hello(from, epoch) => MemberEvent::Received {
+                    from: id(from),
+                    msg: ControlMessage::Hello(Hello {
+                        kind: HelloKind::Mesh { roster_epoch: epoch },
+                        ..hello(TOKEN)
+                    }),
+                },
+                MeshOp::Welcome(from) => MemberEvent::Received {
+                    from: id(from),
+                    msg: ControlMessage::Welcome(Welcome {
+                        proto: PROTO,
+                        app_version: "0.1.0".into(),
+                        caps: Caps::empty(),
+                    }),
+                },
+                MeshOp::Close(from) => MemberEvent::Closed { from: id(from) },
+            };
+            member.handle(event);
+
+            if let MeshOp::Roster(0, epoch, ids) = &op {
+                let roster = roster_of(*epoch, ids);
+                if *epoch > accepted.epoch && roster.members.len() <= MAX_MEMBERS {
+                    accepted = roster;
+                }
+            }
+            prop_assert_eq!(member.roster(), &accepted, "only the Owner's newer, capped roster counts");
+
+            let listed = |p: EndpointId| {
+                p != OWNER && p != id(ME) && accepted.members.iter().any(|m| m.endpoint_id == p)
+            };
+            while let Some(cmd) = member.poll_command() {
+                match cmd {
+                    Command::Connect { to, .. } => {
+                        prop_assert!(listed(to));
+                        prop_assert!(to > id(ME), "the smaller EndpointId dials");
+                    }
+                    Command::Send { to, msg: ControlMessage::Welcome(_) } => {
+                        prop_assert!(listed(to));
+                    }
+                    _ => {}
+                }
+            }
+            for p in member.connected() {
+                prop_assert!(listed(p), "linked to a Peer outside the roster");
             }
         }
     }
