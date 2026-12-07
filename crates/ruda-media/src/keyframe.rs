@@ -1,0 +1,44 @@
+use std::time::Duration;
+
+/// Shortest gap between two requested IDRs.
+pub const KEYFRAME_MERGE: Duration = Duration::from_millis(500);
+
+/// Decides which frames are IDRs. The first frame always is; later
+/// requests (subscribe, loss, stall) merge into at most one IDR per
+/// [`KEYFRAME_MERGE`]. Sans-IO: the caller passes the time.
+#[derive(Debug)]
+pub struct KeyframeGate {
+    pending: bool,
+    last: Option<Duration>,
+}
+
+impl Default for KeyframeGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl KeyframeGate {
+    pub fn new() -> Self {
+        KeyframeGate {
+            pending: true,
+            last: None,
+        }
+    }
+
+    /// Asks for an IDR as soon as the merge window allows.
+    pub fn request(&mut self) {
+        self.pending = true;
+    }
+
+    /// Whether the frame encoded at `now` must be an IDR.
+    pub fn take(&mut self, now: Duration) -> bool {
+        let open = self.last.is_none_or(|last| now >= last + KEYFRAME_MERGE);
+        if self.pending && open {
+            self.pending = false;
+            self.last = Some(now);
+            return true;
+        }
+        false
+    }
+}
