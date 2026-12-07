@@ -22,6 +22,8 @@ allow = [
   "CC0-1.0",
   # minicbor (control-message codec, required by the wire spec).
   "BlueOak-1.0.0",
+  # webpki-roots (Mozilla CA root data, pulled in by iroh's relay TLS).
+  "CDLA-Permissive-2.0",
 ]
 # LGPL (and any other license not listed) is rejected.
 

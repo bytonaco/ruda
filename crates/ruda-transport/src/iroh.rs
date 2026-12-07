@@ -1,0 +1,562 @@
+//! The transport on iroh (ADR 0001).
+//!
+//! Every [`Connection`] call is non-blocking: it reads shared state or hands
+//! work to tasks on the tokio runtime the transport was created on.
+//!
+//! Per connection: the dialer opens one bi stream for control; each frame
+//! goes on its own prioritised uni stream, reset when superseded or past its
+//! deadline; audio goes as datagrams.
+
+use crate::identity::DeviceIdentity;
+use crate::{CloseReason, Connection, Error, FrameId, Path, PeerId, Priority, Stats, Transport};
+use ::iroh::address_lookup::AddrFilter;
+use ::iroh::endpoint::{
+    ConnectionError, PortmapperConfig, RecvStream, SendStream, VarInt, presets,
+};
+use ::iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, TransportAddr};
+use ruda_proto::CloseCode;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::runtime::Handle;
+use tokio::sync::{mpsc, oneshot, watch};
+
+/// The one ALPN Rudá speaks.
+pub const ALPN: &[u8] = b"ruda";
+
+/// Largest frame a Peer accepts.
+const MAX_FRAME: usize = 64 << 20;
+/// How long a closing side waits for its control bytes to be acknowledged.
+const CLOSE_FLUSH: Duration = Duration::from_secs(2);
+/// How long a closed connection waits for control bytes still being read.
+const CLOSE_DRAIN: Duration = Duration::from_secs(1);
+/// Control goes before every frame.
+const CONTROL_PRIORITY: i32 = 16;
+
+/// Converts an iroh EndpointId to a [`PeerId`].
+pub fn peer_id(id: ::iroh::EndpointId) -> PeerId {
+    PeerId(*id.as_bytes())
+}
+
+/// Converts a [`PeerId`] to an iroh EndpointId; `None` if the bytes are not
+/// a valid public key.
+pub fn endpoint_id(id: PeerId) -> Option<::iroh::EndpointId> {
+    ::iroh::EndpointId::from_bytes(&id.0).ok()
+}
+
+/// Where relayed traffic goes.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Relays {
+    /// n0's free public relays.
+    #[default]
+    N0,
+    /// The user's own `iroh-relay` servers; they replace n0's, with no
+    /// fallback.
+    Custom(Vec<RelayUrl>),
+}
+
+/// User-facing transport settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Settings {
+    pub relays: Relays,
+    pub portmapper: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            relays: Relays::N0,
+            portmapper: true,
+        }
+    }
+}
+
+/// The production endpoint: n0 address lookup publishing only
+/// `EndpointId → relay URL`, the chosen relays, ALPN `ruda`.
+pub fn endpoint_builder(
+    identity: &DeviceIdentity,
+    settings: &Settings,
+) -> ::iroh::endpoint::Builder {
+    let relay_mode = match &settings.relays {
+        Relays::N0 => RelayMode::Default,
+        Relays::Custom(urls) => RelayMode::Custom(urls.iter().cloned().collect::<RelayMap>()),
+    };
+    let portmapper = if settings.portmapper {
+        PortmapperConfig::default()
+    } else {
+        PortmapperConfig::Disabled
+    };
+    Endpoint::builder(presets::N0)
+        .secret_key(identity.secret_key().clone())
+        .alpns(vec![ALPN.to_vec()])
+        .addr_filter(AddrFilter::relay_only())
+        .relay_mode(relay_mode)
+        .portmapper_config(portmapper)
+}
+
+/// The local iroh endpoint.
+pub struct IrohTransport {
+    endpoint: Endpoint,
+    rt: Handle,
+    accepted: Arc<Mutex<VecDeque<IrohConnection>>>,
+}
+
+impl IrohTransport {
+    /// Binds the production endpoint. Must run inside a tokio runtime.
+    pub async fn bind(identity: &DeviceIdentity, settings: &Settings) -> Result<Self, Error> {
+        let endpoint = endpoint_builder(identity, settings)
+            .bind()
+            .await
+            .map_err(|e| Error::Bind(e.to_string()))?;
+        Ok(Self::from_endpoint(endpoint))
+    }
+
+    /// Wraps an already bound endpoint, e.g. one built for tests. Its ALPNs
+    /// are replaced by [`ALPN`]. Must run inside a tokio runtime.
+    pub fn from_endpoint(endpoint: Endpoint) -> Self {
+        endpoint.set_alpns(vec![ALPN.to_vec()]);
+        let rt = Handle::current();
+        let accepted = Arc::new(Mutex::new(VecDeque::new()));
+        rt.spawn(accept_loop(endpoint.clone(), rt.clone(), accepted.clone()));
+        IrohTransport {
+            endpoint,
+            rt,
+            accepted,
+        }
+    }
+
+    pub fn endpoint(&self) -> &Endpoint {
+        &self.endpoint
+    }
+}
+
+async fn accept_loop(ep: Endpoint, rt: Handle, accepted: Arc<Mutex<VecDeque<IrohConnection>>>) {
+    while let Some(incoming) = ep.accept().await {
+        let (ep, rt2, accepted) = (ep.clone(), rt.clone(), accepted.clone());
+        rt.spawn(async move {
+            let Ok(conn) = incoming.await else { return };
+            if conn.alpn() != ALPN {
+                conn.close(
+                    VarInt::from_u32(CloseCode::ProtocolIncompatible.code()),
+                    b"",
+                );
+                return;
+            }
+            let remote = peer_id(conn.remote_id());
+            let c = IrohConnection::start(&rt2, ep, remote, String::new(), Dial::Ready(conn));
+            lock(&accepted).push_back(c);
+        });
+    }
+}
+
+impl Transport for IrohTransport {
+    type Connection = IrohConnection;
+
+    fn local_id(&self) -> PeerId {
+        peer_id(self.endpoint.id())
+    }
+
+    fn relay_url(&self) -> String {
+        self.endpoint
+            .addr()
+            .relay_urls()
+            .next()
+            .map(|u| u.to_string())
+            .unwrap_or_default()
+    }
+
+    /// Returns at once; a failed dial shows up as `CloseReason::Lost`.
+    fn connect(&mut self, to: PeerId, relay_url: &str) -> Result<IrohConnection, Error> {
+        let id = endpoint_id(to).ok_or(Error::Unreachable)?;
+        let mut addr = EndpointAddr::new(id);
+        if let Ok(url) = relay_url.parse::<RelayUrl>() {
+            addr = addr.with_relay_url(url);
+        }
+        Ok(IrohConnection::start(
+            &self.rt,
+            self.endpoint.clone(),
+            to,
+            relay_url.to_string(),
+            Dial::Connect(addr),
+        ))
+    }
+
+    fn accept(&mut self) -> Option<IrohConnection> {
+        lock(&self.accepted).pop_front()
+    }
+}
+
+enum Dial {
+    Connect(EndpointAddr),
+    Ready(::iroh::endpoint::Connection),
+}
+
+enum Control {
+    Bytes(Vec<u8>),
+    Close(CloseCode),
+}
+
+#[derive(Default)]
+struct Shared {
+    control: VecDeque<Vec<u8>>,
+    frames: VecDeque<Vec<u8>>,
+    datagrams: VecDeque<Vec<u8>>,
+    closed: Option<CloseReason>,
+    /// The control reader has stopped, so every control byte is queued.
+    control_done: bool,
+    delivered_bytes: u64,
+    resets: u64,
+    remote_relay_url: String,
+    /// Cancels a frame still in flight.
+    in_flight: HashMap<FrameId, oneshot::Sender<()>>,
+    next_frame: u64,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// One connection to one Peer over iroh.
+pub struct IrohConnection {
+    remote: PeerId,
+    rt: Handle,
+    shared: Arc<Mutex<Shared>>,
+    conn: watch::Receiver<Option<::iroh::endpoint::Connection>>,
+    control: mpsc::UnboundedSender<Control>,
+}
+
+impl IrohConnection {
+    fn start(rt: &Handle, ep: Endpoint, remote: PeerId, relay_url: String, dial: Dial) -> Self {
+        let shared = Arc::new(Mutex::new(Shared {
+            remote_relay_url: relay_url,
+            ..Shared::default()
+        }));
+        let (conn_tx, conn_rx) = watch::channel(None);
+        let (control_tx, control_rx) = mpsc::unbounded_channel();
+        rt.spawn(drive(ep, dial, shared.clone(), conn_tx, control_rx));
+        IrohConnection {
+            remote,
+            rt: rt.clone(),
+            shared,
+            conn: conn_rx,
+            control: control_tx,
+        }
+    }
+
+    fn shared(&self) -> MutexGuard<'_, Shared> {
+        lock(&self.shared)
+    }
+
+    fn check_open(&self) -> Result<(), Error> {
+        match self.shared().closed {
+            Some(_) => Err(Error::Closed),
+            None => Ok(()),
+        }
+    }
+
+    fn quic(&self) -> Option<::iroh::endpoint::Connection> {
+        self.conn.borrow().clone()
+    }
+}
+
+/// Runs one connection: dial or take it, then serve control, frames,
+/// datagrams and the close.
+async fn drive(
+    ep: Endpoint,
+    dial: Dial,
+    shared: Arc<Mutex<Shared>>,
+    conn_tx: watch::Sender<Option<::iroh::endpoint::Connection>>,
+    mut control_rx: mpsc::UnboundedReceiver<Control>,
+) {
+    let (conn, dialer) = match dial {
+        Dial::Ready(conn) => (conn, false),
+        Dial::Connect(addr) => match ep.connect(addr, ALPN).await {
+            Ok(conn) => (conn, true),
+            Err(_) => {
+                let mut s = lock(&shared);
+                s.closed.get_or_insert(CloseReason::Lost);
+                s.control_done = true;
+                return;
+            }
+        },
+    };
+    conn_tx.send_replace(Some(conn.clone()));
+    if lock(&shared).remote_relay_url.is_empty()
+        && let Some(info) = ep.remote_info(conn.remote_id()).await
+        && let Some(url) = info.addrs().find_map(|a| match a.addr() {
+            TransportAddr::Relay(url) => Some(url.to_string()),
+            _ => None,
+        })
+    {
+        lock(&shared).remote_relay_url = url;
+    }
+    tokio::spawn(read_frames(conn.clone(), shared.clone()));
+    tokio::spawn(read_datagrams(conn.clone(), shared.clone()));
+    tokio::spawn(watch_close(conn.clone(), shared.clone()));
+
+    // The acceptor sees the control stream once the dialer writes on it;
+    // what we send before then waits here.
+    let mut pending = Vec::new();
+    let stream = if dialer {
+        conn.open_bi().await.ok()
+    } else {
+        loop {
+            tokio::select! {
+                s = conn.accept_bi() => break s.ok(),
+                c = control_rx.recv() => match c {
+                    Some(Control::Bytes(b)) => pending.push(b),
+                    Some(Control::Close(code)) => {
+                        conn.close(VarInt::from_u32(code.code()), b"");
+                        lock(&shared).control_done = true;
+                        return;
+                    }
+                    None => {
+                        conn.close(VarInt::from_u32(CloseCode::Leave.code()), b"");
+                        lock(&shared).control_done = true;
+                        return;
+                    }
+                },
+            }
+        }
+    };
+    let Some((mut send, recv)) = stream else {
+        lock(&shared).control_done = true;
+        return;
+    };
+    let _ = send.set_priority(CONTROL_PRIORITY);
+    tokio::spawn(read_control(recv, shared.clone()));
+    for b in pending {
+        if send.write_all(&b).await.is_err() {
+            return;
+        }
+    }
+    write_control(conn, send, control_rx).await;
+}
+
+async fn write_control(
+    conn: ::iroh::endpoint::Connection,
+    mut send: SendStream,
+    mut control_rx: mpsc::UnboundedReceiver<Control>,
+) {
+    let code = loop {
+        match control_rx.recv().await {
+            Some(Control::Bytes(b)) => {
+                if send.write_all(&b).await.is_err() {
+                    return;
+                }
+            }
+            Some(Control::Close(code)) => break code,
+            None => break CloseCode::Leave,
+        }
+    };
+    // Let the Peer read every control byte before the close reaches it.
+    if send.finish().is_ok() {
+        let _ = tokio::time::timeout(CLOSE_FLUSH, send.stopped()).await;
+    }
+    conn.close(VarInt::from_u32(code.code()), b"");
+}
+
+async fn read_control(mut recv: RecvStream, shared: Arc<Mutex<Shared>>) {
+    while let Ok(Some(chunk)) = recv.read_chunk(usize::MAX).await {
+        lock(&shared).control.push_back(chunk.to_vec());
+    }
+    lock(&shared).control_done = true;
+}
+
+async fn read_frames(conn: ::iroh::endpoint::Connection, shared: Arc<Mutex<Shared>>) {
+    while let Ok(mut recv) = conn.accept_uni().await {
+        let shared = shared.clone();
+        tokio::spawn(async move {
+            // A reset frame fails here and is dropped.
+            if let Ok(bytes) = recv.read_to_end(MAX_FRAME).await {
+                lock(&shared).frames.push_back(bytes);
+            }
+        });
+    }
+}
+
+async fn read_datagrams(conn: ::iroh::endpoint::Connection, shared: Arc<Mutex<Shared>>) {
+    while let Ok(d) = conn.read_datagram().await {
+        lock(&shared).datagrams.push_back(d.to_vec());
+    }
+}
+
+async fn watch_close(conn: ::iroh::endpoint::Connection, shared: Arc<Mutex<Shared>>) {
+    let reason = match conn.closed().await {
+        ConnectionError::ApplicationClosed(c) => u32::try_from(c.error_code.into_inner())
+            .ok()
+            .and_then(CloseCode::from_code)
+            .map_or(CloseReason::Lost, CloseReason::Closed),
+        _ => CloseReason::Lost,
+    };
+    // Report the close only after the control bytes before it.
+    let start = tokio::time::Instant::now();
+    while !lock(&shared).control_done && start.elapsed() < CLOSE_DRAIN {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    lock(&shared).closed.get_or_insert(reason);
+}
+
+/// Opens a stream for one frame and waits until the Peer has all of it.
+async fn deliver(
+    conn: &::iroh::endpoint::Connection,
+    slot: &mut Option<SendStream>,
+    bytes: &[u8],
+    priority: Priority,
+) -> bool {
+    let Ok(send) = conn.open_uni().await else {
+        return false;
+    };
+    let send = slot.insert(send);
+    let _ = send.set_priority(match priority {
+        Priority::Keyframe => 2,
+        Priority::Base => 1,
+        Priority::Enhancement => 0,
+    });
+    if send.write_all(bytes).await.is_err() || send.finish().is_err() {
+        return false;
+    }
+    matches!(send.stopped().await, Ok(None))
+}
+
+impl Connection for IrohConnection {
+    fn remote_id(&self) -> PeerId {
+        self.remote
+    }
+
+    fn remote_relay_url(&self) -> String {
+        self.shared().remote_relay_url.clone()
+    }
+
+    fn send_control(&mut self, bytes: &[u8]) -> Result<(), Error> {
+        self.check_open()?;
+        self.control
+            .send(Control::Bytes(bytes.to_vec()))
+            .map_err(|_| Error::Closed)
+    }
+
+    fn recv_control(&mut self) -> Option<Vec<u8>> {
+        self.shared().control.pop_front()
+    }
+
+    fn send_frame(
+        &mut self,
+        bytes: Vec<u8>,
+        priority: Priority,
+        deadline: Duration,
+    ) -> Result<FrameId, Error> {
+        self.check_open()?;
+        let (cancel_tx, mut cancel_rx) = oneshot::channel();
+        let id = {
+            let mut s = self.shared();
+            let id = FrameId(s.next_frame);
+            s.next_frame += 1;
+            s.in_flight.insert(id, cancel_tx);
+            id
+        };
+        let deadline = tokio::time::Instant::now() + deadline;
+        let mut conn_rx = self.conn.clone();
+        let shared = self.shared.clone();
+        self.rt.spawn(async move {
+            let mut slot = None;
+            let len = bytes.len() as u64;
+            // `Some(delivered)` if the stream ran its course, `None` if the
+            // caller or the deadline cut it short.
+            let outcome = if tokio::time::Instant::now() >= deadline {
+                None
+            } else {
+                tokio::select! {
+                biased;
+                _ = &mut cancel_rx => None,
+                _ = tokio::time::sleep_until(deadline) => None,
+                ok = async {
+                    let Ok(conn) = conn_rx.wait_for(Option::is_some).await.map(|c| c.clone()) else {
+                        return false;
+                    };
+                    let conn = conn.expect("waited for Some");
+                    deliver(&conn, &mut slot, &bytes, priority).await
+                } => Some(ok),
+                }
+            };
+            let mut s = lock(&shared);
+            s.in_flight.remove(&id);
+            match outcome {
+                Some(true) => s.delivered_bytes += len,
+                Some(false) => {}
+                None => {
+                    if let Some(mut send) = slot {
+                        let _ = send.reset(VarInt::from_u32(0));
+                    }
+                    s.resets += 1;
+                }
+            }
+        });
+        Ok(id)
+    }
+
+    fn reset_frame(&mut self, id: FrameId) {
+        if let Some(cancel) = self.shared().in_flight.remove(&id) {
+            let _ = cancel.send(());
+        }
+    }
+
+    fn recv_frame(&mut self) -> Option<Vec<u8>> {
+        self.shared().frames.pop_front()
+    }
+
+    /// Dropped silently before the connection is up, as datagrams may be.
+    fn send_datagram(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
+        self.check_open()?;
+        if let Some(conn) = self.quic() {
+            match conn.send_datagram(bytes.into()) {
+                Err(::iroh::endpoint::SendDatagramError::ConnectionLost(_)) => {
+                    return Err(Error::Closed);
+                }
+                _ => return Ok(()),
+            }
+        }
+        Ok(())
+    }
+
+    fn recv_datagram(&mut self) -> Option<Vec<u8>> {
+        self.shared().datagrams.pop_front()
+    }
+
+    fn stats(&self) -> Stats {
+        let (rtt, path) = self
+            .quic()
+            .and_then(|conn| {
+                conn.paths().iter().find(|p| p.is_selected()).map(|p| {
+                    let path = if p.is_relay() {
+                        Path::Relayed
+                    } else {
+                        Path::Direct
+                    };
+                    (p.rtt(), path)
+                })
+            })
+            .unwrap_or((Duration::ZERO, Path::Relayed));
+        let s = self.shared();
+        Stats {
+            rtt,
+            delivered_bytes: s.delivered_bytes,
+            resets: s.resets,
+            path,
+        }
+    }
+
+    fn close(&mut self, code: CloseCode) {
+        {
+            let mut s = self.shared();
+            if s.closed.is_some() {
+                return;
+            }
+            s.closed = Some(CloseReason::Closed(code));
+        }
+        let _ = self.control.send(Control::Close(code));
+    }
+
+    fn close_reason(&self) -> Option<CloseReason> {
+        self.shared().closed
+    }
+}

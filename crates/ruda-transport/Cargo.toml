@@ -15,7 +15,12 @@ mem = []
 [dependencies]
 ruda-proto.workspace = true
 thiserror.workspace = true
-
+iroh = "1.6"
+keyring = "4.2"
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
 
 [dev-dependencies]
 ruda-transport = { path = ".", features = ["mem"] }
+ruda-room.workspace = true
+iroh = { version = "1.6", features = ["test-utils"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time"] }
