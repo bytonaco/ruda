@@ -287,6 +287,8 @@ impl<T: Transport> Session<T> {
                     deadline,
                 }),
                 Command::DropRequest { peer } => self.requests.retain(|r| r.peer != peer),
+                // Shares are not wired into the app yet.
+                Command::Media(_) => {}
             }
         }
     }
