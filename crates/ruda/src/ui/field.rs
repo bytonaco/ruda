@@ -8,17 +8,31 @@ use gpui::{
 
 pub struct TextField {
     text: String,
-    /// Looked up at each render, so a language change shows at once.
-    placeholder: fn() -> String,
+    placeholder: Placeholder,
     focus: FocusHandle,
 }
 
+/// Hint text shown while the field is empty.
+enum Placeholder {
+    Fixed(SharedString),
+    /// Looked up at each render, so a language change shows at once.
+    Localized(fn() -> String),
+}
+
 impl TextField {
-    /// `placeholder` is the hint shown while the field is empty.
+    pub fn new(text: String, placeholder: SharedString, cx: &mut Context<Self>) -> Self {
+        TextField {
+            text,
+            placeholder: Placeholder::Fixed(placeholder),
+            focus: cx.focus_handle(),
+        }
+    }
+
+    /// A field whose placeholder is looked up on every render.
     pub fn localized(text: String, placeholder: fn() -> String, cx: &mut Context<Self>) -> Self {
         TextField {
             text,
-            placeholder,
+            placeholder: Placeholder::Localized(placeholder),
             focus: cx.focus_handle(),
         }
     }
@@ -69,7 +83,10 @@ impl Render for TextField {
         let focused = self.focus.is_focused(window);
         let empty = self.text.is_empty();
         let shown: SharedString = if empty {
-            (self.placeholder)().into()
+            match &self.placeholder {
+                Placeholder::Fixed(text) => text.clone(),
+                Placeholder::Localized(text) => text().into(),
+            }
         } else {
             self.text.clone().into()
         };

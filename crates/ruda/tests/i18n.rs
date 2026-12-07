@@ -2,11 +2,9 @@
 //! process-wide UI language (that is `tests/language.rs`).
 
 use ruda::i18n::drift;
-use ruda::i18n::fingerprint::{self, TABLE};
 use ruda::i18n::format::{date, decimal, integer, list};
 use ruda::i18n::{Language, Locale};
 use ruda::link;
-use ruda_proto::EndpointId;
 
 #[test]
 fn os_languages_negotiate_to_the_three_locales() {
@@ -81,37 +79,6 @@ fn lists_join_with_the_locale_conjunction() {
     assert_eq!(list(&["Ana", "Ignacio"], Locale::Es), "Ana e Ignacio");
     assert_eq!(list(&["Ana"], Locale::Es), "Ana");
     assert_eq!(list::<&str>(&[], Locale::Es), "");
-}
-
-#[test]
-fn fingerprint_is_seven_emoji_from_42_bits() {
-    let mut id = [0u8; 32];
-    // 0b000001 000010 000011 000100 000101 000110 000111 then 6 spare bits.
-    id[..6].copy_from_slice(&[
-        0b0000_0100,
-        0b0010_0000,
-        0b1100_0100,
-        0b0001_0100,
-        0b0110_0001,
-        0b1111_1111,
-    ]);
-    let fp = fingerprint::of(&EndpointId(id));
-    assert_eq!(fp.map(|e| e.index()), [1, 2, 3, 4, 5, 6, 7]);
-    assert_eq!(fp[0].symbol(), "🐱");
-    // Bits past the 42nd do not matter.
-    id[5] = 0b1100_0000;
-    id[31] = 9;
-    assert_eq!(fingerprint::of(&EndpointId(id)), fp);
-}
-
-#[test]
-fn fingerprint_table_has_64_distinct_emoji_with_names() {
-    let en = drift::messages(include_str!("../i18n/en/ruda.ftl")).unwrap();
-    let symbols: std::collections::BTreeSet<_> = TABLE.iter().map(|(e, _)| *e).collect();
-    assert_eq!(symbols.len(), 64);
-    for (_, id) in TABLE {
-        assert!(en.contains_key(id), "no en name for {id}");
-    }
 }
 
 #[test]

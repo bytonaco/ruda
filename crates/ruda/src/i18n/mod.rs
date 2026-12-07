@@ -6,7 +6,6 @@
 //! bundle (the caller refreshes the windows).
 
 pub mod drift;
-pub mod fingerprint;
 pub mod format;
 pub mod locale;
 
@@ -77,6 +76,21 @@ pub fn set_language(language: Language) -> Locale {
         Vec::new()
     };
     set_language_for(language, &system)
+}
+
+/// The language the app's messages are in now, e.g. `en`.
+pub fn current_language() -> String {
+    current().tag().to_string()
+}
+
+/// The spoken name of Fingerprint emoji `index` in `lang` (`en`, `es`,
+/// `pt-BR`), falling back to English.
+pub fn emoji_name(lang: &str, index: usize) -> String {
+    let loader = fluent_language_loader!();
+    let langs: Vec<_> = lang.parse().into_iter().collect();
+    let _ = i18n_embed::select(&loader, &Localizations, &langs);
+    loader.set_use_isolating(false);
+    loader.get(&format!("fingerprint-emoji-{index}"))
 }
 
 /// Looks up a message in the app's Fluent bundle, checked at compile time.

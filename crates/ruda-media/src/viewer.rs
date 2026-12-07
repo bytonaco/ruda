@@ -28,6 +28,7 @@ pub fn priority(frame: &EncodedFrame) -> Priority {
 /// One video frame ready for the wire.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Outgoing {
+    pub frame_id: u64,
     pub bytes: Vec<u8>,
     pub priority: Priority,
 }
@@ -71,6 +72,7 @@ impl ViewerSender {
             send_ts_us: now.as_micros() as u64,
         };
         Some(Outgoing {
+            frame_id: frame.frame_id,
             bytes: encode_video_frame(&header, &frame.data),
             priority: priority(&frame),
         })

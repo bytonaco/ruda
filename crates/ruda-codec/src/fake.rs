@@ -1,15 +1,28 @@
 //! Fake codec: the "bitstream" is the frame's id, capture time, layer and
 //! keyframe flag, so a decoder can read back exactly what was encoded.
 
-use crate::{Decoder, EncodedFrame, Encoder, Error, GpuFrame};
+use crate::{Decoder, EncodeConfig, EncodedFrame, Encoder, Error, GpuFrame};
 
 const MAGIC: &[u8; 4] = b"FAKE";
 const LEN: usize = 4 + 8 + 8 + 1 + 1;
 
 /// Two temporal layers: base on every other frame, counted from each IDR.
+/// Opened with a config, it pads each frame to `bitrate / fps`, so a
+/// bandwidth-capped link feels the bitrate.
 #[derive(Default)]
 pub struct FakeEncoder {
     since_keyframe: u64,
+    /// (bits per second, frames per second)
+    rate: Option<(u32, u32)>,
+}
+
+impl FakeEncoder {
+    pub fn new(config: EncodeConfig) -> Self {
+        FakeEncoder {
+            since_keyframe: 0,
+            rate: Some((config.bitrate_bps, config.fps.max(1))),
+        }
+    }
 }
 
 impl Encoder for FakeEncoder {
@@ -33,6 +46,9 @@ impl Encoder for FakeEncoder {
         data.extend(capture_ts_us.to_le_bytes());
         data.push(layer);
         data.push(u8::from(keyframe));
+        if let Some((bps, fps)) = self.rate {
+            data.resize((bps / 8 / fps).max(LEN as u32) as usize, 0);
+        }
         Ok(EncodedFrame {
             frame_id,
             capture_ts_us,
@@ -40,6 +56,13 @@ impl Encoder for FakeEncoder {
             keyframe,
             data,
         })
+    }
+
+    fn set_bitrate(&mut self, bps: u32) -> Result<(), Error> {
+        if let Some((rate, _)) = &mut self.rate {
+            *rate = bps;
+        }
+        Ok(())
     }
 }
 
@@ -51,11 +74,12 @@ pub struct FakeDecoder {
 
 impl Decoder for FakeDecoder {
     fn decode(&mut self, data: &[u8]) -> Result<GpuFrame, Error> {
-        if data.len() != LEN || &data[..4] != MAGIC {
+        if data.len() < LEN || &data[..4] != MAGIC {
             return Err(Error::Backend("not a fake access unit".into()));
         }
         let u64_at = |i: usize| u64::from_le_bytes(data[i..i + 8].try_into().expect("8 bytes"));
         let keyframe = data[LEN - 1] == 1;
+        // Bytes past LEN are padding.
         if !keyframe && !self.has_reference {
             return Err(Error::NeedKeyframe);
         }

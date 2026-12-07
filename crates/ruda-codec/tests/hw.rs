@@ -74,3 +74,15 @@ fn round_trip_decodes_to_420f_surfaces() {
         assert!(got.abs_diff(luma) < 12, "luma {got}, want {luma}");
     }
 }
+
+#[test]
+#[ignore = "hw: needs a hardware H.264 encoder"]
+fn a_bitrate_change_needs_no_idr() {
+    let Some(mut enc) = encoder() else { return };
+    assert!(enc.encode(frame(0, 100), true).unwrap().keyframe);
+    enc.set_bitrate(1_500_000).unwrap();
+    for i in 1..6 {
+        let out = enc.encode(frame(i, 100 + i as u8 * 10), false).unwrap();
+        assert!(!out.keyframe, "frame {i}");
+    }
+}

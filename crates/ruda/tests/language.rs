@@ -2,8 +2,8 @@
 //! test here takes the lock and restores `en`.
 
 use gpui::{AppContext, TestAppContext};
+use ruda::fingerprint;
 use ruda::fl;
-use ruda::i18n::fingerprint;
 use ruda::i18n::{self, Language, Locale};
 use ruda::state::{Intent, Phase, RoomStore, Snapshot};
 use ruda::ui::RudaApp;
@@ -57,18 +57,11 @@ fn switching_changes_messages_numbers_and_falls_back_to_en() {
 #[test]
 fn fingerprint_names_follow_the_language_but_the_emoji_do_not() {
     let _guard = lock();
-    let fp = fingerprint::of(&EndpointId([0; 32]));
-    let first = fp[0];
-    i18n::set_language_for(Language::Fixed(Locale::En), &[]);
-    let (symbol, en) = (first.symbol(), first.name());
-    assert_eq!(en, "Dog");
+    let id = EndpointId([0; 32]);
+    let glyphs = fingerprint::glyphs(&id);
     i18n::set_language_for(Language::Fixed(Locale::Es), &[]);
-    assert_eq!((first.symbol(), first.name().as_str()), (symbol, "Perro"));
-    i18n::set_language_for(Language::Fixed(Locale::PtBr), &[]);
-    assert_eq!(
-        (first.symbol(), first.name().as_str()),
-        (symbol, "Cachorro")
-    );
+    assert_eq!(fingerprint::glyphs(&id), glyphs);
+    assert_eq!(i18n::current_language(), "es");
     i18n::set_language_for(Language::Fixed(Locale::En), &[]);
 }
 

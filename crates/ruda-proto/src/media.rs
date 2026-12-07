@@ -19,6 +19,8 @@ pub enum MediaError {
     Malformed,
     #[error("not a video frame stream")]
     NotVideo,
+    #[error("not a feedback datagram")]
+    NotFeedback,
 }
 
 /// Video frame flag bits.

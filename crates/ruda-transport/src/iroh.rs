@@ -69,6 +69,15 @@ impl Default for Settings {
     }
 }
 
+/// QUIC settings of every Rudá connection: BBRv3 congestion control
+/// instead of the default Cubic, under media's own delay-based rate
+/// control.
+pub fn quic_config() -> ::iroh::endpoint::QuicTransportConfig {
+    ::iroh::endpoint::QuicTransportConfig::builder()
+        .congestion_controller_factory(Arc::new(noq_proto::congestion::Bbr3Config::default()))
+        .build()
+}
+
 /// The production endpoint: n0 address lookup publishing only
 /// `EndpointId → relay URL`, the chosen relays, ALPN `ruda`.
 pub fn endpoint_builder(
@@ -90,6 +99,7 @@ pub fn endpoint_builder(
         .addr_filter(AddrFilter::relay_only())
         .relay_mode(relay_mode)
         .portmapper_config(portmapper)
+        .transport_config(quic_config())
 }
 
 /// The local iroh endpoint.
