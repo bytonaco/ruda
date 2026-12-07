@@ -4,7 +4,9 @@
 //! main thread keeps the latest in a [`RoomStore`] entity and sends
 //! [`Intent`]s back. Times are offsets from the driver's origin `Instant`.
 
-use ruda_proto::{CloseCode, EndpointId, Invite};
+use ruda_proto::{CloseCode, EndpointId, Invite, ShareId};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -19,6 +21,12 @@ pub enum Intent {
     },
     Admit(EndpointId),
     Deny(EndpointId),
+    /// This Peer's own Profile, at startup and whenever it is edited. The
+    /// avatar is the 256x256 JPEG, if any. Sent to everyone live.
+    SetProfile {
+        name: String,
+        avatar: Option<Vec<u8>>,
+    },
     /// Room Owner: remove a Member from the Room.
     Remove(EndpointId),
     /// Room Owner: replace the Invite; the old one stops working.
@@ -27,6 +35,12 @@ pub enum Intent {
     Leave,
     /// Out of the Room after grace: knock again with the stored Invite.
     Rejoin,
+    /// Share the main Display with the Room.
+    ShareScreen,
+    StopSharing,
+    /// Start or stop receiving another Member's Share.
+    Watch(ShareId),
+    Unwatch(ShareId),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -36,6 +50,9 @@ pub struct Snapshot {
     pub offline: Option<String>,
     /// "<name> uses Rudá X.Y · update", after a version refusal on either side.
     pub notice: Option<String>,
+    /// Avatars received so far (JPEG bytes) by Peer, for Members and for
+    /// join requests. A Peer without one shows its initials.
+    pub avatars: BTreeMap<EndpointId, Arc<[u8]>>,
 }
 
 impl Snapshot {
@@ -119,6 +136,14 @@ pub struct RoomView {
     pub owner_away: Option<Duration>,
     /// Every link of this Member is down; silent redials are running.
     pub reconnecting: bool,
+    /// This Peer's own id.
+    pub local: Option<EndpointId>,
+    /// This Peer's Share is live.
+    pub sharing: bool,
+    /// Live Shares of other Members.
+    pub shares: Vec<ShareView>,
+    /// Why the last Share or Watch failed.
+    pub share_error: Option<ShareProblem>,
 }
 
 /// A Members sidebar row's link state.
@@ -130,6 +155,25 @@ pub enum MemberLink {
     Reconnecting,
     /// A Member↔Member link down past grace: "Can't reach <name>".
     CantReach,
+}
+
+/// Another Member's live Share.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareView {
+    pub share_id: ShareId,
+    pub sharer: EndpointId,
+    /// The Sharer's Profile name.
+    pub name: String,
+    /// This Peer receives it.
+    pub watching: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShareProblem {
+    /// No hardware H.264 on this device.
+    NoHardware,
+    /// Capture or codec failed, e.g. no Screen Recording permission.
+    Failed(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

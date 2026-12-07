@@ -19,6 +19,16 @@ ruda-room = { path = "crates/ruda-room" }
 ruda-capture = { path = "crates/ruda-capture" }
 ruda-codec = { path = "crates/ruda-codec" }
 ruda-media = { path = "crates/ruda-media" }
+# Apple frameworks, pinned to the versions GPUI uses so `CVPixelBuffer`
+# handles pass straight into `gpui::surface()`.
+objc2 = "0.6"
+block2 = "0.6"
+objc2-foundation = "0.3.2"
+objc2-core-foundation = "=0.3.2"
+objc2-core-graphics = "=0.3.2"
+objc2-core-video = "=0.3.2"
+objc2-core-media = "=0.3.2"
+objc2-screen-capture-kit = "=0.3.2"
 # GPUI from a pinned Zed rev (ADR 0002 later moves it to a patched fork).
 gpui = { git = "https://github.com/zed-industries/zed", rev = "1cb7fa678005406068c89fec64bece391960b15b" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "1cb7fa678005406068c89fec64bece391960b15b", features = ["font-kit", "runtime_shaders"] }

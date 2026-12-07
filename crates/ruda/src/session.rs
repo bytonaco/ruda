@@ -3,25 +3,34 @@
 //! Synchronous and clock-free like the layers below it; the caller polls it
 //! with the time since its origin. [`run`] is the tokio loop around it.
 
+use crate::avatar;
 use crate::state::{
-    Intent, JoinOutcome, JoinRequest, Joining, MemberLink, Phase, RoomView, Snapshot,
+    Intent, JoinOutcome, JoinRequest, Joining, MemberLink, Phase, RoomView, ShareProblem,
+    ShareView, Snapshot,
 };
+use ruda_media::{Backend, GpuFrame, MediaEngine, MediaEvent, NoMedia, SEND_DEADLINE, Slot};
 use ruda_proto::{
-    Caps, CloseCode, ControlMessage, EndpointId, FrameDecoder, Invite, InviteToken, Profile,
-    RoomId, encode_frame, update_notice,
+    Caps, CloseCode, Codec, ControlMessage, EndpointId, FrameDecoder, Invite, InviteToken, Preset,
+    Profile, RoomId, STREAM_AVATAR, ShareId, ShareState, ShareStatus, encode_avatar_stream,
+    encode_frame, normalize_name, update_notice,
 };
 use ruda_room::{
-    ADMISSION_TIMEOUT, Command, JoinEnd, JoinEvent, JoinState, Joiner, Member, MemberEvent,
-    MemberStatus, OwnerConfig, OwnerEvent, OwnerRoom, PeerLink, Remote,
+    ADMISSION_TIMEOUT, Command, JoinEnd, JoinEvent, JoinState, Joiner, MediaCommand, Member,
+    MemberEvent, MemberStatus, OwnerConfig, OwnerEvent, OwnerRoom, PeerLink, Remote, ShareEvent,
+    Shares,
 };
-use ruda_transport::{CloseReason, Connection, Transport};
-use std::collections::BTreeMap;
+use ruda_transport::{CloseReason, Connection, Priority, Transport};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 /// Supplies fresh random bytes for Room ids and Invite tokens.
 pub type Entropy = Box<dyn FnMut() -> [u8; 16] + Send>;
 
 const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// How long an avatar may take to reach a Peer before it is given up on.
+const AVATAR_DEADLINE: Duration = Duration::from_secs(20);
 
 enum Role {
     Idle,
@@ -37,7 +46,24 @@ enum Role {
     Ended(JoinOutcome),
 }
 
-pub struct Session<T: Transport> {
+/// The Room's Shares as this Peer runs them: the sans-IO [`Shares`] state
+/// and the media engine it commands.
+struct Media<B: Backend> {
+    engine: MediaEngine<B>,
+    /// Exists while in a Room.
+    shares: Option<Shares>,
+    /// Members last given to `shares`.
+    members: Vec<EndpointId>,
+    /// Members with a working link, as last given to `shares`.
+    linked: Vec<EndpointId>,
+    /// Time of the latest poll.
+    now: Duration,
+    /// Shares the engine decodes.
+    watched: BTreeSet<ShareId>,
+    error: Option<ShareProblem>,
+}
+
+pub struct Session<T: Transport, B: Backend = NoMedia> {
     transport: T,
     entropy: Entropy,
     role: Role,
@@ -47,10 +73,24 @@ pub struct Session<T: Transport> {
     notice: Option<String>,
     /// The last Invite knocked with, and the name, for Rejoin.
     last_knock: Option<(Invite, String)>,
+    media: Media<B>,
+    /// This Peer's own Profile name; empty until the UI sends it.
+    name: String,
+    /// This Peer's own avatar: a 256x256 JPEG.
+    avatar: Option<Vec<u8>>,
+    /// Avatars Peers sent us, already checked.
+    avatars: BTreeMap<EndpointId, Vec<u8>>,
 }
 
 impl<T: Transport> Session<T> {
+    /// A session whose device has no media: every Share fails.
     pub fn new(transport: T, entropy: Entropy) -> Self {
+        Self::with_media(transport, entropy, MediaEngine::new(NoMedia))
+    }
+}
+
+impl<T: Transport, B: Backend> Session<T, B> {
+    pub fn with_media(transport: T, entropy: Entropy, engine: MediaEngine<B>) -> Self {
         Session {
             transport,
             entropy,
@@ -59,7 +99,73 @@ impl<T: Transport> Session<T> {
             requests: Vec::new(),
             notice: None,
             last_knock: None,
+            name: String::new(),
+            avatar: None,
+            avatars: BTreeMap::new(),
+            media: Media {
+                engine,
+                shares: None,
+                members: Vec::new(),
+                linked: Vec::new(),
+                now: Duration::ZERO,
+                watched: BTreeSet::new(),
+                error: None,
+            },
         }
+    }
+
+    /// Decoded frames of a watched Share, newest wins.
+    pub fn display(&self, share_id: ShareId) -> Option<Arc<Slot<GpuFrame>>> {
+        self.media.engine.display(share_id)
+    }
+
+    /// Whether a Share is live or watched, so the driver polls faster.
+    pub fn media_active(&self) -> bool {
+        self.media.engine.share().is_some() || !self.media.watched.is_empty()
+    }
+
+    /// Room Member ids, Room Owner first; empty outside a Room.
+    fn member_ids(&self) -> Vec<EndpointId> {
+        let ids = |members: &[ruda_proto::RosterEntry]| {
+            members.iter().map(|m| m.endpoint_id).collect::<Vec<_>>()
+        };
+        match &self.role {
+            Role::Owner(room) => ids(room.members()),
+            Role::Joiner {
+                member: Some(member),
+                ..
+            } => ids(&member.roster().members),
+            Role::Joiner { joiner, .. } => match joiner.state() {
+                JoinState::Admitted(roster) => ids(&roster.members),
+                _ => Vec::new(),
+            },
+            Role::Idle | Role::Ended(_) => Vec::new(),
+        }
+    }
+
+    /// Adds what the Room's Shares look like from here.
+    fn with_shares(&self, mut view: RoomView) -> RoomView {
+        view.local = Some(self.transport.local_id());
+        view.sharing = self.media.engine.share().is_some();
+        view.share_error = self.media.error.clone();
+        if let Some(shares) = &self.media.shares {
+            view.shares = shares
+                .shares()
+                .into_iter()
+                .map(|(sharer, state)| ShareView {
+                    share_id: state.share_id,
+                    sharer,
+                    name: view
+                        .member_ids
+                        .iter()
+                        .position(|id| *id == sharer)
+                        .and_then(|i| view.members.get(i).cloned())
+                        .unwrap_or_default(),
+                    watching: shares.is_watching(state.share_id),
+                })
+                .collect();
+        }
+        view
     }
 
     pub fn snapshot(&self) -> Snapshot {
@@ -85,6 +191,7 @@ impl<T: Transport> Session<T> {
                     .collect(),
                 owner_away: None,
                 reconnecting: false,
+                ..Default::default()
             }),
             Role::Joiner {
                 joiner,
@@ -99,7 +206,7 @@ impl<T: Transport> Session<T> {
                         .roster()
                         .members
                         .iter()
-                        .map(|m| m.name.clone())
+                        .map(|m| member.name_of(m.endpoint_id).unwrap_or_default())
                         .collect(),
                     member_ids: member
                         .roster()
@@ -124,6 +231,7 @@ impl<T: Transport> Session<T> {
                         _ => None,
                     },
                     reconnecting: matches!(member.status(), MemberStatus::Reconnecting { .. }),
+                    ..Default::default()
                 }),
                 (None, JoinState::Admitted(roster)) => Phase::Room(RoomView {
                     owner: false,
@@ -134,16 +242,31 @@ impl<T: Transport> Session<T> {
                     links: vec![MemberLink::Ok; roster.members.len()],
                     owner_away: None,
                     reconnecting: false,
+                    ..Default::default()
                 }),
                 _ => Phase::Joining(Joining {
                     deadline: *deadline,
                 }),
             },
         };
+        let phase = match phase {
+            Phase::Room(view) => Phase::Room(self.with_shares(view)),
+            other => other,
+        };
+        let mut avatars: BTreeMap<EndpointId, Arc<[u8]>> = self
+            .avatars
+            .iter()
+            .map(|(id, jpeg)| (*id, Arc::from(jpeg.as_slice())))
+            .collect();
+        // Our own, so the Room shows it like anyone's.
+        if let Some(jpeg) = &self.avatar {
+            avatars.insert(self.transport.local_id(), Arc::from(jpeg.as_slice()));
+        }
         Snapshot {
             phase,
             offline: None,
             notice: self.notice.clone(),
+            avatars,
         }
     }
 
@@ -151,6 +274,7 @@ impl<T: Transport> Session<T> {
         match intent {
             Intent::CreateRoom { name } => {
                 self.leave();
+                let name = self.own_name(name);
                 let room = OwnerRoom::new(OwnerConfig {
                     id: self.transport.local_id(),
                     relay_url: self.transport.relay_url(),
@@ -164,6 +288,7 @@ impl<T: Transport> Session<T> {
             }
             Intent::Join { invite, name } => {
                 self.leave();
+                let name = self.own_name(name);
                 self.last_knock = Some((invite.clone(), name.clone()));
                 let owner = invite.owner;
                 let text = invite.to_link();
@@ -179,6 +304,7 @@ impl<T: Transport> Session<T> {
             }
             Intent::Admit(id) => self.owner_event(now, OwnerEvent::Admit(id)),
             Intent::Deny(id) => self.owner_event(now, OwnerEvent::Decline(id)),
+            Intent::SetProfile { name, avatar } => self.set_profile(now, name, avatar),
             Intent::Remove(id) => self.owner_event(now, OwnerEvent::Remove(id)),
             Intent::ResetInvite => {
                 let token = InviteToken((self.entropy)());
@@ -192,8 +318,195 @@ impl<T: Transport> Session<T> {
                     self.handle(now, Intent::Join { invite, name });
                 }
             }
+            Intent::ShareScreen => {
+                self.sync_members();
+                let bytes = (self.entropy)();
+                let share_id = ShareId(u64::from_le_bytes(bytes[..8].try_into().expect("8")));
+                if let Some(shares) = &mut self.media.shares
+                    && shares.start_share(share_id, Preset::Balanced).is_ok()
+                {
+                    self.media.error = None;
+                }
+            }
+            Intent::StopSharing => self.share_event(ShareEvent::Stop),
+            Intent::Watch(share_id) => match self.media.engine.watch(share_id) {
+                Ok(()) => {
+                    self.media.error = None;
+                    self.media.watched.insert(share_id);
+                    self.share_event(ShareEvent::Watch(share_id));
+                }
+                Err(e) => self.media.error = Some(problem(&e)),
+            },
+            Intent::Unwatch(share_id) => self.share_event(ShareEvent::Unwatch(share_id)),
         }
         self.flush();
+    }
+
+    /// The Profile name to knock or open a Room with: the one the UI set,
+    /// else the one the intent carries.
+    fn own_name(&self, fallback: String) -> String {
+        if self.name.is_empty() {
+            fallback
+        } else {
+            self.name.clone()
+        }
+    }
+
+    /// Stores the Profile and, in a Room, tells everyone live.
+    fn set_profile(&mut self, now: Duration, name: String, avatar: Option<Vec<u8>>) {
+        self.name = normalize_name(&name);
+        self.avatar = avatar.filter(|a| avatar::check_decodes(a));
+        let profile = Profile {
+            name: self.name.clone(),
+        };
+        match &mut self.role {
+            Role::Owner(room) => room.handle(now, OwnerEvent::SetProfile(profile)),
+            Role::Joiner {
+                member: Some(member),
+                ..
+            } => member.handle(MemberEvent::SetProfile(profile)),
+            _ => {}
+        }
+    }
+
+    /// Sends our avatar to `to`, if we have one.
+    fn send_avatar(&mut self, to: EndpointId) {
+        let Some(jpeg) = &self.avatar else { return };
+        let Ok(stream) = encode_avatar_stream(jpeg) else {
+            return;
+        };
+        if let Some((conn, _)) = self.links.get_mut(&to) {
+            let _ = conn.send_frame(stream, Priority::Base, AVATAR_DEADLINE);
+        }
+    }
+
+    fn share_event(&mut self, event: ShareEvent) {
+        if let Some(shares) = &mut self.media.shares {
+            shares.handle(event);
+        }
+    }
+
+    /// Starts the Room's Shares once in a Room and tells them who is in it.
+    fn sync_members(&mut self) {
+        let ids = self.member_ids();
+        if ids.is_empty() {
+            return;
+        }
+        let local = self.transport.local_id();
+        let linked = self.linked();
+        let shares = self.media.shares.get_or_insert_with(|| Shares::new(local));
+        if ids != self.media.members {
+            shares.handle(ShareEvent::Members(ids.clone()));
+            self.media.members = ids;
+        }
+        // A dropped link keeps its Member's Share; its return resubscribes.
+        if linked != self.media.linked {
+            let old = std::mem::replace(&mut self.media.linked, linked.clone());
+            for id in old.iter().filter(|id| !linked.contains(id)) {
+                shares.handle(ShareEvent::LinkDown(*id));
+            }
+            for id in linked.iter().filter(|id| !old.contains(id)) {
+                shares.handle(ShareEvent::LinkUp(*id));
+            }
+        }
+    }
+
+    /// Ends the local Share and every decode.
+    fn end_media(&mut self) {
+        if let Some(handle) = self.media.engine.share() {
+            self.media.engine.stop_share(handle.state().share_id);
+        }
+        for share_id in std::mem::take(&mut self.media.watched) {
+            self.media.engine.unwatch(share_id);
+        }
+        while self.media.engine.poll_event().is_some() {}
+        self.media.shares = None;
+        self.media.members.clear();
+        self.media.linked.clear();
+        self.media.error = None;
+    }
+
+    /// Carries out one media command from the Room's Shares.
+    fn apply_media(&mut self, cmd: MediaCommand) {
+        let engine = &mut self.media.engine;
+        match cmd {
+            MediaCommand::StartShare { share_id, preset } => {
+                if let Err(e) = engine.start_share(share_id, preset) {
+                    self.media.error = Some(problem(&e));
+                    // Let the Room's Shares forget the Share that never ran.
+                    self.share_event(ShareEvent::MediaState(ShareState {
+                        share_id,
+                        generation: 0,
+                        state: ShareStatus::Ended,
+                        codec: Codec::H264,
+                        preset,
+                        width: 0,
+                        height: 0,
+                        fps: 0,
+                        has_audio: false,
+                    }));
+                }
+            }
+            MediaCommand::StopShare { share_id } => engine.stop_share(share_id),
+            MediaCommand::AddViewer { share_id, viewer } => engine.add_viewer(share_id, viewer),
+            MediaCommand::RemoveViewer { share_id, viewer } => {
+                engine.remove_viewer(share_id, viewer)
+            }
+            MediaCommand::KeyframeRequest { share_id, .. } => engine.keyframe_request(share_id),
+            MediaCommand::Stalled { share_id } => engine.stalled(share_id, self.media.now),
+        }
+    }
+
+    /// Hands media events to the Room's Shares and stops decodes of
+    /// Shares no longer watched.
+    fn media_events(&mut self) {
+        while let Some(event) = self.media.engine.poll_event() {
+            self.share_event(match event {
+                MediaEvent::ShareState(state) => ShareEvent::MediaState(state),
+                MediaEvent::KeyframeNeeded { share_id, reason } => {
+                    ShareEvent::RequestKeyframe { share_id, reason }
+                }
+            });
+        }
+        let shares = &self.media.shares;
+        let gone: Vec<_> = self
+            .media
+            .watched
+            .iter()
+            .copied()
+            .filter(|id| !shares.as_ref().is_some_and(|s| s.is_watching(*id)))
+            .collect();
+        for share_id in gone {
+            self.media.watched.remove(&share_id);
+            self.media.engine.unwatch(share_id);
+        }
+    }
+
+    /// Moves video frames between the transport and the media engine.
+    fn pump_media(&mut self, now: Duration) {
+        for (id, (conn, _)) in self.links.iter_mut() {
+            while let Some(bytes) = conn.recv_frame() {
+                if bytes.first() == Some(&(STREAM_AVATAR as u8)) {
+                    // Invalid or oversize avatars are dropped without a word.
+                    if let Some(jpeg) = avatar::accept_stream(&bytes) {
+                        self.avatars.insert(*id, jpeg);
+                    }
+                } else {
+                    self.media.engine.receive(now, &bytes);
+                }
+            }
+        }
+        if let Err(e) = self.media.engine.step(now) {
+            self.media.error = Some(problem(&e));
+            if let Some(handle) = self.media.engine.share() {
+                self.media.engine.stop_share(handle.state().share_id);
+            }
+        }
+        for (to, out) in self.media.engine.outgoing(now) {
+            if let Some((conn, _)) = self.links.get_mut(&to) {
+                let _ = conn.send_frame(out.bytes, out.priority, SEND_DEADLINE);
+            }
+        }
     }
 
     fn owner_event(&mut self, now: Duration, event: OwnerEvent) {
@@ -218,11 +531,13 @@ impl<T: Transport> Session<T> {
             }
             Role::Idle | Role::Ended(_) => CloseCode::Leave,
         };
+        self.end_media();
         self.flush();
         for (_, (mut conn, _)) in std::mem::take(&mut self.links) {
             conn.close(code);
         }
         self.requests.clear();
+        self.avatars.clear();
         self.notice = None;
         self.role = Role::Idle;
     }
@@ -237,9 +552,8 @@ impl<T: Transport> Session<T> {
                 Role::Owner(room) => room.members().iter().any(|m| m.endpoint_id == *id),
                 Role::Joiner {
                     member: Some(member),
-                    owner,
                     ..
-                } => id == owner || member.connected().contains(id),
+                } => member.peer_link(*id) == Some(PeerLink::Connected),
                 _ => false,
             })
             .collect()
@@ -256,6 +570,7 @@ impl<T: Transport> Session<T> {
 
     /// Moves bytes between the transport and the Room state machine.
     pub fn poll(&mut self, now: Duration) {
+        self.media.now = now;
         if let Role::Joiner {
             member: Some(member),
             ..
@@ -324,6 +639,8 @@ impl<T: Transport> Session<T> {
             _ => {}
         }
         self.flush();
+        self.pump_media(now);
+        self.flush();
         self.end_if_out();
     }
 
@@ -358,6 +675,17 @@ impl<T: Transport> Session<T> {
         relay_url: &str,
         msg: ControlMessage,
     ) {
+        if matches!(
+            msg,
+            ControlMessage::ShareState(_)
+                | ControlMessage::Subscribe { .. }
+                | ControlMessage::Unsubscribe { .. }
+                | ControlMessage::KeyframeRequest { .. }
+        ) {
+            self.sync_members();
+            self.share_event(ShareEvent::Received { from, msg });
+            return;
+        }
         match &mut self.role {
             Role::Owner(room) => {
                 if let ControlMessage::Hello(hello) = msg {
@@ -366,6 +694,8 @@ impl<T: Transport> Session<T> {
                         relay_url: relay_url.to_string(),
                     };
                     room.handle(now, OwnerEvent::Hello { from, hello });
+                } else {
+                    room.handle(now, OwnerEvent::Received { from, msg });
                 }
             }
             Role::Joiner {
@@ -382,7 +712,15 @@ impl<T: Transport> Session<T> {
                 if *joiner.state() == JoinState::Waiting && deadline.is_none() {
                     *deadline = Some(now + ADMISSION_TIMEOUT);
                 }
-                *member = joiner.take_member(self.transport.local_id()).map(Box::new);
+                *member = joiner.take_member(self.transport.local_id()).map(|mut m| {
+                    // An edit made while knocking has not reached the knock.
+                    if !self.name.is_empty() {
+                        m.set_profile(Profile {
+                            name: self.name.clone(),
+                        });
+                    }
+                    Box::new(m)
+                });
             }
             Role::Idle | Role::Ended(_) => {}
         }
@@ -445,6 +783,15 @@ impl<T: Transport> Session<T> {
                     .or_else(|| member.as_mut().and_then(|m| m.poll_command())),
                 Role::Idle | Role::Ended(_) => None,
             };
+            let cmd = match cmd {
+                Some(cmd) => Some(cmd),
+                None => {
+                    // Roster changes reach the Shares before their commands.
+                    self.sync_members();
+                    self.media_events();
+                    self.media.shares.as_mut().and_then(Shares::poll_command)
+                }
+            };
             let Some(cmd) = cmd else { return };
             match cmd {
                 Command::Connect { to, relay_url } => {
@@ -482,10 +829,18 @@ impl<T: Transport> Session<T> {
                 Command::NotifyIncompatible {
                     name, app_version, ..
                 } => self.notice = Some(update_notice(&name, &app_version)),
-                // Shares are not wired into the app yet.
-                Command::Media(_) => {}
+                Command::SendAvatar { to } => self.send_avatar(to),
+                Command::Media(cmd) => self.apply_media(cmd),
             }
         }
+    }
+}
+
+fn problem(e: &ruda_media::Error) -> ShareProblem {
+    if e.is_no_hardware() {
+        ShareProblem::NoHardware
+    } else {
+        ShareProblem::Failed(e.to_string())
     }
 }
 

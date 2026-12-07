@@ -32,6 +32,7 @@ fn open(cx: &mut TestAppContext, phase: Phase) -> Harness<'_> {
             phase,
             offline: None,
             notice: None,
+            avatars: Default::default(),
         });
         store
     });
@@ -123,6 +124,7 @@ fn admission_cards_follow_the_room_state(cx: &mut TestAppContext) {
             phase: owner_room(vec![request(BIA, "Bia", 100), request(CAIO, "Caio", 120)]),
             offline: None,
             notice: None,
+            avatars: Default::default(),
         });
         cx.notify();
     });
@@ -224,6 +226,7 @@ fn admitted_joiner_leaves_the_waiting_card(cx: &mut TestAppContext) {
             }),
             offline: None,
             notice: None,
+            avatars: Default::default(),
         });
         cx.notify();
     });

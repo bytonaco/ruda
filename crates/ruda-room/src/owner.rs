@@ -2,6 +2,7 @@ use crate::{ADMISSION_TIMEOUT, Command, GRACE, MAX_MEMBERS, Remote};
 use ruda_proto::{
     Admitted, Caps, CloseCode, Compat, ControlMessage, EndpointId, Hello, HelloKind, Incompatible,
     Invite, InviteToken, PROTO, Profile, RoomId, Roster, RosterEntry, Welcome, negotiate,
+    normalize_name,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::time::Duration;
@@ -29,6 +30,13 @@ pub enum OwnerEvent {
     Decline(EndpointId),
     /// The connection to a Peer closed.
     Disconnected(EndpointId),
+    /// A control message other than a `Hello` arrived from a Peer.
+    Received {
+        from: EndpointId,
+        msg: ControlMessage,
+    },
+    /// The Room Owner edited its own Profile.
+    SetProfile(Profile),
     /// A Member closed its link with `Leave`.
     Left(EndpointId),
     /// The Room Owner removes a Member.
@@ -61,7 +69,8 @@ pub struct OwnerRoom {
 }
 
 impl OwnerRoom {
-    pub fn new(config: OwnerConfig) -> Self {
+    pub fn new(mut config: OwnerConfig) -> Self {
+        config.profile.name = normalize_name(&config.profile.name);
         let owner = RosterEntry {
             endpoint_id: config.id,
             relay_url: config.relay_url.clone(),
@@ -158,6 +167,21 @@ impl OwnerRoom {
                     self.away.entry(id).or_insert(now);
                 }
             }
+            OwnerEvent::Received {
+                from,
+                msg: ControlMessage::Profile(profile),
+            } => self.rename(from, &profile.name),
+            OwnerEvent::Received { .. } => {}
+            OwnerEvent::SetProfile(profile) => {
+                self.config.profile.name = normalize_name(&profile.name);
+                let me = self.config.id;
+                let name = self.config.profile.name.clone();
+                self.rename(me, &name);
+                let others: Vec<_> = self.members[1..].iter().map(|m| m.endpoint_id).collect();
+                for to in others {
+                    self.introduce(to);
+                }
+            }
             OwnerEvent::Left(id) => {
                 self.disconnected_pending(id);
                 self.drop_member(id, None);
@@ -227,13 +251,44 @@ impl OwnerRoom {
         })
     }
 
+    /// Our Profile, then our avatar, to a Member.
+    fn introduce(&mut self, to: EndpointId) {
+        self.commands.push_back(Command::Send {
+            to,
+            msg: ControlMessage::Profile(self.config.profile.clone()),
+        });
+        self.commands.push_back(Command::SendAvatar { to });
+    }
+
+    /// A Member's name changed: the roster follows and every other Member
+    /// hears the new one.
+    fn rename(&mut self, id: EndpointId, name: &str) {
+        let name = normalize_name(name);
+        let Some(entry) = self.members.iter_mut().find(|m| m.endpoint_id == id) else {
+            return;
+        };
+        if entry.name == name {
+            return;
+        }
+        entry.name = name;
+        self.epoch += 1;
+        let roster = self.roster();
+        let to: Vec<_> = self.members[1..].iter().map(|m| m.endpoint_id).collect();
+        for to in to {
+            self.commands.push_back(Command::Send {
+                to,
+                msg: ControlMessage::Roster(roster.clone()),
+            });
+        }
+    }
+
     fn is_member(&self, id: EndpointId) -> bool {
         self.members.iter().any(|m| m.endpoint_id == id)
     }
 
     fn on_hello(&mut self, now: Duration, from: Remote, hello: Hello) {
         let close = |code| Command::Close { to: from.id, code };
-        let (invite_token, profile) = match hello.kind {
+        let (invite_token, mut profile) = match hello.kind {
             HelloKind::Knock {
                 invite_token,
                 profile,
@@ -245,6 +300,7 @@ impl OwnerRoom {
                 return;
             }
         };
+        profile.name = normalize_name(&profile.name);
         if let Compat::Incompatible { .. } = negotiate(PROTO, hello.proto) {
             self.commands.push_back(Command::Send {
                 to: from.id,
@@ -284,6 +340,7 @@ impl OwnerRoom {
                         roster: self.roster(),
                     }),
                 });
+                self.introduce(from.id);
             }
             return;
         }
@@ -373,6 +430,7 @@ impl OwnerRoom {
                 msg,
             });
         }
+        self.introduce(id);
         if self.members.len() >= MAX_MEMBERS {
             let waiting: Vec<_> = self.pending.keys().copied().collect();
             for id in waiting {

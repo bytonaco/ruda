@@ -1,0 +1,76 @@
+//! Real VideoToolbox. Run with `cargo test -p ruda-codec --features hw --
+//! --ignored`; each test probes first and skips with a logged reason.
+#![cfg(all(feature = "hw", target_os = "macos"))]
+
+use ruda_capture::macos::{Frame, PIXEL_420F, PixelBuffer};
+use ruda_codec::avcc::split_payload;
+use ruda_codec::macos::{VtDecoder, VtEncoder};
+use ruda_codec::{Decoder, EncodeConfig, Encoder, Error, GpuFrame};
+
+const BALANCED: EncodeConfig = EncodeConfig {
+    width: 1280,
+    height: 720,
+    fps: 30,
+    bitrate_bps: 5_000_000,
+};
+
+fn frame(frame_id: u64, luma: u8) -> GpuFrame {
+    GpuFrame::Native(Frame {
+        buffer: PixelBuffer::grey(BALANCED.width, BALANCED.height, luma).unwrap(),
+        frame_id,
+        capture_ts_us: frame_id * 33_333,
+    })
+}
+
+fn encoder() -> Option<VtEncoder> {
+    match VtEncoder::new(BALANCED) {
+        Ok(enc) => Some(enc),
+        Err(Error::NoHardware) => {
+            eprintln!("skipped: no hardware H.264 encoder");
+            None
+        }
+        Err(e) => panic!("encoder: {e}"),
+    }
+}
+
+#[test]
+#[ignore = "hw: needs a hardware H.264 encoder"]
+fn idr_only_when_asked_and_keyframes_carry_avcc() {
+    let Some(mut enc) = encoder() else { return };
+    let mut keys = Vec::new();
+    for i in 0..12 {
+        let out = enc.encode(frame(i, 100), i == 0 || i == 8).unwrap();
+        assert_eq!(out.frame_id, i);
+        assert_eq!(out.capture_ts_us, i * 33_333);
+        let (params, _) = split_payload(&out.data).unwrap();
+        assert_eq!(params.is_some(), out.keyframe, "frame {i}");
+        keys.push(out.keyframe);
+    }
+    let expected: Vec<_> = (0..12).map(|i| i == 0 || i == 8).collect();
+    assert_eq!(keys, expected);
+}
+
+#[test]
+#[ignore = "hw: needs a hardware H.264 encoder and decoder"]
+fn round_trip_decodes_to_420f_surfaces() {
+    let Some(mut enc) = encoder() else { return };
+    let mut dec = VtDecoder::new();
+    let delta = enc.encode(frame(0, 60), false);
+    // The first frame is an IDR whatever was asked.
+    let first = delta.unwrap();
+    assert!(first.keyframe);
+    let second = enc.encode(frame(1, 180), false).unwrap();
+    assert!(!second.keyframe);
+
+    assert!(matches!(dec.decode(&second.data), Err(Error::NeedKeyframe)));
+    for (out, luma) in [(&first, 60), (&second, 180)] {
+        let GpuFrame::Native(img) = dec.decode(&out.data).unwrap() else {
+            panic!("not a native frame")
+        };
+        assert_eq!(img.buffer.pixel_format(), PIXEL_420F);
+        assert_eq!(img.buffer.size(), (BALANCED.width, BALANCED.height));
+        assert!(img.buffer.is_io_surface());
+        let got = img.buffer.mean_luma().unwrap();
+        assert!(got.abs_diff(luma) < 12, "luma {got}, want {luma}");
+    }
+}

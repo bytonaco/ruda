@@ -1,26 +1,31 @@
 //! Threads per ADR 0003: the GPUI main thread runs the UI only; a 2-worker
 //! tokio runtime runs iroh and the Room driver. Snapshots flow to the UI on
-//! one channel and intents flow back on another.
+//! one channel and intents flow back on another. Each watched Share's
+//! decode thread wakes the window directly through a third.
 
 use anyhow::Result;
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use ruda::fl;
 use ruda::link;
-// Wired in by later tickets (Shares).
 use ruda::profile;
 use ruda::session::Session;
 use ruda::state::{Intent, RoomStore, Snapshot};
 use ruda::ui::RudaApp;
+use ruda::ui::video::Video;
 use ruda_capture as _;
 use ruda_codec as _;
-use ruda_media as _;
+use ruda_media::{GpuFrame, MediaEngine, PlatformBackend, Slot};
+use ruda_proto::ShareId;
 use ruda_transport::identity::{DeviceIdentity, KeyringStore};
 use ruda_transport::iroh::{IrohTransport, Settings};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 /// How often the driver polls the transport when nothing else wakes it.
 const POLL: Duration = Duration::from_millis(10);
+/// How often it polls while a Share is live or watched, for frames.
+const MEDIA_POLL: Duration = Duration::from_millis(2);
 /// How long the endpoint may take to reach its home Relay at startup.
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long quitting waits for the Room's connections to close.
@@ -51,7 +56,8 @@ fn main() -> Result<()> {
     let origin = Instant::now();
     let (intent_tx, intent_rx) = unbounded_channel();
     let (snapshot_tx, snapshot_rx) = unbounded_channel();
-    rt.spawn(drive(origin, intent_rx, snapshot_tx));
+    let (frame_tx, frame_rx) = unbounded_channel::<Decoded>();
+    rt.spawn(drive(origin, intent_rx, snapshot_tx, frame_tx));
 
     let profile_path = profile::default_path();
     let name = profile_path.as_deref().and_then(profile::load);
@@ -69,6 +75,11 @@ fn main() -> Result<()> {
     app.run(move |cx: &mut App| {
         let store = cx.new(|_| RoomStore::new(move || origin.elapsed(), intent_tx));
         feed(&store, snapshot_rx, cx);
+        // The saved Profile goes to the driver before any Room exists.
+        if let Some(name) = name.clone() {
+            let avatar = profile_path.as_deref().and_then(profile::load_avatar);
+            store.read(cx).send(Intent::SetProfile { name, avatar });
+        }
         let quit_store = store.clone();
         cx.on_app_quit(move |cx| {
             quit_store.read(cx).send(Intent::Leave);
@@ -80,6 +91,9 @@ fn main() -> Result<()> {
         let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                // The Room window is a Viewer window: frames are drawn the
+                // moment they decode, focused or not.
+                inactive_frame_interval: None,
                 window_min_size: Some(size(px(720.), px(480.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some(fl!("app-title").into()),
@@ -87,7 +101,11 @@ fn main() -> Result<()> {
                 }),
                 ..Default::default()
             },
-            move |_, cx| cx.new(|cx| RudaApp::new(store, name, profile_path, cx)),
+            move |_, cx| {
+                let app = cx.new(|cx| RudaApp::new(store, name, profile_path, cx));
+                show_frames(app.read(cx).video(), frame_rx, origin, cx);
+                app
+            },
         );
         route_links(window, link_rx, cx);
         cx.on_window_closed(|cx, _| {
@@ -125,6 +143,30 @@ fn route_links(
     .detach();
 }
 
+/// A decode thread's wake: the Share and where its newest frame waits.
+type Decoded = (ShareId, Arc<Slot<GpuFrame>>);
+
+/// Shows each decoded frame as soon as its decode thread wakes us.
+fn show_frames(
+    video: gpui::Entity<Video>,
+    mut rx: UnboundedReceiver<Decoded>,
+    origin: Instant,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        while let Some((share_id, slot)) = rx.recv().await {
+            let Some(frame) = slot.take(origin.elapsed()) else {
+                continue;
+            };
+            video.update(cx, |v, cx| {
+                v.show(share_id, frame);
+                cx.notify();
+            });
+        }
+    })
+    .detach();
+}
+
 /// Moves each driver snapshot into the store, on the main thread.
 fn feed(store: &gpui::Entity<RoomStore>, mut rx: UnboundedReceiver<Snapshot>, cx: &mut App) {
     let store = store.clone();
@@ -144,6 +186,7 @@ async fn drive(
     origin: Instant,
     mut intents: UnboundedReceiver<Intent>,
     snapshots: UnboundedSender<Snapshot>,
+    frames: UnboundedSender<Decoded>,
 ) {
     let transport = match bind().await {
         Ok(t) => t,
@@ -155,17 +198,30 @@ async fn drive(
             return;
         }
     };
-    let mut session = Session::new(transport, Box::new(random));
+    let clock = Arc::new(move || origin.elapsed());
+    let wake = Arc::new(move |share_id, slot: &Arc<Slot<GpuFrame>>| {
+        let _ = frames.send((share_id, slot.clone()));
+    });
+    let mut media = MediaEngine::threaded(PlatformBackend::default(), clock, wake);
+    // Each encoded frame wakes the driver to send it at once.
+    let encoded = Arc::new(tokio::sync::Notify::new());
+    let notify = encoded.clone();
+    media.on_encoded(Arc::new(move || notify.notify_one()));
+    let mut session = Session::with_media(transport, Box::new(random), media);
     let mut last = Snapshot::default();
-    let mut tick = tokio::time::interval(POLL);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
+        let poll = if session.media_active() {
+            MEDIA_POLL
+        } else {
+            POLL
+        };
         tokio::select! {
             intent = intents.recv() => match intent {
                 Some(intent) => session.handle(origin.elapsed(), intent),
                 None => break,
             },
-            _ = tick.tick() => {}
+            _ = encoded.notified() => {}
+            _ = tokio::time::sleep(poll) => {}
         }
         session.poll(origin.elapsed());
         let snapshot = session.snapshot();

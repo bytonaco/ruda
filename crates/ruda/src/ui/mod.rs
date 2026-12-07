@@ -5,20 +5,33 @@
 //! it; the view-model methods are what tests assert on.
 
 mod field;
+mod layout;
+mod popout;
+mod profile_form;
+mod settings;
+pub mod video;
 
+pub use layout::grid_rows;
+pub use profile_form::ProfileForm;
+pub use settings::SettingsView;
+
+use crate::avatar;
 use crate::fl;
 use crate::profile;
-use crate::state::{Intent, JoinOutcome, MemberLink, Phase, RoomStore, RoomView};
+use crate::state::{Intent, JoinOutcome, MemberLink, Phase, RoomStore, RoomView, ShareProblem};
 use crate::theme;
 use field::TextField;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, SharedString, Stateful, Task, Window, div,
-    prelude::*, px,
+    AnyElement, AnyWindowHandle, App, ClipboardItem, Context, Entity, SharedString, Stateful, Task,
+    Window, WindowBounds, WindowHandle, WindowOptions, div, img, prelude::*, px, rgb, size,
 };
-use ruda_proto::{EndpointId, Invite};
+use ruda_proto::{EndpointId, Invite, ShareId, initials, normalize_name};
 use ruda_room::MAX_MEMBERS;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
+use video::Video;
 
 /// One join request as the Room Owner's card shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -49,6 +62,39 @@ pub struct Sidebar {
     pub waiting: Vec<String>,
 }
 
+/// One Member in the sidebar: a red ring while sharing, and a Watch
+/// toggle on another Member's Share.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberRow {
+    pub name: String,
+    pub sharing: bool,
+    pub watch: Option<WatchToggle>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WatchToggle {
+    pub share_id: ShareId,
+    /// Shows "Watching"; a click stops watching.
+    pub watching: bool,
+}
+
+/// The Room's bottom bar: Share screen or Stop sharing, and why the last
+/// Share or Watch failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BottomBar {
+    pub sharing: bool,
+    pub error: Option<String>,
+}
+
+/// One watched Share on the stage, with its Sharer's name chip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tile {
+    pub share_id: ShareId,
+    pub name: String,
+    /// A decoded frame is ready to draw.
+    pub has_frame: bool,
+}
+
 /// `m:ss` left, rounded up so it reads 0:00 only once time is up.
 pub fn countdown(left: Duration) -> String {
     let secs = left.as_millis().div_ceil(1000);
@@ -58,12 +104,26 @@ pub fn countdown(left: Duration) -> String {
 pub struct RudaApp {
     store: Entity<RoomStore>,
     name: Option<String>,
+    /// This Peer's own avatar: the 256x256 JPEG, if it has one.
+    avatar: Option<Vec<u8>>,
     profile_path: Option<PathBuf>,
-    name_field: Entity<TextField>,
+    form: Entity<ProfileForm>,
+    settings: Option<WindowHandle<SettingsView>>,
     invite_field: Entity<TextField>,
     invite_invalid: bool,
     copied: bool,
+    video: Entity<Video>,
+    /// The Share filling the Room window, if any.
+    fullscreen: Option<ShareId>,
+    popouts: BTreeMap<ShareId, PopOut>,
     _ticker: Task<()>,
+}
+
+/// One Share in its own window.
+struct PopOut {
+    /// Known once the window exists.
+    handle: Option<AnyWindowHandle>,
+    keep_on_top: bool,
 }
 
 impl RudaApp {
@@ -75,9 +135,29 @@ impl RudaApp {
         profile_path: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        cx.observe(&store, |this: &mut Self, store, cx| {
+            // Frames of Shares no longer watched are let go.
+            let watched: Vec<ShareId> = match &store.read(cx).snapshot().phase {
+                Phase::Room(room) => room
+                    .shares
+                    .iter()
+                    .filter(|s| s.watching)
+                    .map(|s| s.share_id)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            this.video
+                .update(cx, |v, _| v.retain(|id| watched.contains(&id)));
+            this.retain_layout(&watched, cx);
+            cx.notify();
+        })
+        .detach();
+        let video = cx.new(|_| Video::default());
+        cx.observe(&video, |_, _, cx| cx.notify()).detach();
         let prefill = name.clone().unwrap_or_else(profile::os_name);
-        let name_field = cx.new(|cx| TextField::new(prefill, fl!("first-run-name").into(), cx));
+        let avatar = profile_path.as_deref().and_then(profile::load_avatar);
+        let first_avatar = avatar.clone();
+        let form = cx.new(|cx| ProfileForm::new(prefill, first_avatar, cx));
         let invite_field =
             cx.new(|cx| TextField::new(String::new(), fl!("home-join-placeholder").into(), cx));
         // Countdowns redraw once a second.
@@ -92,11 +172,16 @@ impl RudaApp {
         RudaApp {
             store,
             name,
+            avatar,
             profile_path,
-            name_field,
+            form,
+            settings: None,
             invite_field,
             invite_invalid: false,
             copied: false,
+            video,
+            fullscreen: None,
+            popouts: BTreeMap::new(),
             _ticker: ticker,
         }
     }
@@ -138,6 +223,189 @@ impl RudaApp {
                 Vec::new()
             },
         })
+    }
+
+    /// Where decoded frames go to be drawn.
+    pub fn video(&self) -> Entity<Video> {
+        self.video.clone()
+    }
+
+    pub fn member_rows(&self, cx: &App) -> Vec<MemberRow> {
+        let Some(room) = self.room(cx) else {
+            return Vec::new();
+        };
+        room.members
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let id = room.member_ids.get(i).copied();
+                let share = room.shares.iter().find(|s| Some(s.sharer) == id);
+                MemberRow {
+                    name: name.clone(),
+                    sharing: share.is_some() || (room.sharing && id == room.local),
+                    watch: share.map(|s| WatchToggle {
+                        share_id: s.share_id,
+                        watching: s.watching,
+                    }),
+                }
+            })
+            .collect()
+    }
+
+    pub fn bottom_bar(&self, cx: &App) -> Option<BottomBar> {
+        let room = self.room(cx)?;
+        Some(BottomBar {
+            sharing: room.sharing,
+            error: room.share_error.as_ref().map(|e| match e {
+                ShareProblem::NoHardware => fl!("share-no-hardware"),
+                ShareProblem::Failed(error) => fl!("share-failed", error = error.as_str()),
+            }),
+        })
+    }
+
+    pub fn tiles(&self, cx: &App) -> Vec<Tile> {
+        let Some(room) = self.room(cx) else {
+            return Vec::new();
+        };
+        let video = self.video.read(cx);
+        room.shares
+            .iter()
+            .filter(|s| s.watching && !self.popouts.contains_key(&s.share_id))
+            .map(|s| Tile {
+                share_id: s.share_id,
+                name: s.name.clone(),
+                has_frame: video.frame(s.share_id).is_some(),
+            })
+            .collect()
+    }
+
+    /// The Share filling the Room window.
+    pub fn fullscreen(&self) -> Option<ShareId> {
+        self.fullscreen
+    }
+
+    pub fn enter_fullscreen(&mut self, share_id: ShareId, cx: &mut Context<Self>) {
+        self.fullscreen = Some(share_id);
+        cx.notify();
+    }
+
+    pub fn exit_fullscreen(&mut self, cx: &mut Context<Self>) {
+        self.fullscreen = None;
+        cx.notify();
+    }
+
+    /// Shares showing in their own windows.
+    pub fn popped_out(&self) -> Vec<ShareId> {
+        self.popouts.keys().copied().collect()
+    }
+
+    pub fn keep_on_top(&self, share_id: ShareId) -> bool {
+        self.popouts.get(&share_id).is_some_and(|p| p.keep_on_top)
+    }
+
+    /// Moves a Share from the grid into its own window. The same decoded
+    /// frames feed it; nothing is re-subscribed.
+    pub fn pop_out(&mut self, share_id: ShareId, cx: &mut Context<Self>) {
+        let keep_on_top = self.keep_on_top(share_id);
+        self.open_popout(share_id, keep_on_top, cx);
+    }
+
+    /// Reopens the pop-out window as (not) always above other windows.
+    pub fn set_keep_on_top(&mut self, share_id: ShareId, on: bool, cx: &mut Context<Self>) {
+        if self.popouts.contains_key(&share_id) {
+            self.open_popout(share_id, on, cx);
+        }
+    }
+
+    /// Closes the pop-out and puts the Share back in the grid.
+    pub fn back_to_room(&mut self, share_id: ShareId, cx: &mut Context<Self>) {
+        if let Some(handle) = self.popouts.remove(&share_id).and_then(|p| p.handle) {
+            close_window(handle, cx);
+        }
+        cx.notify();
+    }
+
+    /// Stops receiving a Share. It is then shown nowhere, and the layout
+    /// drops it when the Room state confirms.
+    pub fn stop_watching(&mut self, share_id: ShareId, cx: &mut Context<Self>) {
+        self.send(Intent::Unwatch(share_id), cx);
+    }
+
+    fn open_popout(&mut self, share_id: ShareId, keep_on_top: bool, cx: &mut Context<Self>) {
+        let Some(name) = self.room(cx).and_then(|r| {
+            r.shares
+                .iter()
+                .find(|s| s.share_id == share_id && s.watching)
+                .map(|s| s.name.clone())
+        }) else {
+            return;
+        };
+        let old = self.popouts.remove(&share_id);
+        let app = cx.entity().downgrade();
+        let video = self.video.clone();
+        popout::open(app, video, share_id, name, keep_on_top, cx);
+        self.popouts.insert(
+            share_id,
+            PopOut {
+                handle: None,
+                keep_on_top,
+            },
+        );
+        if let Some(handle) = old.and_then(|o| o.handle) {
+            close_window(handle, cx);
+        }
+        if self.fullscreen == Some(share_id) {
+            self.fullscreen = None;
+        }
+        cx.notify();
+    }
+
+    fn popout_opened(
+        &mut self,
+        share_id: ShareId,
+        window: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        match self.popouts.get_mut(&share_id) {
+            Some(p) if p.handle.is_none() => p.handle = Some(window),
+            // Already closed or replaced before the window came up.
+            _ => close_window(window, cx),
+        }
+    }
+
+    /// The pop-out window went away on its own (the user closed it): the
+    /// Share returns to the grid.
+    fn popout_closed(
+        &mut self,
+        share_id: ShareId,
+        window: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        if self.popouts.get(&share_id).is_some_and(|p| {
+            p.handle
+                .is_some_and(|h| h.window_id() == window.window_id())
+        }) {
+            self.popouts.remove(&share_id);
+            cx.notify();
+        }
+    }
+
+    /// Forgets layout of Shares no longer watched; their pop-outs close.
+    fn retain_layout(&mut self, watched: &[ShareId], cx: &mut Context<Self>) {
+        if self.fullscreen.is_some_and(|id| !watched.contains(&id)) {
+            self.fullscreen = None;
+        }
+        let gone: Vec<ShareId> = self
+            .popouts
+            .keys()
+            .filter(|id| !watched.contains(id))
+            .copied()
+            .collect();
+        for id in gone {
+            if let Some(handle) = self.popouts.remove(&id).and_then(|p| p.handle) {
+                close_window(handle, cx);
+            }
+        }
     }
 
     /// Each Members row's link note, Room Owner first: `None` when fine.
@@ -203,18 +471,82 @@ impl RudaApp {
         self.store.read(cx).send(intent);
     }
 
+    /// The first-run card's Continue.
     fn save_name(&mut self, cx: &mut Context<Self>) {
-        let name = self.name_field.read(cx).text().trim().to_string();
+        let (name, avatar) = {
+            let form = self.form.read(cx);
+            (form.name(cx), form.avatar().map(<[u8]>::to_vec))
+        };
         if name.is_empty() {
             return;
         }
-        if let Some(path) = &self.profile_path
-            && let Err(e) = profile::save(path, &name)
-        {
-            eprintln!("could not save the Profile: {e}");
+        self.save_profile(name, avatar, cx);
+    }
+
+    /// Keeps the Profile on this device and tells the Room driver, which
+    /// sends it to everyone live.
+    pub fn save_profile(&mut self, name: String, avatar: Option<Vec<u8>>, cx: &mut Context<Self>) {
+        let name = normalize_name(&name);
+        if name.is_empty() {
+            return;
         }
+        if let Some(path) = &self.profile_path {
+            if let Err(e) = profile::save(path, &name) {
+                eprintln!("could not save the Profile: {e}");
+            }
+            if let Err(e) = profile::save_avatar(path, avatar.as_deref()) {
+                eprintln!("could not save the avatar: {e}");
+            }
+        }
+        self.send(
+            Intent::SetProfile {
+                name: name.clone(),
+                avatar: avatar.clone(),
+            },
+            cx,
+        );
         self.name = Some(name);
+        self.avatar = avatar;
         cx.notify();
+    }
+
+    /// This Peer's saved Profile name, once it has one.
+    pub fn profile_name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// Opens the settings window, or brings it forward.
+    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(name) = self.name.clone() else {
+            return;
+        };
+        if let Some(handle) = self.settings
+            && handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+        {
+            return;
+        }
+        let app = cx.entity();
+        let avatar = self.avatar.clone();
+        let bounds = gpui::Bounds::centered(None, size(px(440.), px(360.)), cx);
+        let opened = cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some(fl!("settings-title").into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            move |_, cx| cx.new(|cx| SettingsView::new(app, name, avatar, cx)),
+        );
+        cx.spawn(async move |this, cx| {
+            if let Ok(handle) = opened.await {
+                let _ = this.update(cx, |app, _| app.settings = Some(handle));
+            }
+        })
+        .detach();
     }
 
     fn create_room(&mut self, cx: &mut Context<Self>) {
@@ -254,8 +586,7 @@ impl RudaApp {
             .w(px(360.))
             .child(title(fl!("first-run-title")))
             .child(muted(fl!("first-run-body")))
-            .child(self.name_field.clone())
-            .child(muted(fl!("first-run-note")))
+            .child(self.form.clone())
             .child(
                 div().flex().justify_end().child(
                     button("save-name", fl!("first-run-continue"), Kind::Primary)
@@ -312,6 +643,59 @@ impl RudaApp {
                                 .child(fl!("home-invite-invalid")),
                         )
                     }),
+            )
+            .child(
+                div().flex().justify_end().child(
+                    button("open-settings", fl!("settings-open"), Kind::Ghost)
+                        .debug_selector(|| "open-settings".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+                ),
+            )
+            .into_any_element()
+    }
+
+    /// One Share filling the whole window, with an Exit control.
+    fn fullscreen_view(
+        &self,
+        share_id: ShareId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let picture = share_picture(self.video.read(cx).frame(share_id));
+        div()
+            .size_full()
+            .relative()
+            .bg(gpui::black())
+            .child(picture)
+            .child(name_chip(&name))
+            .child(
+                div()
+                    .absolute()
+                    .top_2()
+                    .right_2()
+                    .flex()
+                    .gap_1()
+                    .child(
+                        button(
+                            "stop-watching-fullscreen",
+                            fl!("tile-stop-watching"),
+                            Kind::Danger,
+                        )
+                        .bg(theme::elevated())
+                        .debug_selector(|| "stop-watching-fullscreen".into())
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.stop_watching(share_id, cx)),
+                        ),
+                    )
+                    .child(
+                        button(
+                            "exit-fullscreen",
+                            fl!("tile-exit-fullscreen"),
+                            Kind::Primary,
+                        )
+                        .debug_selector(|| "exit-fullscreen".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.exit_fullscreen(cx))),
+                    ),
             )
             .into_any_element()
     }
@@ -376,38 +760,86 @@ impl RudaApp {
         };
         let owner = room.owner;
         let ids = room.member_ids.clone();
-        let person = |name: &str| {
+        let avatars = self.store.read(cx).snapshot().avatars.clone();
+        let person = |name: &str, id: Option<EndpointId>| {
+            let jpeg = id.and_then(|id| avatars.get(&id));
             div()
                 .flex()
                 .items_center()
                 .gap_2()
                 .py_1()
-                .child(avatar(name))
-                .child(div().flex_1().child(name.to_string()))
+                .child(avatar_view(name, id, jpeg.map(|a| &a[..]), 24.))
+                .child(div().flex_1().child(shown_name(name)))
         };
         let notes = self.member_links(cx);
-        let members = model.members.iter().enumerate().map(|(i, m)| {
-            let target = ids.get(i).copied();
-            let note = notes.get(i).cloned().flatten();
-            person(m)
-                .when_some(note, |d, note| d.child(muted(note)))
-                .when(i == 0, |d| d.child(muted(fl!("room-owner"))))
-                .when(owner && i > 0 && target.is_some(), |d| {
-                    d.child(
-                        button(("remove", i), fl!("room-remove"), Kind::Ghost)
-                            .debug_selector(move || format!("remove-{i}"))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if let Some(id) = target {
-                                    this.send(Intent::Remove(id), cx)
-                                }
-                            })),
-                    )
-                })
-        });
+        let members =
+            self.member_rows(cx)
+                .into_iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    let ring = if row.sharing {
+                        theme::danger()
+                    } else {
+                        gpui::transparent_black().into()
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .py_1()
+                        .child(div().rounded_full().border_2().border_color(ring).child(
+                            avatar_view(
+                                &row.name,
+                                ids.get(i).copied(),
+                                ids.get(i).and_then(|id| avatars.get(id)).map(|a| &a[..]),
+                                24.,
+                            ),
+                        ))
+                        .child(div().flex_1().child(shown_name(&row.name)))
+                        .when_some(notes.get(i).cloned().flatten(), |d, note| {
+                            d.child(muted(note))
+                        })
+                        .when(i == 0, |d| d.child(muted(fl!("room-owner"))))
+                        .when(owner && i > 0 && ids.get(i).is_some(), |d| {
+                            let target = ids.get(i).copied();
+                            d.child(
+                                button(("remove", i), fl!("room-remove"), Kind::Ghost)
+                                    .debug_selector(move || format!("remove-{i}"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(id) = target {
+                                            this.send(Intent::Remove(id), cx)
+                                        }
+                                    })),
+                            )
+                        })
+                        .when_some(row.watch, |d, toggle| {
+                            let (label, kind, intent) = if toggle.watching {
+                                (
+                                    fl!("member-watching"),
+                                    Kind::Primary,
+                                    Intent::Unwatch(toggle.share_id),
+                                )
+                            } else {
+                                (
+                                    fl!("member-watch"),
+                                    Kind::Ghost,
+                                    Intent::Watch(toggle.share_id),
+                                )
+                            };
+                            d.child(
+                                button(("watch", i), label, kind)
+                                    .debug_selector(move || format!("watch-{i}"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.send(intent.clone(), cx)
+                                    })),
+                            )
+                        })
+                });
         let waiting = model
             .waiting
             .iter()
-            .map(|w| person(w).child(muted(fl!("room-waiting-badge"))));
+            .zip(&room.requests)
+            .map(|(w, r)| person(w, Some(r.peer)).child(muted(fl!("room-waiting-badge"))));
         let section = |label: String| {
             div()
                 .text_size(theme::small_size())
@@ -470,22 +902,137 @@ impl RudaApp {
                     .debug_selector(move || leave_id.into())
                     .on_click(cx.listener(|this, _, _, cx| this.send(Intent::Leave, cx))),
             );
+        if let Some(share_id) = self.fullscreen
+            && let Some(name) = room
+                .shares
+                .iter()
+                .find(|s| s.share_id == share_id && s.watching)
+                .map(|s| s.name.clone())
+        {
+            return self.fullscreen_view(share_id, name, cx);
+        }
+        let tiles = self.tiles(cx);
+        let video = self.video.read(cx);
+        let mut elements = tiles.iter().enumerate().map(|(i, t)| {
+            let share_id = t.share_id;
+            let picture = share_picture(video.frame(share_id));
+            let group = SharedString::from(format!("tile-{i}"));
+            let controls = div()
+                .absolute()
+                .top_2()
+                .right_2()
+                .flex()
+                .gap_1()
+                .child(
+                    button(("fullscreen", i), fl!("tile-fullscreen"), Kind::Ghost)
+                        .bg(theme::elevated())
+                        .debug_selector(move || format!("fullscreen-{i}"))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.enter_fullscreen(share_id, cx)),
+                        ),
+                )
+                .child(
+                    button(("pop-out", i), fl!("tile-pop-out"), Kind::Ghost)
+                        .bg(theme::elevated())
+                        .debug_selector(move || format!("pop-out-{i}"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.pop_out(share_id, cx))),
+                )
+                .child(
+                    button(
+                        ("stop-watching", i),
+                        fl!("tile-stop-watching"),
+                        Kind::Danger,
+                    )
+                    .bg(theme::elevated())
+                    .debug_selector(move || format!("stop-watching-{i}"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.stop_watching(share_id, cx))),
+                )
+                .opacity(0.)
+                .group_hover(group.clone(), |s| s.opacity(1.));
+            div()
+                .group(group)
+                .relative()
+                .flex_1()
+                .min_w(px(160.))
+                .h_full()
+                .bg(gpui::black())
+                .rounded_md()
+                .overflow_hidden()
+                .child(picture)
+                .child(name_chip(&t.name))
+                .child(controls)
+                .into_any_element()
+        });
+        let mut tile_elements: Vec<AnyElement> = Vec::new();
+        for n in grid_rows(tiles.len()) {
+            let row: Vec<AnyElement> = elements.by_ref().take(n).collect();
+            tile_elements.push(
+                div()
+                    .flex_1()
+                    .flex()
+                    .gap_2()
+                    .children(row)
+                    .into_any_element(),
+            );
+        }
+        let bar = self.bottom_bar(cx).unwrap_or(BottomBar {
+            sharing: false,
+            error: None,
+        });
+        let share_button = if bar.sharing {
+            button("stop-sharing", fl!("share-stop"), Kind::Danger)
+                .debug_selector(|| "stop-sharing".into())
+                .on_click(cx.listener(|this, _, _, cx| this.send(Intent::StopSharing, cx)))
+        } else {
+            button("share-screen", fl!("share-screen"), Kind::Primary)
+                .debug_selector(|| "share-screen".into())
+                .on_click(cx.listener(|this, _, _, cx| this.send(Intent::ShareScreen, cx)))
+        };
+        let bottom_bar = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .h(px(44.))
+            .border_t_1()
+            .border_color(theme::border())
+            .bg(theme::elevated())
+            .child(share_button)
+            .when_some(bar.error, |d, error| {
+                d.child(div().text_color(theme::danger()).child(error))
+            });
+        let banner = self.room_banner(cx);
+        let notice = self.store.read(cx).snapshot().notice.clone();
+        let content = if tile_elements.is_empty() {
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_col()
+                .gap_2()
+                .child(muted(fl!("room-stage-empty")))
+        } else {
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_2()
+                .children(tile_elements)
+        };
         let stage = div()
             .flex_1()
             .h_full()
             .flex()
-            .items_center()
-            .justify_center()
             .flex_col()
-            .gap_2()
-            .when_some(self.room_banner(cx), |d, banner| {
+            .when_some(banner, |d, banner| {
                 d.child(div().text_color(theme::danger()).child(banner))
             })
-            .child(muted(fl!("room-stage-empty")))
-            .when_some(
-                self.store.read(cx).snapshot().notice.clone(),
-                |d, notice| d.child(div().text_color(theme::danger()).child(notice)),
-            );
+            .child(content.when_some(notice, |d, notice| {
+                d.child(div().text_color(theme::danger()).child(notice))
+            }))
+            .child(bottom_bar);
         let cards = self
             .admission_cards(cx)
             .into_iter()
@@ -499,7 +1046,12 @@ impl RudaApp {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(avatar(&c.name))
+                            .child(avatar_view(
+                                &c.name,
+                                Some(c.peer),
+                                avatars.get(&c.peer).map(|a| &a[..]),
+                                32.,
+                            ))
                             .child(
                                 div()
                                     .flex()
@@ -548,6 +1100,40 @@ impl RudaApp {
             )
             .into_any_element()
     }
+}
+
+/// A Share's picture, or a note while no frame has decoded yet.
+fn share_picture(frame: Option<&ruda_media::GpuFrame>) -> AnyElement {
+    match frame {
+        Some(frame) => video::surface(frame),
+        None => div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(muted(fl!("tile-waiting")))
+            .into_any_element(),
+    }
+}
+
+/// The Sharer's name over a corner of the picture.
+fn name_chip(name: &str) -> gpui::Div {
+    div()
+        .absolute()
+        .bottom_2()
+        .left_2()
+        .px_2()
+        .rounded_sm()
+        .bg(theme::elevated())
+        .text_size(theme::small_size())
+        .child(name.to_string())
+}
+
+fn close_window(handle: AnyWindowHandle, cx: &mut App) {
+    // The window may be mid-update (a click in it asked for this).
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    });
 }
 
 fn outcome_text(outcome: JoinOutcome) -> (String, String) {
@@ -650,20 +1236,42 @@ fn muted(text: impl Into<SharedString>) -> gpui::Div {
     div().text_color(theme::muted()).child(text.into())
 }
 
-/// Coloured initials; the colour follows the name for now.
-fn avatar(name: &str) -> gpui::Div {
-    let initial: String = name
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().collect())
-        .unwrap_or_default();
-    div()
+/// What to show for a Member's name: a Peer whose name was cut to nothing
+/// still gets a label.
+fn shown_name(name: &str) -> String {
+    if name.is_empty() {
+        fl!("profile-unnamed")
+    } else {
+        name.to_string()
+    }
+}
+
+/// A circle: the avatar image when there is one, else the initials on a
+/// colour derived from the EndpointId. The fallback also covers the moment
+/// before an image loads. `id` is `None` for a Profile not yet in a Room.
+fn avatar_view(name: &str, id: Option<EndpointId>, jpeg: Option<&[u8]>, side: f32) -> gpui::Div {
+    let circle = div()
         .flex()
+        .flex_none()
         .items_center()
         .justify_center()
-        .size(px(24.))
+        .size(px(side))
         .rounded_full()
-        .bg(theme::raised())
-        .text_size(theme::small_size())
-        .child(initial)
+        .overflow_hidden();
+    if let Some(jpeg) = jpeg {
+        let image = Arc::new(gpui::Image::from_bytes(
+            gpui::ImageFormat::Jpeg,
+            jpeg.to_vec(),
+        ));
+        return circle.child(img(image).size_full().object_fit(gpui::ObjectFit::Cover));
+    }
+    let fill: gpui::Hsla = id.map_or(theme::raised().into(), |id| {
+        let [r, g, b] = avatar::colour_of(id);
+        rgb(u32::from_be_bytes([0, r, g, b])).into()
+    });
+    circle
+        .bg(fill)
+        .text_color(theme::on_accent())
+        .text_size(px(side * 0.42))
+        .child(initials(name))
 }

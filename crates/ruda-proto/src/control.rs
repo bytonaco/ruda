@@ -171,6 +171,10 @@ pub enum ControlMessage {
     /// The acceptor cannot speak the dialer's major version.
     #[n(8)]
     Incompatible(#[n(0)] Incompatible),
+    /// A Peer's own Profile name, sent on connect and whenever it changes.
+    /// The avatar follows on its own uni stream.
+    #[n(9)]
+    Profile(#[n(0)] Profile),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]

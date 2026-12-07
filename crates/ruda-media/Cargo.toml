@@ -11,6 +11,8 @@ workspace = true
 [features]
 # Fake capture and codecs, for tests and ruda-sim.
 fake = ["ruda-capture/fake", "ruda-codec/fake"]
+# Hardware tests: the real platform pipeline. They probe first and skip.
+hw = ["ruda-capture/hw", "ruda-codec/hw"]
 
 [dependencies]
 ruda-proto.workspace = true

@@ -27,6 +27,7 @@ index.
 | 6     | `Unsubscribe`    | Viewer to Sharer           |
 | 7     | `KeyframeRequest`| Viewer to Sharer           |
 | 8     | `Incompatible`   | acceptor to dialer         |
+| 9     | `Profile`        | either side, any link      |
 
 Enum members that are indexed too (`HelloKind`, `ShareStatus`, `Codec`,
 `Preset`, `KeyframeReason`, `PauseReason`) follow the same rule: an index is
@@ -46,6 +47,44 @@ payload. The header begins with `header_len: u16` (counting itself), so a
 reader skips any bytes past the fields it knows. `proto 1.0` writes 40 bytes:
 `header_len`, `share_id u64`, `generation u32`, `frame_id u64`, `layer u8`,
 `flags u8`, `capture_ts_us u64`, `send_ts_us u64`. New fields are appended.
+
+## Hello kinds
+
+| Index | `HelloKind` | Sent by                                                   |
+| ----- | ----------- | --------------------------------------------------------- |
+| 0     | `Knock`     | a joiner, with the Invite token and its `Profile`         |
+| 1     | `Resume`    | a Member redialing the Room Owner within grace, no token  |
+| 2     | `Mesh`      | the Member with the smaller EndpointId, to another Member |
+
+## Reconnect and grace
+
+Connections send a keep-alive every 2 s and are lost after 10 s idle. A lost
+link is redialed with backoff 0.5, 1, 2, 4, then 5 s: the Room Owner's link by
+the Member (`Resume { roster_epoch }`), a Member link by the smaller
+EndpointId (`Mesh`). Within 30 s the redial needs no admission; the Room Owner
+answers `Resume` with `Welcome` and its current `Roster`. After 30 s the Room
+Owner drops the Member, sends a new roster, and answers a late `Resume` with
+`3 DroppedAfterGrace`. A Member whose Room Owner stays away 30 s while its
+mesh holds treats the Room as ended. A newer connection to the same Peer
+closes the older with `9 Superseded`.
+
+## Profile and avatar
+
+`Knock` carries the joiner's `Profile { name }`. After the handshake each side
+sends `Profile` as its first control message on every Mesh connection, and
+again on every edit. Each side also sends `Profile`, then its avatar, to the
+Room Owner's link once it is admitted, and the Room Owner does the same for
+each Member. The avatar goes on its own uni stream (type 1): the type varint,
+then one JPEG, 256x256 at most, no more than 64 KiB in all. The sender
+centre-crops and resizes to 256x256, q80, with no animation or transparency.
+
+A receiver applies `normalize_name` to every name (strip control, newline and
+bidi characters, NFC, trim, cut to 32 grapheme clusters) and truncates rather
+than rejects. It checks an avatar stream with `decode_avatar_stream` (type,
+size, baseline JPEG header, dimensions) and then decodes within 256x256;
+anything invalid is dropped silently. The Room Owner's roster carries names and
+re-sends with a higher epoch when one changes. A `Profile` received directly
+overrides the roster's name. Avatars only travel on direct links.
 
 ## Close codes
 
@@ -115,7 +154,7 @@ ignored by the reader.
 - `tests/tolerance.rs`: unknown fields and variants from a newer minor.
 - `tests/hostile_input.rs`: random bytes never panic a decoder.
 - `crates/ruda-proto/fuzz`: `cargo-fuzz` targets for every decoder
-  (`control_frames`, `video_frame`, `invite`, `recv_limits`, `varint`). The
+  (`control_frames`, `video_frame`, `invite`, `recv_limits`, `varint`, `avatar`). The
   `fuzz` workflow runs each for two minutes every night. Locally:
   `cd crates/ruda-proto && cargo +nightly fuzz run control_frames`.
 - `ruda-transport/tests/iroh.rs`: a real iroh `Incompatible` refusal and the
