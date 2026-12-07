@@ -24,6 +24,7 @@ i18n-embed-fl = "0.10"
 rust-embed = "8"
 whoami = "2"
 getrandom = "0.4"
+velopack = "1.2.161"
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
