@@ -1,0 +1,64 @@
+//! Real Windows.Graphics.Capture. Run with `cargo test -p ruda-capture
+//! --features hw -- --ignored`; each test probes first and skips with a
+//! logged reason (CI runners have no capturable monitor).
+#![cfg(all(feature = "hw", target_os = "windows"))]
+
+use ruda_capture::windows::ScreenCapture;
+use ruda_capture::{Capture, GpuFrame};
+use std::time::{Duration, Instant};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
+
+fn probe() -> bool {
+    match ScreenCapture::probe() {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            false
+        }
+    }
+}
+
+/// Polls until a frame arrives or 3 s pass. WGC sends frames only when
+/// the screen changes, so a still screen may give none: skip then.
+fn first_frame(cap: &mut ScreenCapture) -> Option<GpuFrame> {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(3) {
+        if let Some(frame) = cap.poll(start.elapsed()).expect("capture failed") {
+            return Some(frame);
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    eprintln!("skipped: no frame in 3 s (a still screen?)");
+    None
+}
+
+#[test]
+#[ignore = "hw: needs a capturable monitor"]
+fn captures_the_primary_monitor_as_nv12_at_the_asked_size() {
+    if !probe() {
+        return;
+    }
+    let (w, h) = ScreenCapture::main_display_size().unwrap();
+    assert!(w > 0 && h > 0);
+    let mut cap = ScreenCapture::start(640, 360, 30).unwrap();
+    assert_eq!(cap.size(), (640, 360));
+    let Some(GpuFrame::Native(frame)) = first_frame(&mut cap) else {
+        return;
+    };
+    assert_eq!(frame.texture.format(), DXGI_FORMAT_NV12);
+    assert_eq!(frame.texture.size(), (640, 360));
+    assert!(frame.image.is_none());
+}
+
+#[test]
+#[ignore = "hw: needs a capturable monitor"]
+fn stops_and_starts_again() {
+    if !probe() {
+        return;
+    }
+    for _ in 0..2 {
+        let mut cap = ScreenCapture::start(320, 180, 30).unwrap();
+        first_frame(&mut cap);
+        drop(cap);
+    }
+}

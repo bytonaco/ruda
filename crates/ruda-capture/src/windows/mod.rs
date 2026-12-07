@@ -1,0 +1,377 @@
+//! Windows capture: Windows.Graphics.Capture of the primary monitor as
+//! D3D11 textures, converted on the GPU to NV12 full range with the BT.601
+//! matrix (the colour contract of ADR 0002) at the Share's size.
+//!
+//! Every window of this process is kept out of the capture with
+//! `WDA_EXCLUDEFROMCAPTURE`. Capture is borderless where Windows allows it
+//! (Windows 11); elsewhere Windows draws its yellow border.
+
+mod d3d;
+
+pub use d3d::{Converter, CpuImage, Device, Direction, Readback, Texture};
+
+use crate::pace::Pacer;
+use crate::{Capture, Error, GpuFrame};
+use d3d::backend;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::time::{Duration, Instant};
+use windows::Foundation::TypedEventHandler;
+use windows::Graphics::Capture::{
+    Direct3D11CaptureFramePool, GraphicsCaptureAccess, GraphicsCaptureAccessKind,
+    GraphicsCaptureItem, GraphicsCaptureSession,
+};
+use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
+use windows::Graphics::DirectX::DirectXPixelFormat;
+use windows::Win32::Foundation::{HWND, LPARAM, POINT};
+use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
+use windows::Win32::System::Com::CoIncrementMTAUsage;
+use windows::Win32::System::WinRT::Direct3D11::{
+    CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
+};
+use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowThreadProcessId, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+};
+use windows::core::{BOOL, Interface};
+
+/// Frames the capture may hold at once: one being converted, one waiting
+/// to encode, one being encoded, and slack.
+const POOL: usize = 6;
+/// How often a running capture re-checks that every Rudá window is
+/// excluded, so windows opened mid-Share stay out too.
+const SWEEP: Duration = Duration::from_secs(1);
+
+/// Runs an FFI callback body. A panic must not unwind into the caller's
+/// frames (ADR 0003): it is caught and returned as an error.
+pub fn guard<T>(what: &str, f: impl FnOnce() -> T) -> Result<T, Error> {
+    catch_unwind(AssertUnwindSafe(f)).map_err(|_| Error::Backend(format!("panic in {what}")))
+}
+
+/// Keeps a process-wide COM multithreaded apartment alive, so any thread
+/// that has not joined an apartment (the pipeline threads) may use COM,
+/// WinRT and Media Foundation. GPUI's main thread stays an STA.
+pub fn com_init() -> Result<(), Error> {
+    static MTA: OnceLock<Result<(), String>> = OnceLock::new();
+    MTA.get_or_init(|| {
+        // SAFETY: the cookie is never released: the MTA lives as long as
+        // the process.
+        unsafe { CoIncrementMTAUsage() }
+            .map(drop)
+            .map_err(|e| format!("CoIncrementMTAUsage: {e}"))
+    })
+    .clone()
+    .map_err(Error::Backend)
+}
+
+/// Keeps `hwnd` out of every screen capture, Rudá's own included.
+pub fn exclude_window(hwnd: isize) -> Result<(), Error> {
+    // SAFETY: a plain call; an invalid handle is an error, not UB.
+    unsafe { SetWindowDisplayAffinity(HWND(hwnd as *mut _), WDA_EXCLUDEFROMCAPTURE) }
+        .map_err(|e| backend("SetWindowDisplayAffinity", e))
+}
+
+/// Excludes every top-level window of this process from capture.
+pub fn exclude_own_windows() {
+    unsafe extern "system" fn each(hwnd: HWND, _: LPARAM) -> BOOL {
+        let mut pid = 0;
+        // SAFETY: `hwnd` comes from `EnumWindows`.
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid == std::process::id() {
+            // SAFETY: as above. Fails for windows that cannot take it
+            // (e.g. child-less message windows); nothing to do then.
+            let _ = unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) };
+        }
+        true.into()
+    }
+    // SAFETY: the callback only reads its arguments.
+    let _ = unsafe { EnumWindows(Some(each), LPARAM(0)) };
+}
+
+/// One captured or decoded frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Frame {
+    /// NV12 full range, BT.601 matrix.
+    pub texture: Texture,
+    /// Counts captured frames; 0 on decoded ones.
+    pub frame_id: u64,
+    /// Capture time on the pipeline clock; 0 on decoded ones.
+    pub capture_ts_us: u64,
+    /// The frame as BGRA in memory, for the `img()` fallback: set on
+    /// decoded frames while GPUI cannot draw a texture (ADR 0002).
+    pub image: Option<Arc<CpuImage>>,
+}
+
+impl From<Frame> for GpuFrame {
+    fn from(frame: Frame) -> Self {
+        GpuFrame::Native(frame)
+    }
+}
+
+/// A set of same-size NV12 textures, each reused once no frame refers to
+/// it any more.
+struct Pool {
+    size: (u32, u32),
+    textures: Vec<(ID3D11Texture2D, Arc<()>)>,
+}
+
+impl Pool {
+    /// A free texture, or `None` if all are in use.
+    fn take(&mut self, device: &Device) -> Result<Option<Texture>, Error> {
+        let free = self
+            .textures
+            .iter()
+            .find(|(_, used)| Arc::strong_count(used) == 1);
+        let (texture, used) = match free {
+            Some(t) => t.clone(),
+            None if self.textures.len() < POOL => {
+                let t = (device.texture(self.size, DXGI_FORMAT_NV12)?, Arc::new(()));
+                self.textures.push(t.clone());
+                t
+            }
+            None => return Ok(None),
+        };
+        Ok(Some(Texture {
+            texture,
+            subresource: 0,
+            keep: Some(used),
+        }))
+    }
+}
+
+#[derive(Default)]
+struct Latest {
+    frame: Option<(Texture, Instant)>,
+    error: Option<String>,
+}
+
+type Shared = Arc<Mutex<Latest>>;
+
+fn lock(shared: &Shared) -> MutexGuard<'_, Latest> {
+    shared.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What the frame callback owns: pacing, conversion and the texture pool.
+struct Arrival {
+    device: &'static Device,
+    pacer: Pacer,
+    started: Instant,
+    converter: Option<Converter>,
+    pool: Pool,
+    latest: Shared,
+}
+
+// SAFETY: only touched under its mutex, from WGC's free-threaded pool.
+unsafe impl Send for Arrival {}
+
+impl Arrival {
+    fn on_frame(&mut self, pool: &Direct3D11CaptureFramePool) -> Result<(), Error> {
+        let wgc = |e| backend("capture frame", e);
+        // Only the newest frame matters; older ones go back at once.
+        let mut newest = None;
+        while let Ok(frame) = pool.TryGetNextFrame() {
+            newest = Some(frame);
+        }
+        let Some(frame) = newest else { return Ok(()) };
+        let arrived = Instant::now();
+        if !self.pacer.admit(arrived - self.started) {
+            return Ok(());
+        }
+        let access: IDirect3DDxgiInterfaceAccess =
+            frame.Surface().map_err(wgc)?.cast().map_err(wgc)?;
+        // SAFETY: the surface is a D3D11 texture for as long as `frame`.
+        let src: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(wgc)?;
+        let size = frame.ContentSize().map_err(wgc)?;
+        let input = (size.Width.max(1) as u32, size.Height.max(1) as u32);
+        if self.converter.as_ref().is_none_or(|c| c.input() != input) {
+            self.converter = Some(Converter::new(
+                self.device,
+                input,
+                self.pool.size,
+                Direction::BgraToNv12,
+            )?);
+        }
+        let Some(dst) = self.pool.take(self.device)? else {
+            return Ok(()); // the encoder holds every texture: drop this one
+        };
+        if let Some(c) = &self.converter {
+            c.blt(&src, 0, &dst.texture)?;
+        }
+        drop(frame);
+        lock(&self.latest).frame = Some((dst, arrived));
+        Ok(())
+    }
+}
+
+/// A running Windows.Graphics.Capture of the primary monitor.
+pub struct ScreenCapture {
+    pool: Direct3D11CaptureFramePool,
+    session: GraphicsCaptureSession,
+    latest: Shared,
+    size: (u32, u32),
+    next_id: u64,
+    swept: Instant,
+}
+
+// SAFETY: the frame pool is free threaded and the session agile; both
+// are only closed from here.
+unsafe impl Send for ScreenCapture {}
+
+impl ScreenCapture {
+    /// Why capture cannot run now, if it cannot.
+    pub fn probe() -> Result<(), Error> {
+        com_init()?;
+        if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
+            return Err(Error::Backend(
+                "Windows.Graphics.Capture is not supported".into(),
+            ));
+        }
+        Device::shared()?;
+        primary_item().map(drop)
+    }
+
+    /// The primary monitor's size in pixels.
+    pub fn main_display_size() -> Result<(u32, u32), Error> {
+        com_init()?;
+        let size = primary_item()?
+            .Size()
+            .map_err(|e| backend("capture item size", e))?;
+        Ok((size.Width as u32, size.Height as u32))
+    }
+
+    /// Starts capturing the primary monitor scaled to `width` x `height`
+    /// at up to `fps`, leaving out every window of this process.
+    pub fn start(width: u32, height: u32, fps: u32) -> Result<Self, Error> {
+        Self::probe()?;
+        exclude_own_windows();
+        request_borderless();
+        let device = Device::shared()?;
+        let item = primary_item()?;
+        let fail = |what: &'static str| move |e| backend(what, e);
+        let dxgi: IDXGIDevice = device.device.cast().map_err(fail("IDXGIDevice"))?;
+        // SAFETY: a valid DXGI device.
+        let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }
+            .and_then(|d| d.cast())
+            .map_err(fail("CreateDirect3D11DeviceFromDXGIDevice"))?;
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+            &winrt,
+            DirectXPixelFormat::B8G8R8A8UIntNormalized,
+            2,
+            item.Size().map_err(fail("capture item size"))?,
+        )
+        .map_err(fail("CreateFreeThreaded"))?;
+        let session = pool
+            .CreateCaptureSession(&item)
+            .map_err(fail("CreateCaptureSession"))?;
+        let _ = session.SetIsCursorCaptureEnabled(true);
+        // Windows 11: no yellow border (needs the Borderless access).
+        let _ = session.SetIsBorderRequired(false);
+        let latest = Shared::default();
+        let arrival = Mutex::new(Arrival {
+            device,
+            pacer: Pacer::new(fps),
+            started: Instant::now(),
+            converter: None,
+            pool: Pool {
+                size: (width, height),
+                textures: Vec::new(),
+            },
+            latest: latest.clone(),
+        });
+        let errors = latest.clone();
+        pool.FrameArrived(&TypedEventHandler::new(
+            move |pool: windows::core::Ref<Direct3D11CaptureFramePool>, _| {
+                let result = guard("capture callback", || match pool.as_ref() {
+                    Some(pool) => arrival
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .on_frame(pool),
+                    None => Ok(()),
+                })
+                .and_then(|r| r);
+                if let Err(e) = result {
+                    lock(&errors).error = Some(e.to_string());
+                }
+                Ok(())
+            },
+        ))
+        .map_err(fail("FrameArrived"))?;
+        let closed = latest.clone();
+        item.Closed(&TypedEventHandler::new(move |_, _| {
+            lock(&closed).error = Some("the monitor went away".into());
+            Ok(())
+        }))
+        .map_err(fail("Closed"))?;
+        session.StartCapture().map_err(fail("StartCapture"))?;
+        Ok(ScreenCapture {
+            pool,
+            session,
+            latest,
+            size: (width, height),
+            next_id: 0,
+            swept: Instant::now(),
+        })
+    }
+}
+
+impl Capture for ScreenCapture {
+    fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    fn poll(&mut self, now: Duration) -> Result<Option<GpuFrame>, Error> {
+        if self.swept.elapsed() >= SWEEP {
+            exclude_own_windows();
+            self.swept = Instant::now();
+        }
+        let mut latest = lock(&self.latest);
+        if let Some(e) = latest.error.take() {
+            return Err(Error::Backend(e));
+        }
+        let Some((texture, at)) = latest.frame.take() else {
+            return Ok(None);
+        };
+        let frame_id = self.next_id;
+        self.next_id += 1;
+        Ok(Some(GpuFrame::Native(Frame {
+            texture,
+            frame_id,
+            capture_ts_us: now.saturating_sub(at.elapsed()).as_micros() as u64,
+            image: None,
+        })))
+    }
+}
+
+impl Drop for ScreenCapture {
+    fn drop(&mut self) {
+        let _ = self.session.Close();
+        let _ = self.pool.Close();
+    }
+}
+
+fn primary_monitor() -> HMONITOR {
+    // SAFETY: a plain call.
+    unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
+}
+
+fn primary_item() -> Result<GraphicsCaptureItem, Error> {
+    let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
+        .map_err(|e| backend("capture item factory", e))?;
+    // SAFETY: a valid monitor handle.
+    unsafe { interop.CreateForMonitor(primary_monitor()) }
+        .map_err(|e| backend("CreateForMonitor", e))
+}
+
+/// Asks once for borderless capture. Unpackaged apps get it with no
+/// prompt on Windows 11 (#18); older Windows lack the API and keep the
+/// border.
+fn request_borderless() {
+    static ASKED: OnceLock<()> = OnceLock::new();
+    ASKED.get_or_init(|| {
+        let _ = GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless)
+            .and_then(|op| op.join());
+    });
+}
