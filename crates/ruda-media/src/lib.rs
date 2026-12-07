@@ -1,18 +1,27 @@
 //! Share pipelines and sans-IO rate/keyframe/layer policy.
+//!
+//! A Share's capture and encode stages hand frames on through latest-wins
+//! [`Slot`]s. One encode fans out as an `Arc<EncodedFrame>` to one slot per
+//! Viewer, drained by that Viewer's [`ViewerSender`]. On the Viewer, one
+//! [`ShareReceiver`] decodes each subscribed Share.
 
 mod keyframe;
+mod share;
 mod slot;
+mod viewer;
 
 pub use keyframe::{KEYFRAME_MERGE, KeyframeGate};
+pub use share::{Clock, Share, ShareHandle, ShareThreads, ViewerSlot, preset_fps};
 pub use slot::{Slot, SlotStats};
-
-use ruda_capture as _;
-use ruda_codec as _;
-use ruda_proto as _;
+pub use viewer::{Outgoing, ReceiveOutcome, SEND_DEADLINE, ShareReceiver, ViewerSender, priority};
 
 /// Media pipeline failures.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("pipeline stopped")]
     Stopped,
+    #[error(transparent)]
+    Capture(#[from] ruda_capture::Error),
+    #[error(transparent)]
+    Codec(#[from] ruda_codec::Error),
 }
