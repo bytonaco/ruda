@@ -110,3 +110,35 @@ fn a_picked_file_that_is_not_an_image_leaves_the_avatar_alone(cx: &mut TestAppCo
     assert!(!form.update(cx, |f, cx| f.set_image(b"not an image", cx)));
     assert!(form.read_with(cx, |f, _| f.avatar().is_none() && f.image_error()));
 }
+
+#[gpui::test]
+fn the_log_level_is_chosen_in_advanced_settings_and_kept(cx: &mut TestAppContext) {
+    use ruda::logging::LogLevel;
+    let (store, _rx) = store(cx);
+    let path = dir("log-level").join("profile-name");
+    let p = path.clone();
+    let (app, cx) =
+        cx.add_window_view(|_, cx| RudaApp::new(store, Some("Ana".into()), Some(p), cx));
+    assert_eq!(app.read_with(cx, |a, _| a.log_level()), LogLevel::Info);
+    let a = app.clone();
+    let (_settings, cx) = cx.add_window_view(|_, cx| SettingsView::new(a, "Ana".into(), None, cx));
+    cx.run_until_parked();
+    let bounds = cx.debug_bounds("log-level-debug").expect("level button");
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    assert_eq!(app.read_with(cx, |a, _| a.log_level()), LogLevel::Debug);
+    assert_eq!(ruda::logging::load_level(&path), LogLevel::Debug);
+    let _ = std::fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[gpui::test]
+fn settings_copy_diagnostics_puts_the_report_on_the_clipboard(cx: &mut TestAppContext) {
+    let (store, _rx) = store(cx);
+    let (app, cx) = cx.add_window_view(|_, cx| RudaApp::new(store, Some("Ana".into()), None, cx));
+    let (_settings, cx) =
+        cx.add_window_view(|_, cx| SettingsView::new(app, "Ana".into(), None, cx));
+    cx.run_until_parked();
+    let bounds = cx.debug_bounds("copy-diagnostics").expect("copy button");
+    cx.simulate_click(bounds.center(), Modifiers::none());
+    let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(copied.contains("Log level: info"), "{copied}");
+}

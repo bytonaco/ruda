@@ -154,3 +154,57 @@ fn no_hardware_video_says_so(cx: &mut TestAppContext) {
         Some("hardware video not available")
     );
 }
+
+#[gpui::test]
+fn a_share_failure_links_to_copy_diagnostics(cx: &mut TestAppContext) {
+    let mut h = open(
+        cx,
+        room(
+            false,
+            false,
+            Some(ShareProblem::Failed("encoder died".into())),
+        ),
+    );
+    h.click("copy-diagnostics");
+    let copied = h.cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(copied.contains("Rud"), "{copied}");
+    assert!(copied.contains("Share error: encoder died"), "{copied}");
+    // Without a failure there is no link in the bar.
+    let h = open(cx, room(false, false, None));
+    h.cx.run_until_parked();
+    assert!(h.cx.debug_bounds("copy-diagnostics").is_none());
+}
+
+#[gpui::test]
+fn the_report_holds_peer_paths_and_glass_to_glass_and_nothing_secret(cx: &mut TestAppContext) {
+    use ruda::state::PeerDiag;
+    use ruda_transport::Path;
+    let (tx, _intents) = unbounded_channel();
+    let store = cx.new(|_| {
+        // The local clock reads 50 ms.
+        let mut store = RoomStore::new(|| Duration::from_millis(50), tx);
+        store.set_snapshot(Snapshot {
+            phase: Phase::Room(room(false, true, None)),
+            diagnostics: vec![PeerDiag {
+                peer: BIA,
+                path: Path::Relayed,
+                rtt: Some(Duration::from_millis(40)),
+                // Bia's clock is 1 s ahead of ours.
+                offset_us: Some(1_000_000),
+            }],
+            ..Default::default()
+        });
+        // Captured at 1.010 s on Bia's clock = 10 ms on ours; shown at 50 ms.
+        store.frame_shown(SHARE, 1_010_000);
+        store
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| RudaApp::new(store, Some("Ana".into()), None, cx));
+    let report = app.read_with(cx, |app, cx| app.diagnostics_report(cx));
+    assert!(
+        report.contains("02020202… relayed, rtt 40 ms, offset 1000000 us"),
+        "{report}"
+    );
+    assert!(report.contains("Bia: 40 ms"), "{report}");
+    // The invite grants entry to the Room: it never goes in a report.
+    assert!(!report.contains("ruda://join"), "{report}");
+}

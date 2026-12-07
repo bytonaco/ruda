@@ -48,6 +48,12 @@ fn main() -> Result<()> {
         println!("{}", banner());
         return Ok(());
     }
+    let profile_path = profile::default_path();
+    // The rolling file log; the guard flushes it when `main` returns.
+    let _log = profile_path.as_deref().and_then(|p| {
+        ruda::logging::init(&ruda::logging::log_dir(p), ruda::logging::load_level(p))
+    });
+    tracing::info!("{}", banner());
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("ruda-net")
@@ -59,7 +65,6 @@ fn main() -> Result<()> {
     let (frame_tx, frame_rx) = unbounded_channel::<Decoded>();
     rt.spawn(drive(origin, intent_rx, snapshot_tx, frame_tx));
 
-    let profile_path = profile::default_path();
     let name = profile_path.as_deref().and_then(profile::load);
     // `ruda://` links: launch args now, open-URL events (macOS) while running.
     let (link_tx, link_rx) = unbounded_channel::<String>();
@@ -102,8 +107,8 @@ fn main() -> Result<()> {
                 ..Default::default()
             },
             move |_, cx| {
-                let app = cx.new(|cx| RudaApp::new(store, name, profile_path, cx));
-                show_frames(app.read(cx).video(), frame_rx, origin, cx);
+                let app = cx.new(|cx| RudaApp::new(store.clone(), name, profile_path, cx));
+                show_frames(app.read(cx).video(), store.clone(), frame_rx, origin, cx);
                 app
             },
         );
@@ -149,6 +154,7 @@ type Decoded = (ShareId, Arc<Slot<GpuFrame>>);
 /// Shows each decoded frame as soon as its decode thread wakes us.
 fn show_frames(
     video: gpui::Entity<Video>,
+    store: gpui::Entity<RoomStore>,
     mut rx: UnboundedReceiver<Decoded>,
     origin: Instant,
     cx: &mut App,
@@ -158,6 +164,9 @@ fn show_frames(
             let Some(frame) = slot.take(origin.elapsed()) else {
                 continue;
             };
+            // Diagnostics only: how long this frame took, glass to glass.
+            let captured = frame.capture_ts_us();
+            store.update(cx, |s, _| s.frame_shown(share_id, captured));
             video.update(cx, |v, cx| {
                 v.show(share_id, frame);
                 cx.notify();

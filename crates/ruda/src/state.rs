@@ -5,6 +5,7 @@
 //! [`Intent`]s back. Times are offsets from the driver's origin `Instant`.
 
 use ruda_proto::{CloseCode, EndpointId, Invite, ShareId};
+use ruda_transport::Path;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -51,6 +52,19 @@ pub struct Snapshot {
     /// Avatars received so far (JPEG bytes) by Peer, for Members and for
     /// join requests. A Peer without one shows its initials.
     pub avatars: BTreeMap<EndpointId, Arc<[u8]>>,
+    /// What Ping/Pong and the transport know of each linked Peer.
+    pub diagnostics: Vec<PeerDiag>,
+}
+
+/// How one linked Peer looks from here. Diagnostics only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerDiag {
+    pub peer: EndpointId,
+    pub path: Path,
+    /// From Ping/Pong; `None` until the first Pong.
+    pub rtt: Option<Duration>,
+    /// The Peer's clock minus ours, in microseconds; `None` until measured.
+    pub offset_us: Option<i64>,
 }
 
 impl Snapshot {
@@ -165,6 +179,7 @@ pub struct RoomStore {
     snapshot: Snapshot,
     clock: Box<dyn Fn() -> Duration>,
     intents: UnboundedSender<Intent>,
+    glass_to_glass: BTreeMap<ShareId, Duration>,
 }
 
 impl RoomStore {
@@ -174,7 +189,45 @@ impl RoomStore {
             snapshot: Snapshot::default(),
             clock: Box::new(clock),
             intents,
+            glass_to_glass: BTreeMap::new(),
         }
+    }
+
+    /// A decoded frame of `share_id`, captured at `capture_ts_us` on its
+    /// Sharer's clock, is shown now. Diagnostics only: needs the Sharer's
+    /// clock offset from Ping/Pong, and does nothing without it.
+    pub fn frame_shown(&mut self, share_id: ShareId, capture_ts_us: u64) {
+        let snapshot = &self.snapshot;
+        let Phase::Room(room) = &snapshot.phase else {
+            return;
+        };
+        let Some(sharer) = room.shares.iter().find(|s| s.share_id == share_id) else {
+            return;
+        };
+        let Some(offset) = snapshot
+            .diagnostics
+            .iter()
+            .find(|d| d.peer == sharer.sharer)
+            .and_then(|d| d.offset_us)
+        else {
+            return;
+        };
+        let shown_at = (self.clock)().as_micros() as u64;
+        self.glass_to_glass.insert(
+            share_id,
+            crate::diagnostics::glass_to_glass(capture_ts_us, shown_at, offset),
+        );
+    }
+
+    /// The latest glass-to-glass of each watched Share, by its Sharer's name.
+    pub fn glass_to_glass(&self) -> Vec<(String, Duration)> {
+        let Phase::Room(room) = &self.snapshot.phase else {
+            return Vec::new();
+        };
+        room.shares
+            .iter()
+            .filter_map(|s| Some((s.name.clone(), *self.glass_to_glass.get(&s.share_id)?)))
+            .collect()
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -182,6 +235,16 @@ impl RoomStore {
     }
 
     pub fn set_snapshot(&mut self, snapshot: Snapshot) {
+        let watching: Vec<_> = match &snapshot.phase {
+            Phase::Room(room) => room
+                .shares
+                .iter()
+                .filter(|s| s.watching)
+                .map(|s| s.share_id)
+                .collect(),
+            _ => Vec::new(),
+        };
+        self.glass_to_glass.retain(|id, _| watching.contains(id));
         self.snapshot = snapshot;
     }
 

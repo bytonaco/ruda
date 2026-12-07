@@ -121,6 +121,26 @@ message poisons the control decoder, and the driver closes with
 `10 InternalError` at once. Unknown stream types pass the limits and are
 ignored by the reader.
 
+## Datagrams
+
+A datagram starts with a type varint. Times are little-endian `u64`
+microseconds on the sender's own clock.
+
+| Type | Datagram | Body                          |
+| ---- | -------- | ----------------------------- |
+| 0    | audio    | reserved                      |
+| 1    | `Ping`   | `t0`                          |
+| 2    | `Pong`   | `t0` echoed, `t1`, `t2`       |
+
+Every 2 s each Member sends a `Ping` to every Member it has a link to. The
+answerer replies at once with a `Pong`: `t1` when the `Ping` arrived, `t2`
+when the `Pong` left, both on its clock. With `t3` the asker's clock on
+arrival, `offset = ((t1 - t0) + (t2 - t3)) / 2` and
+`rtt = (t3 - t0) - (t2 - t1)`. The offset feeds only the diagnostics
+glass-to-glass readout (a frame's `capture_ts_us` on the Sharer's clock
+against the Viewer's clock when it is shown); nothing else depends on it.
+Short, unknown or lost datagrams are ignored.
+
 ## Keeping the contract
 
 - `tests/golden.rs`: golden bytes for every control message, the video

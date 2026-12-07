@@ -10,6 +10,7 @@ mod invite;
 mod limits;
 mod media;
 mod name;
+mod ping;
 pub mod varint;
 
 pub use avatar::{
@@ -34,3 +35,7 @@ pub use media::{
     decode_video_frame, encode_video_frame,
 };
 pub use name::{MAX_NAME_GRAPHEMES, initials, normalize_name};
+pub use ping::{
+    DATAGRAM_PING, DATAGRAM_PONG, Datagram, clock_offset_us, decode_datagram, encode_ping,
+    encode_pong, round_trip_us,
+};
