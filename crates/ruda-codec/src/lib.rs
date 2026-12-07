@@ -21,6 +21,12 @@ pub enum Error {
     /// The decoder has no reference to decode against until an IDR.
     #[error("decoder needs a keyframe")]
     NeedKeyframe,
+    /// No hardware H.264 codec: Rudá has no software fallback.
+    #[error("hardware video not available")]
+    NoHardware,
+    /// The encoder skipped this frame; the next one goes on.
+    #[error("frame dropped by the encoder")]
+    FrameDropped,
 }
 
 /// What an encoder is opened with.
