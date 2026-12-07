@@ -4,7 +4,7 @@
 //! main thread keeps the latest in a [`RoomStore`] entity and sends
 //! [`Intent`]s back. Times are offsets from the driver's origin `Instant`.
 
-use ruda_proto::{CloseCode, EndpointId, Invite};
+use ruda_proto::{CloseCode, EndpointId, Invite, ShareId};
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -25,6 +25,12 @@ pub enum Intent {
     ResetInvite,
     /// Cancel a knock, leave or end the Room, or dismiss a join outcome.
     Leave,
+    /// Share the main Display with the Room.
+    ShareScreen,
+    StopSharing,
+    /// Start or stop receiving another Member's Share.
+    Watch(ShareId),
+    Unwatch(ShareId),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -96,7 +102,7 @@ impl JoinOutcome {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoomView {
     /// This Peer is the Room Owner.
     pub owner: bool,
@@ -107,6 +113,33 @@ pub struct RoomView {
     pub invite: String,
     /// Pending join requests, oldest first. Only the Room Owner has any.
     pub requests: Vec<JoinRequest>,
+    /// This Peer's own id.
+    pub local: Option<EndpointId>,
+    /// This Peer's Share is live.
+    pub sharing: bool,
+    /// Live Shares of other Members.
+    pub shares: Vec<ShareView>,
+    /// Why the last Share or Watch failed.
+    pub share_error: Option<ShareProblem>,
+}
+
+/// Another Member's live Share.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShareView {
+    pub share_id: ShareId,
+    pub sharer: EndpointId,
+    /// The Sharer's Profile name.
+    pub name: String,
+    /// This Peer receives it.
+    pub watching: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShareProblem {
+    /// No hardware H.264 on this device.
+    NoHardware,
+    /// Capture or codec failed, e.g. no Screen Recording permission.
+    Failed(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

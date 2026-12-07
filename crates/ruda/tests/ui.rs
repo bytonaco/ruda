@@ -53,6 +53,7 @@ fn owner_room(requests: Vec<JoinRequest>) -> Phase {
         member_ids: vec![EndpointId([1; 32])],
         invite: "ruda://join/abc".into(),
         requests,
+        ..Default::default()
     })
 }
 
@@ -150,6 +151,7 @@ fn joiner_sees_no_admission_cards(cx: &mut TestAppContext) {
             member_ids: vec![EndpointId([1; 32]), EndpointId([2; 32])],
             invite: "ruda://join/abc".into(),
             requests: vec![],
+            ..Default::default()
         }),
     );
     assert!(h.admission_cards().is_empty());
@@ -218,6 +220,7 @@ fn admitted_joiner_leaves_the_waiting_card(cx: &mut TestAppContext) {
                 member_ids: vec![EndpointId([1; 32]), EndpointId([2; 32])],
                 invite: "ruda://join/abc".into(),
                 requests: vec![],
+                ..Default::default()
             }),
             offline: None,
             notice: None,
@@ -241,6 +244,7 @@ fn sidebar_lists_members_count_and_waiting_requests(cx: &mut TestAppContext) {
             ],
             invite: "ruda://join/abc".into(),
             requests: vec![request(EndpointId([4; 32]), "Duda", 100)],
+            ..Default::default()
         }),
     );
     let sidebar = h.app.read_with(h.cx, |app, cx| app.sidebar(cx));
@@ -264,6 +268,7 @@ fn member_sidebar_has_no_waiting_section(cx: &mut TestAppContext) {
             member_ids: vec![EndpointId([1; 32]), EndpointId([2; 32])],
             invite: "ruda://join/abc".into(),
             requests: vec![],
+            ..Default::default()
         }),
     );
     let sidebar = h.app.read_with(h.cx, |app, cx| app.sidebar(cx)).unwrap();
@@ -301,6 +306,7 @@ fn owner_removes_a_member_and_resets_the_invite(cx: &mut TestAppContext) {
             member_ids: vec![EndpointId([1; 32]), BIA],
             invite: "ruda://join/abc".into(),
             requests: vec![],
+            ..Default::default()
         }),
     );
     h.click("remove-1");
@@ -322,6 +328,7 @@ fn a_member_has_no_owner_controls(cx: &mut TestAppContext) {
             member_ids: vec![EndpointId([1; 32]), BIA],
             invite: "ruda://join/abc".into(),
             requests: vec![],
+            ..Default::default()
         }),
     );
     h.cx.run_until_parked();

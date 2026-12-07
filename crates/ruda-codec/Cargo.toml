@@ -10,6 +10,8 @@ workspace = true
 
 [features]
 fake = ["ruda-capture/fake"]
+# Hardware tests: real VideoToolbox. They probe first and skip.
+hw = []
 
 [dependencies]
 ruda-capture.workspace = true
@@ -18,4 +20,3 @@ thiserror.workspace = true
 [dev-dependencies]
 ruda-codec = { path = ".", features = ["fake"] }
 ruda-capture = { workspace = true, features = ["fake"] }
-
