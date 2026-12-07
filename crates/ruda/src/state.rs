@@ -25,6 +25,8 @@ pub enum Intent {
     ResetInvite,
     /// Cancel a knock, leave or end the Room, or dismiss a join outcome.
     Leave,
+    /// Out of the Room after grace: knock again with the stored Invite.
+    Rejoin,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -75,6 +77,9 @@ pub enum JoinOutcome {
     Removed,
     /// The Invite is wrong, reset or no longer usable.
     Refused,
+    /// This Member's link was down past grace: "Disconnected from Room",
+    /// with Rejoin.
+    Disconnected,
 }
 
 impl JoinOutcome {
@@ -88,15 +93,15 @@ impl JoinOutcome {
             CloseCode::RoomEnded => JoinOutcome::RoomEnded,
             CloseCode::Removed => JoinOutcome::Removed,
             CloseCode::Refused => JoinOutcome::Refused,
-            CloseCode::Leave
-            | CloseCode::DroppedAfterGrace
-            | CloseCode::Superseded
-            | CloseCode::InternalError => JoinOutcome::Unreachable,
+            CloseCode::DroppedAfterGrace => JoinOutcome::Disconnected,
+            CloseCode::Leave | CloseCode::Superseded | CloseCode::InternalError => {
+                JoinOutcome::Unreachable
+            }
         }
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RoomView {
     /// This Peer is the Room Owner.
     pub owner: bool,
@@ -107,6 +112,24 @@ pub struct RoomView {
     pub invite: String,
     /// Pending join requests, oldest first. Only the Room Owner has any.
     pub requests: Vec<JoinRequest>,
+    /// How this Peer reaches each entry of `members`; itself is `Ok`.
+    pub links: Vec<MemberLink>,
+    /// The Room Owner's link is down: the Room ends at this time unless
+    /// it comes back.
+    pub owner_away: Option<Duration>,
+    /// Every link of this Member is down; silent redials are running.
+    pub reconnecting: bool,
+}
+
+/// A Members sidebar row's link state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MemberLink {
+    #[default]
+    Ok,
+    /// Lost, within grace: redialing silently.
+    Reconnecting,
+    /// A Member↔Member link down past grace: "Can't reach <name>".
+    CantReach,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -29,6 +29,10 @@ room-leave = Leave Room
 room-remove = Remove
 room-reset-invite = Reset Invite
 room-stage-empty = No one is sharing yet.
+room-member-reconnecting = Reconnecting…
+room-cant-reach = Can’t reach { $name }
+room-owner-away = Owner disconnected · Room ends in { $time }
+room-reconnecting = Reconnecting…
 
 admission-title = Wants to join
 admission-admit = Admit
@@ -57,3 +61,6 @@ join-removed-body = The Room Owner removed you from the Room. You can ask to joi
 join-refused = Invite doesn’t work
 join-refused-body = This Invite was reset or isn’t valid. Ask the Room Owner for a new one.
 join-back = Back
+join-disconnected = Disconnected from Room
+join-disconnected-body = Your connection dropped for too long. Rejoin asks the Room Owner to let you back in.
+join-rejoin = Rejoin

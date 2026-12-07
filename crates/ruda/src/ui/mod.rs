@@ -8,7 +8,7 @@ mod field;
 
 use crate::fl;
 use crate::profile;
-use crate::state::{Intent, JoinOutcome, Phase, RoomStore, RoomView};
+use crate::state::{Intent, JoinOutcome, MemberLink, Phase, RoomStore, RoomView};
 use crate::theme;
 use field::TextField;
 use gpui::{
@@ -138,6 +138,36 @@ impl RudaApp {
                 Vec::new()
             },
         })
+    }
+
+    /// Each Members row's link note, Room Owner first: `None` when fine.
+    pub fn member_links(&self, cx: &App) -> Vec<Option<String>> {
+        let Some(room) = self.room(cx) else {
+            return Vec::new();
+        };
+        room.members
+            .iter()
+            .enumerate()
+            .map(
+                |(i, name)| match room.links.get(i).copied().unwrap_or_default() {
+                    MemberLink::Ok => None,
+                    MemberLink::Reconnecting => Some(fl!("room-member-reconnecting")),
+                    MemberLink::CantReach => Some(fl!("room-cant-reach", name = name.as_str())),
+                },
+            )
+            .collect()
+    }
+
+    /// The Room-wide notice while links are down: the Room Owner's
+    /// countdown, or this Member reconnecting.
+    pub fn room_banner(&self, cx: &App) -> Option<String> {
+        let now = self.store.read(cx).now();
+        let room = self.room(cx)?;
+        if let Some(ends_at) = room.owner_away {
+            let time = countdown(ends_at.saturating_sub(now));
+            return Some(fl!("room-owner-away", time = time));
+        }
+        room.reconnecting.then(|| fl!("room-reconnecting"))
     }
 
     pub fn waiting_card(&self, cx: &App) -> Option<WaitingCard> {
@@ -311,11 +341,19 @@ impl RudaApp {
                 {
                     body = notice;
                 }
-                card.child(title(head)).child(muted(body)).child(back(
-                    fl!("join-back"),
-                    "dismiss-join",
-                    cx,
-                ))
+                let actions = back(fl!("join-back"), "dismiss-join", cx).when(
+                    outcome == JoinOutcome::Disconnected,
+                    |d| {
+                        d.gap_2().child(
+                            button("rejoin", fl!("join-rejoin"), Kind::Primary)
+                                .debug_selector(|| "rejoin".into())
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.send(Intent::Rejoin, cx)),
+                                ),
+                        )
+                    },
+                );
+                card.child(title(head)).child(muted(body)).child(actions)
             }
         }
         .into_any_element()
@@ -347,9 +385,12 @@ impl RudaApp {
                 .child(avatar(name))
                 .child(div().flex_1().child(name.to_string()))
         };
+        let notes = self.member_links(cx);
         let members = model.members.iter().enumerate().map(|(i, m)| {
             let target = ids.get(i).copied();
+            let note = notes.get(i).cloned().flatten();
             person(m)
+                .when_some(note, |d, note| d.child(muted(note)))
                 .when(i == 0, |d| d.child(muted(fl!("room-owner"))))
                 .when(owner && i > 0 && target.is_some(), |d| {
                     d.child(
@@ -437,6 +478,9 @@ impl RudaApp {
             .justify_center()
             .flex_col()
             .gap_2()
+            .when_some(self.room_banner(cx), |d, banner| {
+                d.child(div().text_color(theme::danger()).child(banner))
+            })
             .child(muted(fl!("room-stage-empty")))
             .when_some(
                 self.store.read(cx).snapshot().notice.clone(),
@@ -516,6 +560,7 @@ fn outcome_text(outcome: JoinOutcome) -> (String, String) {
         JoinOutcome::RoomEnded => (fl!("join-room-ended"), fl!("join-room-ended-body")),
         JoinOutcome::Removed => (fl!("join-removed"), fl!("join-removed-body")),
         JoinOutcome::Refused => (fl!("join-refused"), fl!("join-refused-body")),
+        JoinOutcome::Disconnected => (fl!("join-disconnected"), fl!("join-disconnected-body")),
     }
 }
 

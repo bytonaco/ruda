@@ -3,14 +3,16 @@
 //! Synchronous and clock-free like the layers below it; the caller polls it
 //! with the time since its origin. [`run`] is the tokio loop around it.
 
-use crate::state::{Intent, JoinOutcome, JoinRequest, Joining, Phase, RoomView, Snapshot};
+use crate::state::{
+    Intent, JoinOutcome, JoinRequest, Joining, MemberLink, Phase, RoomView, Snapshot,
+};
 use ruda_proto::{
-    Caps, CloseCode, ControlMessage, EndpointId, FrameDecoder, InviteToken, Profile, RoomId,
-    encode_frame, update_notice,
+    Caps, CloseCode, ControlMessage, EndpointId, FrameDecoder, Invite, InviteToken, Profile,
+    RoomId, encode_frame, update_notice,
 };
 use ruda_room::{
     ADMISSION_TIMEOUT, Command, JoinEnd, JoinEvent, JoinState, Joiner, Member, MemberEvent,
-    OwnerConfig, OwnerEvent, OwnerRoom, Remote,
+    MemberStatus, OwnerConfig, OwnerEvent, OwnerRoom, PeerLink, Remote,
 };
 use ruda_transport::{CloseReason, Connection, Transport};
 use std::collections::BTreeMap;
@@ -43,6 +45,8 @@ pub struct Session<T: Transport> {
     requests: Vec<JoinRequest>,
     /// Shown after a version refusal; cleared when the Peer leaves.
     notice: Option<String>,
+    /// The last Invite knocked with, and the name, for Rejoin.
+    last_knock: Option<(Invite, String)>,
 }
 
 impl<T: Transport> Session<T> {
@@ -54,6 +58,7 @@ impl<T: Transport> Session<T> {
             links: BTreeMap::new(),
             requests: Vec::new(),
             notice: None,
+            last_knock: None,
         }
     }
 
@@ -67,6 +72,19 @@ impl<T: Transport> Session<T> {
                 member_ids: room.members().iter().map(|m| m.endpoint_id).collect(),
                 invite: room.invite().to_link(),
                 requests: self.requests.clone(),
+                links: room
+                    .members()
+                    .iter()
+                    .map(|m| {
+                        if room.reconnecting().contains(&m.endpoint_id) {
+                            MemberLink::Reconnecting
+                        } else {
+                            MemberLink::Ok
+                        }
+                    })
+                    .collect(),
+                owner_away: None,
+                reconnecting: false,
             }),
             Role::Joiner {
                 joiner,
@@ -91,6 +109,21 @@ impl<T: Transport> Session<T> {
                         .collect(),
                     invite: invite.clone(),
                     requests: Vec::new(),
+                    links: member
+                        .roster()
+                        .members
+                        .iter()
+                        .map(|m| match member.peer_link(m.endpoint_id) {
+                            Some(PeerLink::Reconnecting) => MemberLink::Reconnecting,
+                            Some(PeerLink::Unreachable) => MemberLink::CantReach,
+                            _ => MemberLink::Ok,
+                        })
+                        .collect(),
+                    owner_away: match member.status() {
+                        MemberStatus::OwnerAway { room_ends_at } => Some(room_ends_at),
+                        _ => None,
+                    },
+                    reconnecting: matches!(member.status(), MemberStatus::Reconnecting { .. }),
                 }),
                 (None, JoinState::Admitted(roster)) => Phase::Room(RoomView {
                     owner: false,
@@ -98,6 +131,9 @@ impl<T: Transport> Session<T> {
                     member_ids: roster.members.iter().map(|m| m.endpoint_id).collect(),
                     invite: invite.clone(),
                     requests: Vec::new(),
+                    links: vec![MemberLink::Ok; roster.members.len()],
+                    owner_away: None,
+                    reconnecting: false,
                 }),
                 _ => Phase::Joining(Joining {
                     deadline: *deadline,
@@ -128,6 +164,7 @@ impl<T: Transport> Session<T> {
             }
             Intent::Join { invite, name } => {
                 self.leave();
+                self.last_knock = Some((invite.clone(), name.clone()));
                 let owner = invite.owner;
                 let text = invite.to_link();
                 let joiner =
@@ -148,6 +185,13 @@ impl<T: Transport> Session<T> {
                 self.owner_event(now, OwnerEvent::ResetInvite(token));
             }
             Intent::Leave => self.leave(),
+            Intent::Rejoin => {
+                if let (Role::Ended(JoinOutcome::Disconnected), Some((invite, name))) =
+                    (&self.role, self.last_knock.clone())
+                {
+                    self.handle(now, Intent::Join { invite, name });
+                }
+            }
         }
         self.flush();
     }
@@ -212,6 +256,13 @@ impl<T: Transport> Session<T> {
 
     /// Moves bytes between the transport and the Room state machine.
     pub fn poll(&mut self, now: Duration) {
+        if let Role::Joiner {
+            member: Some(member),
+            ..
+        } = &mut self.role
+        {
+            member.tick(now);
+        }
         while let Some(conn) = self.transport.accept() {
             // A joiner may be dialed by a Member that saw it admitted first.
             if matches!(self.role, Role::Owner(_) | Role::Joiner { .. }) {
@@ -264,10 +315,40 @@ impl<T: Transport> Session<T> {
                 self.on_closed(now, id, code);
             }
         }
-        if let Role::Owner(room) = &mut self.role {
-            room.tick(now);
+        match &mut self.role {
+            Role::Owner(room) => room.tick(now),
+            Role::Joiner {
+                member: Some(member),
+                ..
+            } => member.tick(now),
+            _ => {}
         }
         self.flush();
+        self.end_if_out();
+    }
+
+    /// Ends the Room for this Member once its state machine is out of it:
+    /// past grace, or closed by the Room Owner.
+    fn end_if_out(&mut self) {
+        let Role::Joiner {
+            member: Some(member),
+            ..
+        } = &self.role
+        else {
+            return;
+        };
+        let outcome = match member.status() {
+            MemberStatus::Disconnected => JoinOutcome::Disconnected,
+            MemberStatus::Ended(CloseCode::Removed) => JoinOutcome::Removed,
+            MemberStatus::Ended(CloseCode::Leave) => return,
+            MemberStatus::Ended(_) => JoinOutcome::RoomEnded,
+            _ => return,
+        };
+        self.flush();
+        for (_, (mut conn, _)) in std::mem::take(&mut self.links) {
+            conn.close(CloseCode::Leave);
+        }
+        self.role = Role::Ended(outcome);
     }
 
     fn on_message(
@@ -316,25 +397,25 @@ impl<T: Transport> Session<T> {
                 owner,
                 ..
             } => {
-                if *owner != from {
-                    if let Some(member) = member {
-                        member.handle(MemberEvent::Closed { from });
+                if let Some(member) = member {
+                    // Admitted: the Member keeps every link through grace.
+                    member.handle(match code {
+                        Some(code) => MemberEvent::ClosedWith { from, code },
+                        None => MemberEvent::Closed { from },
+                    });
+                    if *owner != from {
+                        joiner.handle(JoinEvent::Closed { from, code });
                     }
+                    return;
+                }
+                if *owner != from {
                     joiner.handle(JoinEvent::Closed { from, code });
                     return;
                 }
-                let admitted = matches!(joiner.state(), JoinState::Admitted(_));
                 joiner.handle(JoinEvent::Closed { from, code });
-                let outcome = if admitted {
-                    match code {
-                        Some(CloseCode::Removed) => JoinOutcome::Removed,
-                        _ => JoinOutcome::RoomEnded,
-                    }
-                } else {
-                    match joiner.state() {
-                        JoinState::Ended(end) => outcome(end),
-                        _ => return,
-                    }
+                let outcome = match joiner.state() {
+                    JoinState::Ended(end) => outcome(end),
+                    _ => return,
                 };
                 if outcome == JoinOutcome::Incompatible
                     && let Some(theirs) = joiner.incompatible()
@@ -372,9 +453,8 @@ impl<T: Transport> Session<T> {
                         Err(_) => match &mut self.role {
                             Role::Joiner {
                                 member: Some(member),
-                                owner,
                                 ..
-                            } if *owner != to => member.handle(MemberEvent::Closed { from: to }),
+                            } => member.handle(MemberEvent::Closed { from: to }),
                             _ => self.role = Role::Ended(JoinOutcome::Unreachable),
                         },
                     }
