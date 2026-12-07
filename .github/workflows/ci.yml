@@ -36,6 +36,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-llvm-cov
       - run: cargo llvm-cov -p ruda-proto -p ruda-room -p ruda-transport -p ruda-sim --all-features --summary-only
+  # Real iroh against its in-process test relay on loopback; no n0 network.
+  transport:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p ruda-transport --all-features --test iroh --test identity
   platform:
     strategy:
       fail-fast: false

@@ -1,6 +1,8 @@
-//! The transport seam. The iroh implementation lands here later; `mem`
-//! gives an in-memory one with virtual time for tests and `ruda-sim`.
+//! The transport seam. [`iroh`] implements it on iroh; `mem` gives an
+//! in-memory one with virtual time for tests and `ruda-sim`.
 
+pub mod identity;
+pub mod iroh;
 #[cfg(feature = "mem")]
 pub mod mem;
 
@@ -14,6 +16,8 @@ pub enum Error {
     Closed,
     #[error("peer unreachable")]
     Unreachable,
+    #[error("could not bind the endpoint: {0}")]
+    Bind(String),
 }
 
 /// Send order on a congested link: lower goes first.
