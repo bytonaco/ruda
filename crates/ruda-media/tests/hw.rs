@@ -21,11 +21,11 @@ fn main_display_reaches_a_viewer_as_420f_at_the_preset_size() {
     let start = Instant::now();
     let clock = Arc::new(move || start.elapsed());
     let (woke_tx, woke) = mpsc::channel();
-    let mut sharer = MediaEngine::threaded(NativeBackend, clock.clone(), Arc::new(|_| {}));
+    let mut sharer = MediaEngine::threaded(NativeBackend, clock.clone(), Arc::new(|_, _| {}));
     let mut viewer = MediaEngine::threaded(
         NativeBackend,
         clock.clone(),
-        Arc::new(move |_| {
+        Arc::new(move |_, _| {
             let _ = woke_tx.send(());
         }),
     );

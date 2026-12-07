@@ -170,7 +170,7 @@ impl<D: Decoder> ShareReceiver<D> {
 }
 
 /// Tells whoever shows a Share that a new frame is in its display slot.
-pub type Wake = Arc<dyn Fn(ShareId) + Send + Sync>;
+pub type Wake = Arc<dyn Fn(ShareId, &Arc<Slot<GpuFrame>>) + Send + Sync>;
 
 /// A [`ShareReceiver`] decoding on its own thread. Received frames reach
 /// it over a channel, not a slot: dropping a compressed frame would break
@@ -205,7 +205,7 @@ impl<D: Decoder + 'static> ShareReceiver<D> {
                         let _ = keyframe_tx.send(reason);
                     }
                     if self.display.stats().puts > before {
-                        wake(share_id);
+                        wake(share_id, &self.display);
                     }
                 }
             })

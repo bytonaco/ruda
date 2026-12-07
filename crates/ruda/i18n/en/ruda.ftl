@@ -28,6 +28,14 @@ room-end = End Room
 room-leave = Leave Room
 room-stage-empty = No one is sharing yet.
 
+share-screen = Share screen
+share-stop = Stop sharing
+share-no-hardware = hardware video not available
+share-failed = Can’t share: { $error }
+member-watch = Watch
+member-watching = Watching
+tile-waiting = Waiting for video…
+
 admission-title = Wants to join
 admission-admit = Admit
 admission-deny = Deny

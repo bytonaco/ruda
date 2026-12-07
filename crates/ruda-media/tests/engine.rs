@@ -66,11 +66,11 @@ fn threaded_engines_carry_frames_and_wake_the_viewer() {
     let start = Instant::now();
     let clock = Arc::new(move || start.elapsed());
     let (woke_tx, woke) = mpsc::channel();
-    let mut sharer = MediaEngine::threaded(FakeBackend, clock.clone(), Arc::new(|_| {}));
+    let mut sharer = MediaEngine::threaded(FakeBackend, clock.clone(), Arc::new(|_, _| {}));
     let mut viewer = MediaEngine::threaded(
         FakeBackend,
         clock.clone(),
-        Arc::new(move |share_id| {
+        Arc::new(move |share_id, _| {
             let _ = woke_tx.send(share_id);
         }),
     );
