@@ -1,15 +1,19 @@
 //! Deterministic simulation: N Peers in one thread, real `ruda-room`
-//! state machines over `MemTransport`, virtual time and a seeded RNG.
+//! state machines and `ruda-media` pipelines with fake capture and codecs
+//! over `MemTransport`, virtual time and a seeded RNG.
 //!
 //! Scenarios run through [`check`], which prints the failing seed. Replay
 //! one with `RUDA_SIM_SEED=<seed>`; widen the sweep with `RUDA_SIM_SEEDS=<n>`.
 
+use ruda_media::{FakeBackend, MediaEngine, MediaEvent, SEND_DEADLINE};
 use ruda_proto::ControlMessage;
 use ruda_proto::{
-    Caps, EndpointId, FrameDecoder, Invite, InviteToken, Profile, RoomId, encode_frame,
+    Caps, EndpointId, FrameDecoder, Invite, InviteToken, KeyframeReason, Preset, Profile, RoomId,
+    Roster, ShareId, ShareState, encode_frame,
 };
 use ruda_room::{
-    Command, JoinEvent, JoinState, Joiner, OwnerConfig, OwnerEvent, OwnerRoom, Remote,
+    Command, JoinEvent, JoinState, Joiner, MediaCommand, OwnerConfig, OwnerEvent, OwnerRoom,
+    Remote, ShareError, ShareEvent, Shares,
 };
 use ruda_transport::mem::{LinkConfig, MemConnection, MemEndpoint, MemNetwork};
 use ruda_transport::{CloseReason, Connection, Path, Transport};
@@ -101,6 +105,20 @@ struct Peer {
     requests: BTreeSet<EndpointId>,
     /// Every Peer the Room Owner was ever asked about.
     asked: BTreeSet<EndpointId>,
+    shares: Shares,
+    media: MediaEngine<FakeBackend>,
+    /// Roster epoch last given to `shares`.
+    members_epoch: u64,
+    /// Shares this Peer watches.
+    watched: BTreeSet<ShareId>,
+    /// Frame ids shown per watched Share, in order.
+    shown: BTreeMap<ShareId, Vec<u64>>,
+    /// Video frames received, by sender.
+    frames_from: BTreeMap<EndpointId, u64>,
+    /// Video frames handed to the transport, by Viewer.
+    frames_to: BTreeMap<EndpointId, u64>,
+    /// When the local Share encoded an IDR.
+    keyframe_times: Vec<Duration>,
 }
 
 pub struct Sim {
@@ -109,6 +127,7 @@ pub struct Sim {
     net: MemNetwork,
     peers: Vec<Peer>,
     trace: Vec<String>,
+    max_in_flight: u64,
 }
 
 impl Sim {
@@ -121,6 +140,7 @@ impl Sim {
             net,
             peers: Vec::new(),
             trace: Vec::new(),
+            max_in_flight: 0,
         }
     }
 
@@ -161,6 +181,14 @@ impl Sim {
             knock: None,
             requests: BTreeSet::new(),
             asked: BTreeSet::new(),
+            shares: Shares::new(id),
+            media: MediaEngine::new(FakeBackend),
+            members_epoch: 0,
+            watched: BTreeSet::new(),
+            shown: BTreeMap::new(),
+            frames_from: BTreeMap::new(),
+            frames_to: BTreeMap::new(),
+            keyframe_times: Vec::new(),
         });
         let ix = self.peers.len() - 1;
         self.flush(ix);
@@ -259,6 +287,86 @@ impl Sim {
         self.owner_event(owner, OwnerEvent::Decline(id));
     }
 
+    /// The Peer starts a Share with the default Quality Preset.
+    pub fn start_share(&mut self, peer: PeerIx) -> Result<ShareId, ShareError> {
+        let share_id = ShareId(self.rng.next_u64());
+        self.peers[peer]
+            .shares
+            .start_share(share_id, Preset::Balanced)?;
+        self.flush(peer);
+        Ok(share_id)
+    }
+
+    pub fn stop_share(&mut self, peer: PeerIx) {
+        self.peers[peer].shares.handle(ShareEvent::Stop);
+        self.flush(peer);
+    }
+
+    /// The Viewer subscribes to `share` and starts decoding it.
+    pub fn watch(&mut self, viewer: PeerIx, share: ShareId) {
+        let peer = &mut self.peers[viewer];
+        peer.shares.handle(ShareEvent::Watch(share));
+        peer.media.watch(share).expect("fake decoder");
+        peer.watched.insert(share);
+        self.flush(viewer);
+    }
+
+    pub fn request_keyframe(&mut self, viewer: PeerIx, share: ShareId, reason: KeyframeReason) {
+        self.peers[viewer]
+            .shares
+            .handle(ShareEvent::RequestKeyframe {
+                share_id: share,
+                reason,
+            });
+        self.flush(viewer);
+    }
+
+    /// Other Members' Shares as this Peer knows them.
+    pub fn shares_seen(&self, peer: PeerIx) -> Vec<(PeerIx, ShareState)> {
+        self.peers[peer]
+            .shares
+            .shares()
+            .into_iter()
+            .map(|(id, s)| (self.ix_of(id), s))
+            .collect()
+    }
+
+    /// Frame ids the Viewer has shown for `share`, in order.
+    pub fn shown(&self, viewer: PeerIx, share: ShareId) -> &[u64] {
+        self.peers[viewer]
+            .shown
+            .get(&share)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Video frames the Peer has received from anyone.
+    pub fn frames_received(&self, peer: PeerIx) -> u64 {
+        self.peers[peer].frames_from.values().sum()
+    }
+
+    pub fn decode_errors(&self, peer: PeerIx) -> u64 {
+        self.peers[peer].media.decode_errors()
+    }
+
+    /// When the Peer's Shares encoded an IDR.
+    pub fn keyframe_times(&self, peer: PeerIx) -> &[Duration] {
+        &self.peers[peer].keyframe_times
+    }
+
+    /// Longest any frame waited in any Peer's latest-wins slot.
+    pub fn max_slot_wait(&self) -> Duration {
+        self.peers
+            .iter()
+            .map(|p| p.media.max_slot_wait())
+            .max()
+            .unwrap_or_default()
+    }
+
+    /// Most video frames ever sent on one link and not yet received or reset.
+    pub fn max_frames_in_flight(&self) -> u64 {
+        self.max_in_flight
+    }
+
     pub fn run_for(&mut self, d: Duration) {
         let end = self.now() + d;
         while self.now() < end {
@@ -284,6 +392,64 @@ impl Sim {
         for ix in 0..self.peers.len() {
             self.poll_peer(ix, now);
         }
+        for ix in 0..self.peers.len() {
+            self.run_media(ix, now);
+        }
+        self.measure_in_flight();
+    }
+
+    /// Capture, encode, send to each Viewer, and show what was decoded.
+    fn run_media(&mut self, ix: PeerIx, now: Duration) {
+        let peer = &mut self.peers[ix];
+        let share = peer.media.share();
+        let before = share.as_ref().map(|h| h.keyframes());
+        peer.media.step(now).expect("fake media never fails");
+        if before.is_some_and(|k| share.is_some_and(|h| h.keyframes() > k)) {
+            peer.keyframe_times.push(now);
+        }
+        for (to, out) in peer.media.outgoing(now) {
+            if let Some(link) = peer.links.get_mut(&to)
+                && link
+                    .conn
+                    .send_frame(out.bytes, out.priority, SEND_DEADLINE)
+                    .is_ok()
+            {
+                *peer.frames_to.entry(to).or_default() += 1;
+            }
+        }
+        for &share in &peer.watched {
+            if let Some(ruda_media::GpuFrame::Fake { frame_id, .. }) =
+                peer.media.display(share).and_then(|d| d.take(now))
+            {
+                peer.shown.entry(share).or_default().push(frame_id);
+            }
+        }
+        self.flush(ix);
+    }
+
+    fn measure_in_flight(&mut self) {
+        for sharer in &self.peers {
+            for (to, sent) in &sharer.frames_to {
+                let Some(link) = sharer.links.get(to) else {
+                    continue;
+                };
+                let viewer = &self.peers[self.ix_of(*to)];
+                let received = viewer.frames_from.get(&sharer.id).copied().unwrap_or(0);
+                let in_flight = sent.saturating_sub(received + link.conn.stats().resets);
+                self.max_in_flight = self.max_in_flight.max(in_flight);
+            }
+        }
+    }
+
+    /// Gives the Room Owner's latest roster to its share tracking.
+    fn sync_members(&mut self, ix: PeerIx) {
+        let peer = &mut self.peers[ix];
+        if let Role::Owner(room) = &peer.role {
+            let roster = room.roster();
+            if roster.epoch != peer.members_epoch {
+                set_members(peer, &roster);
+            }
+        }
     }
 
     fn poll_peer(&mut self, ix: PeerIx, now: Duration) {
@@ -304,6 +470,7 @@ impl Sim {
             while let Some(bytes) = link.conn.recv_control() {
                 link.decoder.push(&bytes);
             }
+            let frames: Vec<_> = std::iter::from_fn(|| link.conn.recv_frame()).collect();
             let relay_url = link.conn.remote_relay_url();
             let mut msgs = Vec::new();
             loop {
@@ -320,6 +487,11 @@ impl Sim {
             for msg in msgs {
                 self.deliver(ix, remote, &relay_url, now, msg);
             }
+            let peer = &mut self.peers[ix];
+            for bytes in frames {
+                *peer.frames_from.entry(remote).or_default() += 1;
+                peer.media.receive(now, &bytes);
+            }
             if let Some(reason) = closed {
                 self.peers[ix].links.remove(&remote);
                 self.disconnected(ix, remote, reason, now);
@@ -328,6 +500,7 @@ impl Sim {
         if let Role::Owner(room) = &mut self.peers[ix].role {
             room.tick(now);
         }
+        self.sync_members(ix);
         self.flush(ix);
     }
 
@@ -340,6 +513,17 @@ impl Sim {
         msg: ControlMessage,
     ) {
         self.trace.push(format!("{now:?} {ix} <- {msg:?}"));
+        let peer = &mut self.peers[ix];
+        if let Role::Joiner(_) = peer.role
+            && let ControlMessage::Admitted(ruda_proto::Admitted { roster })
+            | ControlMessage::Roster(roster) = &msg
+        {
+            set_members(peer, roster);
+        }
+        peer.shares.handle(ShareEvent::Received {
+            from,
+            msg: msg.clone(),
+        });
         match &mut self.peers[ix].role {
             Role::Owner(room) => {
                 if let ControlMessage::Hello(hello) = msg {
@@ -357,6 +541,7 @@ impl Sim {
     fn disconnected(&mut self, ix: PeerIx, from: EndpointId, reason: CloseReason, now: Duration) {
         self.trace
             .push(format!("{now:?} {ix} closed by {reason:?}"));
+        self.peers[ix].shares.handle(ShareEvent::Disconnected(from));
         match &mut self.peers[ix].role {
             Role::Owner(room) => room.handle(now, OwnerEvent::Disconnected(from)),
             Role::Joiner(j) => {
@@ -386,7 +571,8 @@ impl Sim {
             let cmd = match &mut peer.role {
                 Role::Owner(room) => room.poll_command(),
                 Role::Joiner(j) => j.poll_command(),
-            };
+            }
+            .or_else(|| peer.shares.poll_command());
             let Some(cmd) = cmd else { return };
             self.trace.push(format!("{now:?} {ix} -> {cmd:?}"));
             match cmd {
@@ -418,9 +604,37 @@ impl Sim {
                 Command::DropRequest { peer: p } => {
                     peer.requests.remove(&p);
                 }
-                // Admission state machines never drive media.
-                Command::Media(_) => {}
+                Command::Media(cmd) => apply_media(peer, cmd),
             }
         }
+    }
+}
+
+fn set_members(peer: &mut Peer, roster: &Roster) {
+    peer.members_epoch = roster.epoch;
+    let ids = roster.members.iter().map(|m| m.endpoint_id).collect();
+    peer.shares.handle(ShareEvent::Members(ids));
+}
+
+/// Runs a Room media command, then hands media's events back to the Room.
+fn apply_media(peer: &mut Peer, cmd: MediaCommand) {
+    let media = &mut peer.media;
+    match cmd {
+        MediaCommand::StartShare { share_id, preset } => {
+            // The Room already refuses a second Share.
+            let _ = media.start_share(share_id, preset);
+        }
+        MediaCommand::StopShare { share_id } => media.stop_share(share_id),
+        MediaCommand::AddViewer { share_id, viewer } => media.add_viewer(share_id, viewer),
+        MediaCommand::RemoveViewer { share_id, viewer } => media.remove_viewer(share_id, viewer),
+        MediaCommand::KeyframeRequest { share_id, .. } => media.keyframe_request(share_id),
+    }
+    while let Some(event) = peer.media.poll_event() {
+        peer.shares.handle(match event {
+            MediaEvent::ShareState(state) => ShareEvent::MediaState(state),
+            MediaEvent::KeyframeNeeded { share_id, reason } => {
+                ShareEvent::RequestKeyframe { share_id, reason }
+            }
+        });
     }
 }

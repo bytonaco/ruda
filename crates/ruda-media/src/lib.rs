@@ -5,12 +5,17 @@
 //! Viewer, drained by that Viewer's [`ViewerSender`]. On the Viewer, one
 //! [`ShareReceiver`] decodes each subscribed Share.
 
+mod engine;
 mod keyframe;
 mod share;
 mod slot;
 mod viewer;
 
+#[cfg(feature = "fake")]
+pub use engine::FakeBackend;
+pub use engine::{Backend, MediaEngine, MediaEvent};
 pub use keyframe::{KEYFRAME_MERGE, KeyframeGate};
+pub use ruda_capture::GpuFrame;
 pub use share::{Clock, Share, ShareHandle, ShareThreads, ViewerSlot, preset_fps};
 pub use slot::{Slot, SlotStats};
 pub use viewer::{Outgoing, ReceiveOutcome, SEND_DEADLINE, ShareReceiver, ViewerSender, priority};
@@ -20,6 +25,8 @@ pub use viewer::{Outgoing, ReceiveOutcome, SEND_DEADLINE, ShareReceiver, ViewerS
 pub enum Error {
     #[error("pipeline stopped")]
     Stopped,
+    #[error("a Member has at most one Share")]
+    AlreadySharing,
     #[error(transparent)]
     Capture(#[from] ruda_capture::Error),
     #[error(transparent)]
