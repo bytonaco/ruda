@@ -1,0 +1,120 @@
+name: release
+# A vX.Y.Z tag builds, signs (macOS), packs and publishes both OSes to one
+# stable GitHub Release. See docs/release.md.
+on:
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+permissions:
+  contents: write
+env:
+  CARGO_TERM_COLOR: always
+  PACK_ID: Ruda
+  REPO_URL: https://github.com/${{ github.repository }}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 -m unittest discover -s scripts
+      - run: python3 scripts/release.py validate
+      - run: python3 scripts/release.py version "$GITHUB_REF_NAME"
+      # The es/pt-BR drift gate belongs to the localization ticket; its test runs here.
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p ruda --all-features
+
+  macos:
+    needs: check
+    runs-on: macos-latest
+    env:
+      KEYCHAIN: ${{ runner.temp }}/ruda-release.keychain-db
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - run: dotnet tool install -g vpk
+      - name: Build universal binary
+        run: |
+          VERSION=$(python3 scripts/release.py version "$GITHUB_REF_NAME")
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release -p ruda --target "$t"
+          done
+          APP="build/Ruda.app"
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          lipo -create -output "$APP/Contents/MacOS/ruda" \
+            target/aarch64-apple-darwin/release/ruda target/x86_64-apple-darwin/release/ruda
+          python3 scripts/release.py plist "$GITHUB_REF_NAME" packaging/macos/Info.plist.in "$APP/Contents/Info.plist"
+          for loc in en es pt-BR; do
+            mkdir -p "$APP/Contents/Resources/$loc.lproj"
+            cp "packaging/macos/$loc.lproj/InfoPlist.strings" "$APP/Contents/Resources/$loc.lproj/"
+          done
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+      - name: Import the self-signed certificate
+        env:
+          CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+        run: |
+          KEYCHAIN_PASSWORD=$(uuidgen)
+          echo "$CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 3600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -k "$KEYCHAIN" -P "$CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security list-keychains -d user -s "$KEYCHAIN" login.keychain-db
+          rm "$RUNNER_TEMP/cert.p12"
+      - name: Fetch previous release for deltas
+        run: vpk download github --repoUrl "$REPO_URL" --token "${{ secrets.GITHUB_TOKEN }}" || true
+      - name: Sign and pack
+        run: |
+          vpk pack --packId "$PACK_ID" --packVersion "$VERSION" --packDir build \
+            --mainExe ruda --packTitle "Rudá" \
+            --signAppIdentity "Ruda Release" --signEntitlements packaging/macos/entitlements.plist \
+            --pkgWelcome packaging/macos/pkg/en.lproj/welcome.html
+      - name: Publish
+        run: |
+          vpk upload github --repoUrl "$REPO_URL" --token "${{ secrets.GITHUB_TOKEN }}" \
+            --tag "$GITHUB_REF_NAME" --releaseName "Rudá $VERSION" --publish
+      - if: always()
+        run: security delete-keychain "$KEYCHAIN" || true
+
+  windows:
+    needs: check
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - run: dotnet tool install -g vpk
+      - shell: bash
+        run: |
+          VERSION=$(python3 scripts/release.py version "$GITHUB_REF_NAME")
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+          cargo build --release -p ruda --target x86_64-pc-windows-msvc
+          mkdir -p build
+          cp target/x86_64-pc-windows-msvc/release/ruda.exe build/
+      - shell: bash
+        run: vpk download github --repoUrl "$REPO_URL" --token "${{ secrets.GITHUB_TOKEN }}" || true
+      # Unsigned; Setup.exe installs per user, no UAC.
+      - shell: bash
+        run: |
+          vpk pack --packId "$PACK_ID" --packVersion "$VERSION" --packDir build \
+            --mainExe ruda.exe --packTitle "Rudá" --runtime win-x64
+      - shell: bash
+        run: |
+          vpk upload github --repoUrl "$REPO_URL" --token "${{ secrets.GITHUB_TOKEN }}" \
+            --tag "$GITHUB_REF_NAME" --releaseName "Rudá $VERSION" --publish
