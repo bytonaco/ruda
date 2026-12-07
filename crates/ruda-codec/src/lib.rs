@@ -3,6 +3,7 @@
 //! Encoders take the capture crate's native `GpuFrame` and decoders give
 //! one back, so this crate shares that one type with `ruda-capture`.
 
+pub mod avcc;
 #[cfg(feature = "fake")]
 pub mod fake;
 #[cfg(target_os = "macos")]
@@ -20,6 +21,22 @@ pub enum Error {
     /// The decoder has no reference to decode against until an IDR.
     #[error("decoder needs a keyframe")]
     NeedKeyframe,
+    /// No hardware H.264 codec: Rudá has no software fallback.
+    #[error("hardware video not available")]
+    NoHardware,
+    /// The encoder skipped this frame; the next one goes on.
+    #[error("frame dropped by the encoder")]
+    FrameDropped,
+}
+
+/// What an encoder is opened with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EncodeConfig {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    /// Average bitrate the rate control aims for.
+    pub bitrate_bps: u32,
 }
 
 /// One encoder output. Shared by every Viewer as an `Arc`.

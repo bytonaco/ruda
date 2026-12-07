@@ -1,0 +1,156 @@
+//! View-model tests of Sharing in the Room window: bottom bar, Watch
+//! toggles, Sharer rings and stage tiles, over a fake Room-state entity.
+
+use gpui::{AppContext, Entity, Modifiers, TestAppContext, VisualTestContext};
+use ruda::state::{Intent, Phase, RoomStore, RoomView, ShareProblem, ShareView, Snapshot};
+use ruda::ui::{BottomBar, MemberRow, RudaApp, Tile, WatchToggle};
+use ruda_proto::{EndpointId, ShareId};
+use std::time::Duration;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+
+const ANA: EndpointId = EndpointId([1; 32]);
+const BIA: EndpointId = EndpointId([2; 32]);
+const CAIO: EndpointId = EndpointId([3; 32]);
+const SHARE: ShareId = ShareId(7);
+
+struct Harness<'a> {
+    app: Entity<RudaApp>,
+    intents: UnboundedReceiver<Intent>,
+    cx: &'a mut VisualTestContext,
+}
+
+/// Ana's view of a Room with Bia and Caio; Bia shares.
+fn room(sharing: bool, watching: bool, error: Option<ShareProblem>) -> RoomView {
+    RoomView {
+        owner: true,
+        members: vec!["Ana".into(), "Bia".into(), "Caio".into()],
+        member_ids: vec![ANA, BIA, CAIO],
+        local: Some(ANA),
+        invite: "ruda://join/abc".into(),
+        sharing,
+        shares: vec![ShareView {
+            share_id: SHARE,
+            sharer: BIA,
+            name: "Bia".into(),
+            watching,
+        }],
+        share_error: error,
+        ..Default::default()
+    }
+}
+
+fn open(cx: &mut TestAppContext, view: RoomView) -> Harness<'_> {
+    let (tx, intents) = unbounded_channel();
+    let store = cx.new(|_| {
+        let mut store = RoomStore::new(|| Duration::ZERO, tx);
+        store.set_snapshot(Snapshot {
+            phase: Phase::Room(view),
+            ..Default::default()
+        });
+        store
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| RudaApp::new(store, Some("Ana".into()), None, cx));
+    Harness { app, intents, cx }
+}
+
+impl Harness<'_> {
+    fn click(&mut self, selector: &'static str) {
+        self.cx.run_until_parked();
+        let bounds = self
+            .cx
+            .debug_bounds(selector)
+            .unwrap_or_else(|| panic!("no element {selector}"));
+        self.cx.simulate_click(bounds.center(), Modifiers::none());
+    }
+
+    fn sent(&mut self) -> Vec<Intent> {
+        std::iter::from_fn(|| self.intents.try_recv().ok()).collect()
+    }
+
+    fn rows(&mut self) -> Vec<MemberRow> {
+        self.app.read_with(self.cx, |app, cx| app.member_rows(cx))
+    }
+
+    fn bar(&mut self) -> Option<BottomBar> {
+        self.app.read_with(self.cx, |app, cx| app.bottom_bar(cx))
+    }
+
+    fn tiles(&mut self) -> Vec<Tile> {
+        self.app.read_with(self.cx, |app, cx| app.tiles(cx))
+    }
+}
+
+#[gpui::test]
+fn share_screen_and_stop_sharing_from_the_bottom_bar(cx: &mut TestAppContext) {
+    let mut h = open(cx, room(false, false, None));
+    assert_eq!(
+        h.bar(),
+        Some(BottomBar {
+            sharing: false,
+            error: None
+        })
+    );
+    h.click("share-screen");
+    assert_eq!(h.sent(), [Intent::ShareScreen]);
+
+    let mut h = open(cx, room(true, false, None));
+    assert!(h.bar().unwrap().sharing);
+    h.click("stop-sharing");
+    assert_eq!(h.sent(), [Intent::StopSharing]);
+}
+
+#[gpui::test]
+fn sharers_get_a_ring_and_a_watch_toggle(cx: &mut TestAppContext) {
+    let mut h = open(cx, room(true, false, None));
+    let rows = h.rows();
+    let toggle = |watching| {
+        Some(WatchToggle {
+            share_id: SHARE,
+            watching,
+        })
+    };
+    let row = |name: &str, sharing, watch| MemberRow {
+        name: name.into(),
+        sharing,
+        watch,
+    };
+    assert_eq!(
+        rows,
+        [
+            row("Ana", true, None),
+            row("Bia", true, toggle(false)),
+            row("Caio", false, None),
+        ]
+    );
+    h.click("watch-1");
+    assert_eq!(h.sent(), [Intent::Watch(SHARE)]);
+
+    let mut h = open(cx, room(false, true, None));
+    assert_eq!(h.rows()[1].watch, toggle(true));
+    h.click("watch-1");
+    assert_eq!(h.sent(), [Intent::Unwatch(SHARE)]);
+}
+
+#[gpui::test]
+fn the_stage_shows_one_tile_per_watched_share(cx: &mut TestAppContext) {
+    let mut h = open(cx, room(false, false, None));
+    assert!(h.tiles().is_empty());
+    let mut h = open(cx, room(false, true, None));
+    assert_eq!(
+        h.tiles(),
+        [Tile {
+            share_id: SHARE,
+            name: "Bia".into(),
+            has_frame: false,
+        }]
+    );
+}
+
+#[gpui::test]
+fn no_hardware_video_says_so(cx: &mut TestAppContext) {
+    let mut h = open(cx, room(false, false, Some(ShareProblem::NoHardware)));
+    assert_eq!(
+        h.bar().unwrap().error.as_deref(),
+        Some("hardware video not available")
+    );
+}

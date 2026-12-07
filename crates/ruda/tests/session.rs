@@ -286,3 +286,93 @@ fn admitted_members_link_directly_and_see_everyone() {
     assert_eq!(w.bia.linked(), [ANA, CAIO]);
     assert_eq!(caio.linked(), [ANA, BIA]);
 }
+
+fn room_of(s: &Session<MemEndpoint>) -> ruda::state::RoomView {
+    let Phase::Room(room) = s.snapshot().phase else {
+        panic!("not in a Room: {:?}", s.snapshot().phase)
+    };
+    room
+}
+
+/// Ana's Room with Bia admitted.
+fn admitted() -> World {
+    let mut w = world();
+    w.knock();
+    w.ana.handle(w.now(), Intent::Admit(BIA));
+    w.run(100);
+    w
+}
+
+#[test]
+fn a_member_leaving_goes_home_and_leaves_the_roster() {
+    let mut w = admitted();
+    w.bia.handle(w.now(), Intent::Leave);
+    w.run(100);
+    assert_eq!(w.bia.snapshot().phase, Phase::Home);
+    assert_eq!(room_of(&w.ana).members, ["Ana"]);
+    assert!(w.ana.linked().is_empty());
+}
+
+#[test]
+fn a_removed_member_sees_removed_and_can_knock_again() {
+    let mut w = admitted();
+    let invite = Invite::parse(&w.ana.snapshot().invite().unwrap()).unwrap();
+    w.ana.handle(w.now(), Intent::Remove(BIA));
+    w.run(100);
+    assert_eq!(room_of(&w.ana).members, ["Ana"]);
+    assert_eq!(
+        w.bia.snapshot().phase,
+        Phase::JoinEnded(JoinOutcome::Removed)
+    );
+    w.bia.handle(w.now(), Intent::Leave);
+    w.bia.handle(
+        w.now(),
+        Intent::Join {
+            invite,
+            name: "Bia".into(),
+        },
+    );
+    w.run(100);
+    let room = room_of(&w.ana);
+    assert_eq!(room.requests.len(), 1);
+    assert_eq!(room.requests[0].peer, BIA);
+}
+
+#[test]
+fn reset_invite_refuses_knocks_with_the_old_one() {
+    let mut w = world();
+    w.ana
+        .handle(w.now(), Intent::CreateRoom { name: "Ana".into() });
+    let old = Invite::parse(&w.ana.snapshot().invite().unwrap()).unwrap();
+    w.ana.handle(w.now(), Intent::ResetInvite);
+    let new = Invite::parse(&w.ana.snapshot().invite().unwrap()).unwrap();
+    assert_ne!(old.token, new.token);
+    w.bia.handle(
+        w.now(),
+        Intent::Join {
+            invite: old,
+            name: "Bia".into(),
+        },
+    );
+    w.run(100);
+    assert_eq!(
+        w.bia.snapshot().phase,
+        Phase::JoinEnded(JoinOutcome::Refused)
+    );
+    assert!(room_of(&w.ana).requests.is_empty());
+}
+
+#[test]
+fn close_codes_pick_the_end_message() {
+    for (code, outcome) in [
+        (CloseCode::RoomEnded, JoinOutcome::RoomEnded),
+        (CloseCode::Removed, JoinOutcome::Removed),
+        (CloseCode::Refused, JoinOutcome::Refused),
+        (CloseCode::Declined, JoinOutcome::Declined),
+        (CloseCode::RoomFull, JoinOutcome::RoomFull),
+        (CloseCode::AdmissionTimeout, JoinOutcome::TimedOut),
+        (CloseCode::ProtocolIncompatible, JoinOutcome::Incompatible),
+    ] {
+        assert_eq!(JoinOutcome::from_close(code), outcome);
+    }
+}

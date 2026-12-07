@@ -8,7 +8,9 @@ use ruda_proto::{
     FrameFlags, KeyframeReason, ShareId, VideoFrameHeader, decode_video_frame, encode_video_frame,
 };
 use ruda_transport::{Connection, Priority};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 /// A frame not delivered within this is reset by the transport.
@@ -163,6 +165,95 @@ impl<D: Decoder> ShareReceiver<D> {
                     keyframe_needed: Some(KeyframeReason::DecoderReset),
                 }
             }
+        }
+    }
+}
+
+/// Tells whoever shows a Share that a new frame is in its display slot.
+pub type Wake = Arc<dyn Fn(ShareId, &Arc<Slot<GpuFrame>>) + Send + Sync>;
+
+/// A [`ShareReceiver`] decoding on its own thread. Received frames reach
+/// it over a channel, not a slot: dropping a compressed frame would break
+/// the frames that refer to it.
+pub struct ReceiverThread {
+    share_id: ShareId,
+    frames: Option<mpsc::Sender<(Duration, Vec<u8>)>>,
+    keyframes: mpsc::Receiver<KeyframeReason>,
+    display: Arc<Slot<GpuFrame>>,
+    decode_errors: Arc<AtomicU64>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl<D: Decoder + 'static> ShareReceiver<D> {
+    /// Moves the decode to a dedicated thread, which calls `wake` after
+    /// each decoded frame.
+    pub fn spawn(mut self, wake: Wake) -> ReceiverThread {
+        let (frames, rx) = mpsc::channel::<(Duration, Vec<u8>)>();
+        let (keyframe_tx, keyframes) = mpsc::channel();
+        let display = self.display.clone();
+        let decode_errors = Arc::new(AtomicU64::new(0));
+        let errors = decode_errors.clone();
+        let share_id = self.share_id;
+        let thread = thread::Builder::new()
+            .name(format!("ruda-decode-{}", share_id.0))
+            .spawn(move || {
+                for (now, bytes) in rx {
+                    let before = self.display.stats().puts;
+                    let out = self.receive(now, &bytes);
+                    errors.store(self.decode_errors, Ordering::Relaxed);
+                    if let Some(reason) = out.keyframe_needed {
+                        let _ = keyframe_tx.send(reason);
+                    }
+                    if self.display.stats().puts > before {
+                        wake(share_id, &self.display);
+                    }
+                }
+            })
+            .expect("spawn decode thread");
+        ReceiverThread {
+            share_id,
+            frames: Some(frames),
+            keyframes,
+            display,
+            decode_errors,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl ReceiverThread {
+    pub fn share_id(&self) -> ShareId {
+        self.share_id
+    }
+
+    /// Hands one received video frame stream to the decode thread.
+    pub fn push(&self, now: Duration, bytes: Vec<u8>) {
+        if let Some(frames) = &self.frames {
+            let _ = frames.send((now, bytes));
+        }
+    }
+
+    /// An IDR request from the decoder, if any.
+    pub fn poll_keyframe_needed(&self) -> Option<KeyframeReason> {
+        self.keyframes.try_recv().ok()
+    }
+
+    pub fn display(&self) -> &Arc<Slot<GpuFrame>> {
+        &self.display
+    }
+
+    pub fn decode_errors(&self) -> u64 {
+        self.decode_errors.load(Ordering::Relaxed)
+    }
+}
+
+impl Drop for ReceiverThread {
+    /// Ends the thread once it has decoded what it already has.
+    fn drop(&mut self) {
+        self.frames = None;
+        self.display.close();
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
         }
     }
 }

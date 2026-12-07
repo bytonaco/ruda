@@ -27,6 +27,8 @@ pub enum MemberEvent {
     /// This Member edited its own Profile: send it, avatar included, to
     /// every open link.
     SetProfile(Profile),
+    /// This Member leaves: close every link with `Leave`.
+    Leave,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -135,6 +137,21 @@ impl Member {
                 to.push(self.config.owner);
                 for id in to {
                     self.introduce(id);
+                }
+            }
+            MemberEvent::Leave => {
+                let mut to: Vec<_> = self.links.keys().copied().collect();
+                to.extend(self.held.keys().copied());
+                to.push(self.config.owner);
+                to.sort();
+                to.dedup();
+                self.links.clear();
+                self.held.clear();
+                for to in to {
+                    self.commands.push_back(Command::Close {
+                        to,
+                        code: CloseCode::Leave,
+                    });
                 }
             }
         }

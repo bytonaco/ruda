@@ -7,6 +7,7 @@
 mod field;
 mod profile_form;
 mod settings;
+pub mod video;
 
 pub use profile_form::ProfileForm;
 pub use settings::SettingsView;
@@ -14,18 +15,19 @@ pub use settings::SettingsView;
 use crate::avatar;
 use crate::fl;
 use crate::profile;
-use crate::state::{Intent, JoinOutcome, Phase, RoomStore, RoomView};
+use crate::state::{Intent, JoinOutcome, Phase, RoomStore, RoomView, ShareProblem};
 use crate::theme;
 use field::TextField;
 use gpui::{
     AnyElement, App, ClipboardItem, Context, Entity, SharedString, Stateful, Task, Window,
     WindowBounds, WindowHandle, WindowOptions, div, img, prelude::*, px, rgb, size,
 };
-use ruda_proto::{EndpointId, Invite, initials, normalize_name};
+use ruda_proto::{EndpointId, Invite, ShareId, initials, normalize_name};
 use ruda_room::MAX_MEMBERS;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
+use video::Video;
 
 /// One join request as the Room Owner's card shows it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,6 +58,39 @@ pub struct Sidebar {
     pub waiting: Vec<String>,
 }
 
+/// One Member in the sidebar: a red ring while sharing, and a Watch
+/// toggle on another Member's Share.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MemberRow {
+    pub name: String,
+    pub sharing: bool,
+    pub watch: Option<WatchToggle>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WatchToggle {
+    pub share_id: ShareId,
+    /// Shows "Watching"; a click stops watching.
+    pub watching: bool,
+}
+
+/// The Room's bottom bar: Share screen or Stop sharing, and why the last
+/// Share or Watch failed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BottomBar {
+    pub sharing: bool,
+    pub error: Option<String>,
+}
+
+/// One watched Share on the stage, with its Sharer's name chip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tile {
+    pub share_id: ShareId,
+    pub name: String,
+    /// A decoded frame is ready to draw.
+    pub has_frame: bool,
+}
+
 /// `m:ss` left, rounded up so it reads 0:00 only once time is up.
 pub fn countdown(left: Duration) -> String {
     let secs = left.as_millis().div_ceil(1000);
@@ -73,6 +108,7 @@ pub struct RudaApp {
     invite_field: Entity<TextField>,
     invite_invalid: bool,
     copied: bool,
+    video: Entity<Video>,
     _ticker: Task<()>,
 }
 
@@ -85,7 +121,24 @@ impl RudaApp {
         profile_path: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&store, |_, _, cx| cx.notify()).detach();
+        cx.observe(&store, |this: &mut Self, store, cx| {
+            // Frames of Shares no longer watched are let go.
+            let watched: Vec<ShareId> = match &store.read(cx).snapshot().phase {
+                Phase::Room(room) => room
+                    .shares
+                    .iter()
+                    .filter(|s| s.watching)
+                    .map(|s| s.share_id)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            this.video
+                .update(cx, |v, _| v.retain(|id| watched.contains(&id)));
+            cx.notify();
+        })
+        .detach();
+        let video = cx.new(|_| Video::default());
+        cx.observe(&video, |_, _, cx| cx.notify()).detach();
         let prefill = name.clone().unwrap_or_else(profile::os_name);
         let avatar = profile_path.as_deref().and_then(profile::load_avatar);
         let first_avatar = avatar.clone();
@@ -111,6 +164,7 @@ impl RudaApp {
             invite_field,
             invite_invalid: false,
             copied: false,
+            video,
             _ticker: ticker,
         }
     }
@@ -152,6 +206,60 @@ impl RudaApp {
                 Vec::new()
             },
         })
+    }
+
+    /// Where decoded frames go to be drawn.
+    pub fn video(&self) -> Entity<Video> {
+        self.video.clone()
+    }
+
+    pub fn member_rows(&self, cx: &App) -> Vec<MemberRow> {
+        let Some(room) = self.room(cx) else {
+            return Vec::new();
+        };
+        room.members
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let id = room.member_ids.get(i).copied();
+                let share = room.shares.iter().find(|s| Some(s.sharer) == id);
+                MemberRow {
+                    name: name.clone(),
+                    sharing: share.is_some() || (room.sharing && id == room.local),
+                    watch: share.map(|s| WatchToggle {
+                        share_id: s.share_id,
+                        watching: s.watching,
+                    }),
+                }
+            })
+            .collect()
+    }
+
+    pub fn bottom_bar(&self, cx: &App) -> Option<BottomBar> {
+        let room = self.room(cx)?;
+        Some(BottomBar {
+            sharing: room.sharing,
+            error: room.share_error.as_ref().map(|e| match e {
+                ShareProblem::NoHardware => fl!("share-no-hardware"),
+                ShareProblem::Failed(error) => fl!("share-failed", error = error.as_str()),
+            }),
+        })
+    }
+
+    pub fn tiles(&self, cx: &App) -> Vec<Tile> {
+        let Some(room) = self.room(cx) else {
+            return Vec::new();
+        };
+        let video = self.video.read(cx);
+        room.shares
+            .iter()
+            .filter(|s| s.watching)
+            .map(|s| Tile {
+                share_id: s.share_id,
+                name: s.name.clone(),
+                has_frame: video.frame(s.share_id).is_some(),
+            })
+            .collect()
     }
 
     pub fn waiting_card(&self, cx: &App) -> Option<WaitingCard> {
@@ -331,7 +439,7 @@ impl RudaApp {
                     .child(title(fl!("home-start-title")))
                     .child(muted(fl!("home-start-body")))
                     .child(
-                        div().flex().gap_2().child(
+                        div().flex().child(
                             button("create-room", fl!("home-create"), Kind::Primary)
                                 .on_click(cx.listener(|this, _, _, cx| this.create_room(cx))),
                         ),
@@ -420,6 +528,8 @@ impl RudaApp {
         } else {
             ("leave-room", fl!("room-leave"))
         };
+        let owner = room.owner;
+        let ids = room.member_ids.clone();
         let avatars = self.store.read(cx).snapshot().avatars.clone();
         let person = |name: &str, id: Option<EndpointId>| {
             let jpeg = id.and_then(|id| avatars.get(&id));
@@ -431,9 +541,66 @@ impl RudaApp {
                 .child(avatar_view(name, id, jpeg.map(|a| &a[..]), 24.))
                 .child(div().flex_1().child(shown_name(name)))
         };
-        let members = model.members.iter().enumerate().map(|(i, m)| {
-            person(m, room.ids.get(i).copied()).when(i == 0, |d| d.child(muted(fl!("room-owner"))))
-        });
+        let members =
+            self.member_rows(cx)
+                .into_iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    let ring = if row.sharing {
+                        theme::danger()
+                    } else {
+                        gpui::transparent_black().into()
+                    };
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .py_1()
+                        .child(div().rounded_full().border_2().border_color(ring).child(
+                            avatar_view(
+                                &row.name,
+                                ids.get(i).copied(),
+                                ids.get(i).and_then(|id| avatars.get(id)).map(|a| &a[..]),
+                                24.,
+                            ),
+                        ))
+                        .child(div().flex_1().child(shown_name(&row.name)))
+                        .when(i == 0, |d| d.child(muted(fl!("room-owner"))))
+                        .when(owner && i > 0 && ids.get(i).is_some(), |d| {
+                            let target = ids.get(i).copied();
+                            d.child(
+                                button(("remove", i), fl!("room-remove"), Kind::Ghost)
+                                    .debug_selector(move || format!("remove-{i}"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(id) = target {
+                                            this.send(Intent::Remove(id), cx)
+                                        }
+                                    })),
+                            )
+                        })
+                        .when_some(row.watch, |d, toggle| {
+                            let (label, kind, intent) = if toggle.watching {
+                                (
+                                    fl!("member-watching"),
+                                    Kind::Primary,
+                                    Intent::Unwatch(toggle.share_id),
+                                )
+                            } else {
+                                (
+                                    fl!("member-watch"),
+                                    Kind::Ghost,
+                                    Intent::Watch(toggle.share_id),
+                                )
+                            };
+                            d.child(
+                                button(("watch", i), label, kind)
+                                    .debug_selector(move || format!("watch-{i}"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.send(intent.clone(), cx)
+                                    })),
+                            )
+                        })
+                });
         let waiting = model
             .waiting
             .iter()
@@ -469,6 +636,16 @@ impl RudaApp {
                     .debug_selector(|| "copy-invite".into())
                     .on_click(cx.listener(|this, _, _, cx| this.copy_invite(cx))),
             )
+            .when(room.owner, |d| {
+                d.child(
+                    button("reset-invite", fl!("room-reset-invite"), Kind::Ghost)
+                        .debug_selector(|| "reset-invite".into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.copied = false;
+                            this.send(Intent::ResetInvite, cx)
+                        })),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -488,21 +665,95 @@ impl RudaApp {
             .child(div().flex_1())
             .child(
                 button(leave_id, leave_label, Kind::Danger)
+                    .debug_selector(move || leave_id.into())
                     .on_click(cx.listener(|this, _, _, cx| this.send(Intent::Leave, cx))),
             );
+        let tiles = self.tiles(cx);
+        let video = self.video.read(cx);
+        let tile_elements: Vec<AnyElement> = tiles
+            .iter()
+            .map(|t| {
+                let picture = match video.frame(t.share_id) {
+                    Some(frame) => video::surface(frame),
+                    None => div()
+                        .size_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(muted(fl!("tile-waiting")))
+                        .into_any_element(),
+                };
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_w(px(240.))
+                    .h_full()
+                    .bg(gpui::black())
+                    .rounded_md()
+                    .overflow_hidden()
+                    .child(picture)
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_2()
+                            .left_2()
+                            .px_2()
+                            .rounded_sm()
+                            .bg(theme::elevated())
+                            .text_size(theme::small_size())
+                            .child(t.name.clone()),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let bar = self.bottom_bar(cx).unwrap_or(BottomBar {
+            sharing: false,
+            error: None,
+        });
+        let share_button = if bar.sharing {
+            button("stop-sharing", fl!("share-stop"), Kind::Danger)
+                .debug_selector(|| "stop-sharing".into())
+                .on_click(cx.listener(|this, _, _, cx| this.send(Intent::StopSharing, cx)))
+        } else {
+            button("share-screen", fl!("share-screen"), Kind::Primary)
+                .debug_selector(|| "share-screen".into())
+                .on_click(cx.listener(|this, _, _, cx| this.send(Intent::ShareScreen, cx)))
+        };
+        let bottom_bar = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .h(px(44.))
+            .border_t_1()
+            .border_color(theme::border())
+            .bg(theme::elevated())
+            .child(share_button)
+            .when_some(bar.error, |d, error| {
+                d.child(div().text_color(theme::danger()).child(error))
+            });
+        let notice = self.store.read(cx).snapshot().notice.clone();
+        let content = if tile_elements.is_empty() {
+            div()
+                .flex_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .flex_col()
+                .gap_2()
+                .child(muted(fl!("room-stage-empty")))
+        } else {
+            div().flex_1().flex().gap_2().p_2().children(tile_elements)
+        };
         let stage = div()
             .flex_1()
             .h_full()
             .flex()
-            .items_center()
-            .justify_center()
             .flex_col()
-            .gap_2()
-            .child(muted(fl!("room-stage-empty")))
-            .when_some(
-                self.store.read(cx).snapshot().notice.clone(),
-                |d, notice| d.child(div().text_color(theme::danger()).child(notice)),
-            );
+            .child(content.when_some(notice, |d, notice| {
+                d.child(div().text_color(theme::danger()).child(notice))
+            }))
+            .child(bottom_bar);
         let cards = self
             .admission_cards(cx)
             .into_iter()
@@ -527,7 +778,7 @@ impl RudaApp {
                                     .flex()
                                     .flex_col()
                                     .flex_1()
-                                    .child(shown_name(&c.name))
+                                    .child(c.name.clone())
                                     .child(muted(fl!("admission-title"))),
                             )
                             .child(div().text_color(theme::muted()).child(c.countdown)),
@@ -580,6 +831,8 @@ fn outcome_text(outcome: JoinOutcome) -> (String, String) {
         JoinOutcome::Unreachable => (fl!("join-unreachable"), fl!("join-unreachable-body")),
         JoinOutcome::Incompatible => (fl!("join-incompatible"), fl!("join-incompatible-body")),
         JoinOutcome::RoomEnded => (fl!("join-room-ended"), fl!("join-room-ended-body")),
+        JoinOutcome::Removed => (fl!("join-removed"), fl!("join-removed-body")),
+        JoinOutcome::Refused => (fl!("join-refused"), fl!("join-refused-body")),
     }
 }
 

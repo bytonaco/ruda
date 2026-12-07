@@ -362,6 +362,32 @@ impl Sim {
         self.owner_event(owner, OwnerEvent::Decline(id));
     }
 
+    /// The Room Owner ends the Room.
+    pub fn end_room(&mut self, owner: PeerIx) {
+        self.owner_event(owner, OwnerEvent::EndRoom);
+    }
+
+    /// The Room Owner removes a Member.
+    pub fn remove(&mut self, owner: PeerIx, member: PeerIx) {
+        let id = self.peers[member].id;
+        self.owner_event(owner, OwnerEvent::Remove(id));
+    }
+
+    /// The Room Owner resets the Invite.
+    pub fn reset_invite(&mut self, owner: PeerIx) {
+        let token = InviteToken(self.rng.bytes());
+        self.owner_event(owner, OwnerEvent::ResetInvite(token));
+    }
+
+    /// An admitted Member leaves the Room.
+    pub fn leave(&mut self, ix: PeerIx) {
+        match &mut self.peers[ix].role {
+            Role::Joiner(_, Some(member)) => member.handle(MemberEvent::Leave),
+            _ => panic!("peer {ix} is not a Member"),
+        }
+        self.flush(ix);
+    }
+
     /// The Peer starts a Share with the default Quality Preset.
     pub fn start_share(&mut self, peer: PeerIx) -> Result<ShareId, ShareError> {
         let share_id = ShareId(self.rng.next_u64());
@@ -625,7 +651,13 @@ impl Sim {
         }
         self.peers[ix].shares.handle(ShareEvent::Disconnected(from));
         match &mut self.peers[ix].role {
-            Role::Owner(room) => room.handle(now, OwnerEvent::Disconnected(from)),
+            Role::Owner(room) => room.handle(
+                now,
+                match reason {
+                    CloseReason::Closed(CloseCode::Leave) => OwnerEvent::Left(from),
+                    _ => OwnerEvent::Disconnected(from),
+                },
+            ),
             Role::Joiner(j, member) => {
                 if let Some(member) = member {
                     member.handle(MemberEvent::Closed { from });

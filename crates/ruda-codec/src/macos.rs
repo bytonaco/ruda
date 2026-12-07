@@ -1,1 +1,666 @@
-//! macos backend for codec (placeholder until implemented).
+//! VideoToolbox hardware H.264: low-latency rate control, infinite GOP and
+//! two temporal layers on the encoder; NV12 full-range IOSurface output on
+//! the decoder. Both run synchronously on the calling thread: the encoder
+//! waits for its own callback, the decoder decodes in-line.
+#![allow(non_upper_case_globals, non_snake_case)]
+
+use crate::avcc::{ParameterSets, keyframe_payload, split_payload};
+use crate::{Decoder, EncodeConfig, EncodedFrame, Encoder, Error, GpuFrame};
+use ruda_capture::macos::cf::{self, CFDictionaryRef, CFStringRef, CFTypeRef, OSStatus};
+use ruda_capture::macos::{Frame, PixelBuffer, guard};
+use std::ffi::c_void;
+use std::ptr;
+use std::sync::{Mutex, mpsc};
+use std::time::Duration;
+
+const CODEC_H264: u32 = u32::from_be_bytes(*b"avc1");
+/// `kVTCouldNotFindVideoEncoderErr` / `kVTCouldNotFindVideoDecoderErr`.
+const NO_CODEC: [OSStatus; 2] = [-12908, -12906];
+/// `kVTEncodeInfo_FrameDropped`.
+const FRAME_DROPPED: u32 = 1 << 1;
+/// Longest an encode may take before the Share counts it as failed.
+const ENCODE_TIMEOUT: Duration = Duration::from_secs(1);
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CMTime {
+    value: i64,
+    timescale: i32,
+    flags: u32,
+    epoch: i64,
+}
+
+impl CMTime {
+    fn new(value: i64, timescale: i32) -> Self {
+        CMTime {
+            value,
+            timescale,
+            flags: 1,
+            epoch: 0,
+        }
+    }
+}
+
+type CompressionCallback = extern "C" fn(*mut c_void, *mut c_void, OSStatus, u32, *mut c_void);
+type DecompressionCallback =
+    extern "C" fn(*mut c_void, *mut c_void, OSStatus, u32, *mut c_void, CMTime, CMTime);
+
+#[repr(C)]
+struct DecompressionCallbackRecord {
+    callback: DecompressionCallback,
+    refcon: *mut c_void,
+}
+
+#[link(name = "CoreMedia", kind = "framework")]
+unsafe extern "C" {
+    static kCMSampleAttachmentKey_NotSync: CFStringRef;
+    static kCMSampleAttachmentKey_IsDependedOnByOthers: CFStringRef;
+    fn CMSampleBufferGetDataBuffer(sbuf: *const c_void) -> *mut c_void;
+    fn CMSampleBufferGetFormatDescription(sbuf: *const c_void) -> *const c_void;
+    fn CMSampleBufferGetSampleAttachmentsArray(sbuf: *const c_void, create: u8) -> CFTypeRef;
+    fn CMBlockBufferGetDataLength(bb: *const c_void) -> usize;
+    fn CMBlockBufferCopyDataBytes(
+        bb: *const c_void,
+        off: usize,
+        len: usize,
+        dst: *mut c_void,
+    ) -> OSStatus;
+    fn CMBlockBufferCreateWithMemoryBlock(
+        alloc: CFTypeRef,
+        mem: *mut c_void,
+        block_len: usize,
+        block_alloc: CFTypeRef,
+        custom: *const c_void,
+        off: usize,
+        data_len: usize,
+        flags: u32,
+        out: *mut *mut c_void,
+    ) -> OSStatus;
+    fn CMBlockBufferReplaceDataBytes(
+        src: *const c_void,
+        bb: *mut c_void,
+        off: usize,
+        len: usize,
+    ) -> OSStatus;
+    fn CMSampleBufferCreateReady(
+        alloc: CFTypeRef,
+        data: *mut c_void,
+        fd: *const c_void,
+        num_samples: isize,
+        num_timing: isize,
+        timing: *const c_void,
+        num_sizes: isize,
+        sizes: *const usize,
+        out: *mut *mut c_void,
+    ) -> OSStatus;
+    fn CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+        fd: *const c_void,
+        i: usize,
+        ptr: *mut *const u8,
+        size: *mut usize,
+        count: *mut usize,
+        nal_len: *mut i32,
+    ) -> OSStatus;
+    fn CMVideoFormatDescriptionCreateFromH264ParameterSets(
+        alloc: CFTypeRef,
+        count: usize,
+        ptrs: *const *const u8,
+        sizes: *const usize,
+        nal_len: i32,
+        out: *mut *const c_void,
+    ) -> OSStatus;
+}
+
+#[link(name = "CoreVideo", kind = "framework")]
+unsafe extern "C" {
+    static kCVImageBufferYCbCrMatrix_ITU_R_601_4: CFStringRef;
+}
+
+#[link(name = "VideoToolbox", kind = "framework")]
+unsafe extern "C" {
+    static kVTVideoEncoderSpecification_EnableLowLatencyRateControl: CFStringRef;
+    static kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: CFStringRef;
+    static kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder: CFStringRef;
+    static kVTCompressionPropertyKey_RealTime: CFStringRef;
+    static kVTCompressionPropertyKey_ProfileLevel: CFStringRef;
+    static kVTCompressionPropertyKey_AverageBitRate: CFStringRef;
+    static kVTCompressionPropertyKey_ExpectedFrameRate: CFStringRef;
+    static kVTCompressionPropertyKey_MaxKeyFrameInterval: CFStringRef;
+    static kVTCompressionPropertyKey_AllowFrameReordering: CFStringRef;
+    static kVTCompressionPropertyKey_BaseLayerFrameRateFraction: CFStringRef;
+    static kVTCompressionPropertyKey_BaseLayerBitRateFraction: CFStringRef;
+    static kVTCompressionPropertyKey_YCbCrMatrix: CFStringRef;
+    static kVTEncodeFrameOptionKey_ForceKeyFrame: CFStringRef;
+    static kVTProfileLevel_H264_ConstrainedHigh_AutoLevel: CFStringRef;
+    static kVTDecompressionPropertyKey_RealTime: CFStringRef;
+
+    fn VTCompressionSessionCreate(
+        alloc: CFTypeRef,
+        width: i32,
+        height: i32,
+        codec: u32,
+        encoder_spec: CFDictionaryRef,
+        src_attrs: CFDictionaryRef,
+        compressed_alloc: CFTypeRef,
+        cb: CompressionCallback,
+        refcon: *mut c_void,
+        out: *mut *mut c_void,
+    ) -> OSStatus;
+    fn VTCompressionSessionPrepareToEncodeFrames(s: *mut c_void) -> OSStatus;
+    fn VTCompressionSessionEncodeFrame(
+        s: *mut c_void,
+        image: *mut c_void,
+        pts: CMTime,
+        dur: CMTime,
+        props: CFDictionaryRef,
+        src_ref: *mut c_void,
+        info: *mut u32,
+    ) -> OSStatus;
+    fn VTCompressionSessionInvalidate(s: *mut c_void);
+    fn VTSessionSetProperty(s: *mut c_void, key: CFStringRef, value: CFTypeRef) -> OSStatus;
+    fn VTDecompressionSessionCreate(
+        alloc: CFTypeRef,
+        fd: *const c_void,
+        decoder_spec: CFDictionaryRef,
+        dst_attrs: CFDictionaryRef,
+        cb: *const DecompressionCallbackRecord,
+        out: *mut *mut c_void,
+    ) -> OSStatus;
+    fn VTDecompressionSessionDecodeFrame(
+        s: *mut c_void,
+        sbuf: *mut c_void,
+        flags: u32,
+        src_ref: *mut c_void,
+        info: *mut u32,
+    ) -> OSStatus;
+    fn VTDecompressionSessionInvalidate(s: *mut c_void);
+    fn VTIsHardwareDecodeSupported(codec: u32) -> u8;
+}
+
+/// Whether this Mac decodes H.264 in hardware.
+pub fn hardware_decode_available() -> bool {
+    // SAFETY: a plain query.
+    unsafe { VTIsHardwareDecodeSupported(CODEC_H264) != 0 }
+}
+
+fn backend(what: &str, status: OSStatus) -> Error {
+    Error::Backend(format!("{what} failed: {status}"))
+}
+
+// ---------------- encode ----------------
+
+struct Meta {
+    frame_id: u64,
+    capture_ts_us: u64,
+}
+
+struct Sink(Mutex<mpsc::Sender<Result<EncodedFrame, Error>>>);
+
+extern "C" fn on_encoded(
+    refcon: *mut c_void,
+    src: *mut c_void,
+    status: OSStatus,
+    info: u32,
+    sbuf: *mut c_void,
+) {
+    // SAFETY: `refcon` is the encoder's `Sink`, alive until the session is
+    // invalidated; `src` is the `Meta` boxed for this frame.
+    let sink = unsafe { &*(refcon as *const Sink) };
+    let meta = (!src.is_null()).then(|| unsafe { Box::from_raw(src.cast::<Meta>()) });
+    let out = guard("encoder callback", || encoded(meta, status, info, sbuf))
+        .map_err(|e| Error::Backend(e.to_string()))
+        .and_then(|r| r);
+    let _ = sink.0.lock().unwrap_or_else(|e| e.into_inner()).send(out);
+}
+
+fn encoded(
+    meta: Option<Box<Meta>>,
+    status: OSStatus,
+    info: u32,
+    sbuf: *mut c_void,
+) -> Result<EncodedFrame, Error> {
+    if status != 0 {
+        return Err(backend("encode", status));
+    }
+    if sbuf.is_null() || info & FRAME_DROPPED != 0 {
+        return Err(Error::FrameDropped);
+    }
+    let meta = meta.ok_or_else(|| Error::Backend("encoded frame without metadata".into()))?;
+    // SAFETY: a valid sample buffer for the duration of the callback.
+    unsafe {
+        let (keyframe, droppable) = sync_flags(sbuf);
+        let bb = CMSampleBufferGetDataBuffer(sbuf);
+        let len = CMBlockBufferGetDataLength(bb);
+        let mut au = vec![0u8; len];
+        let st = CMBlockBufferCopyDataBytes(bb, 0, len, au.as_mut_ptr().cast());
+        if st != 0 {
+            return Err(backend("copy encoded bytes", st));
+        }
+        let data = if keyframe {
+            keyframe_payload(&parameter_sets(sbuf)?, &au)
+        } else {
+            au
+        };
+        Ok(EncodedFrame {
+            frame_id: meta.frame_id,
+            capture_ts_us: meta.capture_ts_us,
+            layer: u8::from(droppable && !keyframe),
+            keyframe,
+            data,
+        })
+    }
+}
+
+/// Whether the sample is a sync frame, and whether nothing refers to it
+/// (an enhancement-layer frame).
+///
+/// # Safety
+/// `sbuf` is a valid sample buffer.
+unsafe fn sync_flags(sbuf: *mut c_void) -> (bool, bool) {
+    // SAFETY: per the caller; attachments are borrowed.
+    unsafe {
+        let atts = CMSampleBufferGetSampleAttachmentsArray(sbuf, 0);
+        if atts.is_null() || cf::CFArrayGetCount(atts) == 0 {
+            return (true, false);
+        }
+        let d = cf::CFArrayGetValueAtIndex(atts, 0);
+        let not_sync = cf::CFDictionaryGetValue(d, kCMSampleAttachmentKey_NotSync);
+        let depended = cf::CFDictionaryGetValue(d, kCMSampleAttachmentKey_IsDependedOnByOthers);
+        (
+            not_sync.is_null() || not_sync == cf::no(),
+            depended == cf::no(),
+        )
+    }
+}
+
+/// # Safety
+/// `sbuf` is a valid H.264 sample buffer.
+unsafe fn parameter_sets(sbuf: *mut c_void) -> Result<ParameterSets, Error> {
+    let mut sets = ParameterSets::default();
+    // SAFETY: per the caller; the sets are copied out.
+    unsafe {
+        let fd = CMSampleBufferGetFormatDescription(sbuf);
+        let mut count = 0usize;
+        let mut i = 0;
+        loop {
+            let (mut p, mut size, mut nal) = (ptr::null(), 0usize, 0i32);
+            let st = CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                fd, i, &mut p, &mut size, &mut count, &mut nal,
+            );
+            if st != 0 {
+                return Err(backend("read parameter sets", st));
+            }
+            let set = std::slice::from_raw_parts(p, size).to_vec();
+            // NAL type 7 is an SPS, 8 a PPS.
+            match set.first().map(|b| b & 0x1F) {
+                Some(7) => sets.sps.push(set),
+                Some(8) => sets.pps.push(set),
+                _ => {}
+            }
+            i += 1;
+            if i >= count {
+                return Ok(sets);
+            }
+        }
+    }
+}
+
+/// Hardware H.264 encoder with low-latency rate control.
+pub struct VtEncoder {
+    session: *mut c_void,
+    sink: *mut Sink,
+    results: mpsc::Receiver<Result<EncodedFrame, Error>>,
+    config: EncodeConfig,
+}
+
+// SAFETY: the session is used from one thread at a time; VideoToolbox
+// sessions may move between threads.
+unsafe impl Send for VtEncoder {}
+
+impl VtEncoder {
+    /// Opens a hardware session; [`Error::NoHardware`] if there is none.
+    pub fn new(config: EncodeConfig) -> Result<Self, Error> {
+        let (tx, results) = mpsc::channel();
+        let sink = Box::into_raw(Box::new(Sink(Mutex::new(tx))));
+        // SAFETY: valid dictionaries; `sink` lives until `Drop`.
+        unsafe {
+            let spec = cf::dict(&[
+                (
+                    kVTVideoEncoderSpecification_EnableLowLatencyRateControl,
+                    cf::yes(),
+                ),
+                (
+                    kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder,
+                    cf::yes(),
+                ),
+            ]);
+            let mut session = ptr::null_mut();
+            let st = VTCompressionSessionCreate(
+                ptr::null(),
+                config.width as i32,
+                config.height as i32,
+                CODEC_H264,
+                spec,
+                ptr::null(),
+                ptr::null(),
+                on_encoded,
+                sink.cast(),
+                &mut session,
+            );
+            cf::release(&[spec]);
+            if st != 0 {
+                drop(Box::from_raw(sink));
+                return Err(if NO_CODEC.contains(&st) {
+                    Error::NoHardware
+                } else {
+                    backend("VTCompressionSessionCreate", st)
+                });
+            }
+            let enc = VtEncoder {
+                session,
+                sink,
+                results,
+                config,
+            };
+            let bitrate = cf::num_i32(config.bitrate_bps as i32);
+            let fps = cf::num_i32(config.fps as i32);
+            let gop = cf::num_i32(i32::MAX);
+            let half = cf::num_f64(0.5);
+            let base_share = cf::num_f64(0.6);
+            let props = [
+                (kVTCompressionPropertyKey_RealTime, cf::yes()),
+                (
+                    kVTCompressionPropertyKey_ProfileLevel,
+                    kVTProfileLevel_H264_ConstrainedHigh_AutoLevel,
+                ),
+                (kVTCompressionPropertyKey_AverageBitRate, bitrate),
+                (kVTCompressionPropertyKey_ExpectedFrameRate, fps),
+                // Infinite GOP: IDRs only when asked.
+                (kVTCompressionPropertyKey_MaxKeyFrameInterval, gop),
+                (kVTCompressionPropertyKey_AllowFrameReordering, cf::no()),
+                // Two temporal layers: base on every other frame.
+                (kVTCompressionPropertyKey_BaseLayerFrameRateFraction, half),
+                (
+                    kVTCompressionPropertyKey_BaseLayerBitRateFraction,
+                    base_share,
+                ),
+                (
+                    kVTCompressionPropertyKey_YCbCrMatrix,
+                    kCVImageBufferYCbCrMatrix_ITU_R_601_4,
+                ),
+            ];
+            let mut failed = None;
+            for (key, value) in props {
+                let st = VTSessionSetProperty(session, key, value);
+                if st != 0 && failed.is_none() {
+                    failed = Some(st);
+                }
+            }
+            cf::release(&[bitrate, fps, gop, half, base_share]);
+            if let Some(st) = failed {
+                return Err(backend("configure encoder", st));
+            }
+            VTCompressionSessionPrepareToEncodeFrames(session);
+            Ok(enc)
+        }
+    }
+}
+
+impl Encoder for VtEncoder {
+    fn encode(&mut self, frame: GpuFrame, keyframe: bool) -> Result<EncodedFrame, Error> {
+        #[allow(unreachable_patterns)]
+        let GpuFrame::Native(Frame {
+            buffer,
+            frame_id,
+            capture_ts_us,
+        }) = frame
+        else {
+            return Err(Error::Backend("not a native frame".into()));
+        };
+        let props = if keyframe {
+            // SAFETY: a process-wide constant key.
+            cf::dict(&[(unsafe { kVTEncodeFrameOptionKey_ForceKeyFrame }, cf::yes())])
+        } else {
+            ptr::null()
+        };
+        let meta = Box::into_raw(Box::new(Meta {
+            frame_id,
+            capture_ts_us,
+        }));
+        // SAFETY: a valid session and buffer; `meta` comes back through
+        // the callback, or is freed here if the frame was refused.
+        let st = unsafe {
+            VTCompressionSessionEncodeFrame(
+                self.session,
+                buffer.as_ptr(),
+                CMTime::new(capture_ts_us as i64, 1_000_000),
+                CMTime::new(1, self.config.fps.max(1) as i32),
+                props,
+                meta.cast(),
+                ptr::null_mut(),
+            )
+        };
+        cf::release(&[props]);
+        if st != 0 {
+            // SAFETY: VideoToolbox refused the frame and will not call back.
+            drop(unsafe { Box::from_raw(meta) });
+            return Err(backend("VTCompressionSessionEncodeFrame", st));
+        }
+        self.results
+            .recv_timeout(ENCODE_TIMEOUT)
+            .map_err(|_| Error::Backend("encoder stalled".into()))?
+    }
+}
+
+impl Drop for VtEncoder {
+    fn drop(&mut self) {
+        // SAFETY: invalidating waits for callbacks, so `sink` is free after.
+        unsafe {
+            VTCompressionSessionInvalidate(self.session);
+            cf::CFRelease(self.session.cast_const());
+            drop(Box::from_raw(self.sink));
+        }
+    }
+}
+
+// ---------------- decode ----------------
+
+type DecodeSlot = Mutex<Option<Result<PixelBuffer, Error>>>;
+
+extern "C" fn on_decoded(
+    refcon: *mut c_void,
+    _src: *mut c_void,
+    status: OSStatus,
+    _info: u32,
+    image: *mut c_void,
+    _pts: CMTime,
+    _dur: CMTime,
+) {
+    // SAFETY: `refcon` is the decoder's slot, alive as long as its session.
+    let slot = unsafe { &*(refcon as *const DecodeSlot) };
+    let out = guard("decoder callback", || {
+        if status != 0 {
+            return Err(backend("decode", status));
+        }
+        // SAFETY: null or a CVPixelBufferRef borrowed for the callback.
+        unsafe { PixelBuffer::retain(image) }
+            .ok_or_else(|| Error::Backend("decoder gave no image".into()))
+    })
+    .map_err(|e| Error::Backend(e.to_string()))
+    .and_then(|r| r);
+    *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
+}
+
+/// Hardware H.264 decoder to NV12 full-range IOSurface buffers. It starts
+/// on the first keyframe's `avcC` and restarts when the sets change.
+pub struct VtDecoder {
+    session: *mut c_void,
+    format: *const c_void,
+    params: Option<ParameterSets>,
+    slot: Box<DecodeSlot>,
+}
+
+// SAFETY: as for the encoder.
+unsafe impl Send for VtDecoder {}
+
+impl Default for VtDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl VtDecoder {
+    pub fn new() -> Self {
+        VtDecoder {
+            session: ptr::null_mut(),
+            format: ptr::null(),
+            params: None,
+            slot: Box::default(),
+        }
+    }
+
+    fn close(&mut self) {
+        // SAFETY: both are ours, or null.
+        unsafe {
+            if !self.session.is_null() {
+                VTDecompressionSessionInvalidate(self.session);
+            }
+        }
+        cf::release(&[self.session.cast_const(), self.format]);
+        self.session = ptr::null_mut();
+        self.format = ptr::null();
+        self.params = None;
+    }
+
+    fn open(&mut self, params: ParameterSets) -> Result<(), Error> {
+        self.close();
+        let sets: Vec<&Vec<u8>> = params.sps.iter().chain(&params.pps).collect();
+        let ptrs: Vec<_> = sets.iter().map(|s| s.as_ptr()).collect();
+        let sizes: Vec<_> = sets.iter().map(|s| s.len()).collect();
+        // SAFETY: the sets outlive the calls; outputs are owned by `self`.
+        unsafe {
+            let mut format = ptr::null();
+            let st = CMVideoFormatDescriptionCreateFromH264ParameterSets(
+                ptr::null(),
+                sets.len(),
+                ptrs.as_ptr(),
+                sizes.as_ptr(),
+                4,
+                &mut format,
+            );
+            if st != 0 {
+                return Err(backend("format description", st));
+            }
+            self.format = format;
+            let attrs = cf::surface_attributes();
+            let spec = cf::dict(&[(
+                kVTVideoDecoderSpecification_RequireHardwareAcceleratedVideoDecoder,
+                cf::yes(),
+            )]);
+            let record = DecompressionCallbackRecord {
+                callback: on_decoded,
+                refcon: (&raw const *self.slot).cast_mut().cast(),
+            };
+            let mut session = ptr::null_mut();
+            let st = VTDecompressionSessionCreate(
+                ptr::null(),
+                format,
+                spec,
+                attrs,
+                &record,
+                &mut session,
+            );
+            cf::release(&[attrs, spec]);
+            if st != 0 {
+                return Err(if NO_CODEC.contains(&st) {
+                    Error::NoHardware
+                } else {
+                    backend("VTDecompressionSessionCreate", st)
+                });
+            }
+            VTSessionSetProperty(session, kVTDecompressionPropertyKey_RealTime, cf::yes());
+            self.session = session;
+        }
+        self.params = Some(params);
+        Ok(())
+    }
+}
+
+impl Decoder for VtDecoder {
+    fn decode(&mut self, data: &[u8]) -> Result<GpuFrame, Error> {
+        let (params, au) = split_payload(data)?;
+        if let Some(params) = params
+            && self.params.as_ref() != Some(&params)
+        {
+            self.open(params)?;
+        }
+        if self.session.is_null() {
+            return Err(Error::NeedKeyframe);
+        }
+        // SAFETY: a valid session and format; buffers are released here.
+        unsafe {
+            let mut bb = ptr::null_mut();
+            let st = CMBlockBufferCreateWithMemoryBlock(
+                ptr::null(),
+                ptr::null_mut(),
+                au.len(),
+                ptr::null(),
+                ptr::null(),
+                0,
+                au.len(),
+                1, // kCMBlockBufferAssureMemoryNowFlag
+                &mut bb,
+            );
+            if st != 0 {
+                return Err(backend("block buffer", st));
+            }
+            CMBlockBufferReplaceDataBytes(au.as_ptr().cast(), bb, 0, au.len());
+            let mut sb = ptr::null_mut();
+            let size = au.len();
+            let st = CMSampleBufferCreateReady(
+                ptr::null(),
+                bb,
+                self.format,
+                1,
+                0,
+                ptr::null(),
+                1,
+                &size,
+                &mut sb,
+            );
+            if st != 0 {
+                cf::release(&[bb.cast_const()]);
+                return Err(backend("sample buffer", st));
+            }
+            *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            let st = VTDecompressionSessionDecodeFrame(
+                self.session,
+                sb,
+                0,
+                ptr::null_mut(),
+                ptr::null_mut(),
+            );
+            cf::release(&[sb.cast_const(), bb.cast_const()]);
+            if st != 0 {
+                return Err(backend("VTDecompressionSessionDecodeFrame", st));
+            }
+        }
+        let image = self
+            .slot
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+            .ok_or_else(|| Error::Backend("decoder gave no image".into()))??;
+        Ok(GpuFrame::Native(Frame {
+            buffer: image,
+            frame_id: 0,
+            capture_ts_us: 0,
+        }))
+    }
+}
+
+impl Drop for VtDecoder {
+    fn drop(&mut self) {
+        self.close();
+    }
+}

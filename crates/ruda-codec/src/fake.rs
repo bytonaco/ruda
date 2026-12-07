@@ -14,10 +14,14 @@ pub struct FakeEncoder {
 
 impl Encoder for FakeEncoder {
     fn encode(&mut self, frame: GpuFrame, keyframe: bool) -> Result<EncodedFrame, Error> {
+        #[allow(irrefutable_let_patterns)]
         let GpuFrame::Fake {
             frame_id,
             capture_ts_us,
-        } = frame;
+        } = frame
+        else {
+            return Err(Error::Backend("not a fake frame".into()));
+        };
         if keyframe {
             self.since_keyframe = 0;
         }
