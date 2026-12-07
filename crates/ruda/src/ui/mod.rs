@@ -157,6 +157,18 @@ impl RudaApp {
         Some(fl!("room-name", owner = owner.as_str()))
     }
 
+    /// A `ruda://` link was opened: put it in the join field, ready to Join.
+    pub fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
+        self.invite_field
+            .update(cx, |f, cx| f.set_text(url.trim().to_string(), cx));
+        self.invite_invalid = false;
+        cx.notify();
+    }
+
+    pub fn invite_text(&self, cx: &App) -> String {
+        self.invite_field.read(cx).text().to_string()
+    }
+
     fn send(&self, intent: Intent, cx: &App) {
         self.store.read(cx).send(intent);
     }
@@ -293,7 +305,12 @@ impl RudaApp {
                 }))
                 .child(back(fl!("waiting-cancel"), "cancel-join", cx)),
             WaitingCard::Ended(outcome) => {
-                let (head, body) = outcome_text(outcome);
+                let (head, mut body) = outcome_text(outcome);
+                if outcome == JoinOutcome::Incompatible
+                    && let Some(notice) = self.store.read(cx).snapshot().notice.clone()
+                {
+                    body = notice;
+                }
                 card.child(title(head)).child(muted(body)).child(back(
                     fl!("join-back"),
                     "dismiss-join",
@@ -394,7 +411,13 @@ impl RudaApp {
             .flex()
             .items_center()
             .justify_center()
-            .child(muted(fl!("room-stage-empty")));
+            .flex_col()
+            .gap_2()
+            .child(muted(fl!("room-stage-empty")))
+            .when_some(
+                self.store.read(cx).snapshot().notice.clone(),
+                |d, notice| d.child(div().text_color(theme::danger()).child(notice)),
+            );
         let cards = self
             .admission_cards(cx)
             .into_iter()

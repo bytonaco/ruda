@@ -1,7 +1,7 @@
 use crate::{Command, MAX_MEMBERS, Member, MemberConfig, MemberEvent};
 use ruda_proto::{
-    Caps, CloseCode, ControlMessage, EndpointId, Hello, HelloKind, Invite, PROTO, Profile, RoomId,
-    Roster,
+    Caps, CloseCode, ControlMessage, EndpointId, Hello, HelloKind, Incompatible, Invite, PROTO,
+    Profile, RoomId, Roster,
 };
 use std::collections::VecDeque;
 
@@ -49,6 +49,7 @@ pub struct Joiner {
     early: Vec<(EndpointId, Hello)>,
     member_taken: bool,
     commands: VecDeque<Command>,
+    incompatible: Option<Incompatible>,
 }
 
 impl Joiner {
@@ -73,6 +74,7 @@ impl Joiner {
             state: JoinState::Knocking,
             early: Vec::new(),
             member_taken: false,
+            incompatible: None,
             commands: VecDeque::from([
                 Command::Connect {
                     to: owner,
@@ -88,6 +90,12 @@ impl Joiner {
 
     pub fn state(&self) -> &JoinState {
         &self.state
+    }
+
+    /// The Room Owner's version, when it refused this one as incompatible.
+    /// Show `ruda_proto::update_notice` with it.
+    pub fn incompatible(&self) -> Option<&Incompatible> {
+        self.incompatible.as_ref()
     }
 
     pub fn poll_command(&mut self) -> Option<Command> {
@@ -147,6 +155,7 @@ impl Joiner {
             JoinEvent::Received { msg, .. } => match msg {
                 ControlMessage::Welcome(_) => self.state = JoinState::Waiting,
                 ControlMessage::Admitted(a) => self.state = JoinState::Admitted(a.roster),
+                ControlMessage::Incompatible(i) => self.incompatible = Some(i),
                 _ => {}
             },
             JoinEvent::Closed { code, .. } => {

@@ -1,6 +1,6 @@
 use ruda_proto::{
-    Caps, CloseCode, ControlMessage, EndpointId, Hello, HelloKind, InviteToken, PROTO, Profile,
-    ProtoVersion, RoomId,
+    Caps, CloseCode, ControlMessage, EndpointId, Hello, HelloKind, Incompatible, InviteToken,
+    PROTO, Profile, ProtoVersion, RoomId,
 };
 use ruda_room::{
     ADMISSION_TIMEOUT, Command, JoinEnd, JoinEvent, JoinState, Joiner, MAX_MEMBERS, OwnerConfig,
@@ -180,10 +180,69 @@ fn major_version_mismatch_is_incompatible() {
     room.handle(at(0), OwnerEvent::Hello { from, hello });
     assert_eq!(
         drain(&mut room),
-        [Command::Close {
-            to: peer(1),
-            code: CloseCode::ProtocolIncompatible
-        }]
+        [
+            Command::Send {
+                to: peer(1),
+                msg: ControlMessage::Incompatible(Incompatible {
+                    proto: PROTO,
+                    app_version: "0.1.0".into(),
+                }),
+            },
+            Command::NotifyIncompatible {
+                peer: peer(1),
+                name: "Peer 1".into(),
+                proto: ProtoVersion { major: 2, minor: 0 },
+                app_version: "0.1.0".into(),
+            },
+            Command::Close {
+                to: peer(1),
+                code: CloseCode::ProtocolIncompatible
+            }
+        ]
+    );
+    assert!(room.members().len() == 1);
+}
+
+#[test]
+fn newer_minor_from_the_same_major_is_welcomed() {
+    let mut room = owner();
+    let OwnerEvent::Hello { from, mut hello } = knock(1) else {
+        unreachable!()
+    };
+    hello.proto = ProtoVersion {
+        major: PROTO.major,
+        minor: PROTO.minor + 5,
+    };
+    room.handle(at(0), OwnerEvent::Hello { from, hello });
+    assert!(matches!(
+        &drain(&mut room)[0],
+        Command::Send {
+            msg: ControlMessage::Welcome(_),
+            ..
+        }
+    ));
+}
+
+#[test]
+fn joiner_keeps_the_owners_version_after_an_incompatible_refusal() {
+    let mut j = joiner();
+    drain_joiner(&mut j);
+    let theirs = Incompatible {
+        proto: ProtoVersion { major: 2, minor: 0 },
+        app_version: "2.0.3".into(),
+    };
+    j.handle(JoinEvent::Received {
+        from: OWNER,
+        msg: ControlMessage::Incompatible(theirs.clone()),
+    });
+    j.handle(JoinEvent::Closed {
+        from: OWNER,
+        code: Some(CloseCode::ProtocolIncompatible),
+    });
+    assert_eq!(j.incompatible(), Some(&theirs));
+    assert_eq!(
+        *j.state(),
+        JoinState::Ended(JoinEnd::Closed(CloseCode::ProtocolIncompatible))
     );
 }
 

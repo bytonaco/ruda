@@ -89,7 +89,7 @@ impl Rng {
 enum Role {
     Owner(Box<OwnerRoom>),
     /// Knocking, then, once admitted, a Member of the mesh too.
-    Joiner(Joiner, Option<Box<Member>>),
+    Joiner(Box<Joiner>, Option<Box<Member>>),
 }
 
 struct Link {
@@ -110,6 +110,8 @@ struct Peer {
     requests: BTreeSet<EndpointId>,
     /// Every Peer the Room Owner was ever asked about.
     asked: BTreeSet<EndpointId>,
+    /// "uses Rudá X.Y · update" notices shown to the Room Owner.
+    notices: Vec<String>,
     shares: Shares,
     media: MediaEngine<FakeBackend>,
     /// Roster epoch last given to `shares`.
@@ -188,6 +190,7 @@ impl Sim {
             closes: Vec::new(),
             requests: BTreeSet::new(),
             asked: BTreeSet::new(),
+            notices: Vec::new(),
             shares: Shares::new(id),
             media: MediaEngine::new(FakeBackend),
             members_seen: Vec::new(),
@@ -223,7 +226,7 @@ impl Sim {
     pub fn add_joiner(&mut self, name: &str, invite: Invite) -> PeerIx {
         let profile = Profile { name: name.into() };
         let knock = (invite.clone(), profile.clone());
-        let ix = self.add_peer(|_, _| Role::Joiner(new_joiner(invite, profile), None));
+        let ix = self.add_peer(|_, _| Role::Joiner(Box::new(new_joiner(invite, profile)), None));
         self.peers[ix].knock = Some(knock);
         ix
     }
@@ -232,7 +235,7 @@ impl Sim {
     /// restart, while its old connection is still open.
     pub fn reknock(&mut self, joiner: PeerIx) {
         let (invite, profile) = self.peers[joiner].knock.clone().expect("peer is a joiner");
-        self.peers[joiner].role = Role::Joiner(new_joiner(invite, profile), None);
+        self.peers[joiner].role = Role::Joiner(Box::new(new_joiner(invite, profile)), None);
         self.flush(joiner);
     }
 
@@ -335,6 +338,11 @@ impl Sim {
     /// Whether the Room Owner was ever asked about `peer`.
     pub fn was_asked(&self, owner: PeerIx, peer: PeerIx) -> bool {
         self.peers[owner].asked.contains(&self.peers[peer].id)
+    }
+
+    /// Incompatible-version notices the Room Owner has been shown.
+    pub fn notices(&self, owner: PeerIx) -> &[String] {
+        &self.peers[owner].notices
     }
 
     pub fn join_state(&self, joiner: PeerIx) -> &JoinState {
@@ -684,6 +692,11 @@ impl Sim {
                 Command::DropRequest { peer: p } => {
                     peer.requests.remove(&p);
                 }
+                Command::NotifyIncompatible {
+                    name, app_version, ..
+                } => peer
+                    .notices
+                    .push(ruda_proto::update_notice(&name, &app_version)),
                 Command::Media(cmd) => apply_media(peer, cmd),
             }
         }

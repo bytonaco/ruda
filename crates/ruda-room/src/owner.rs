@@ -1,7 +1,7 @@
 use crate::{ADMISSION_TIMEOUT, Command, MAX_MEMBERS, Remote};
 use ruda_proto::{
-    Admitted, Caps, CloseCode, ControlMessage, EndpointId, Hello, HelloKind, Invite, InviteToken,
-    PROTO, Profile, RoomId, Roster, RosterEntry, Welcome,
+    Admitted, Caps, CloseCode, Compat, ControlMessage, EndpointId, Hello, HelloKind, Incompatible,
+    Invite, InviteToken, PROTO, Profile, RoomId, Roster, RosterEntry, Welcome, negotiate,
 };
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
@@ -132,11 +132,6 @@ impl OwnerRoom {
 
     fn on_hello(&mut self, now: Duration, from: Remote, hello: Hello) {
         let close = |code| Command::Close { to: from.id, code };
-        if hello.proto.major != PROTO.major {
-            self.commands
-                .push_back(close(CloseCode::ProtocolIncompatible));
-            return;
-        }
         let HelloKind::Knock {
             invite_token,
             profile,
@@ -146,6 +141,24 @@ impl OwnerRoom {
             self.commands.push_back(close(CloseCode::Refused));
             return;
         };
+        if let Compat::Incompatible { .. } = negotiate(PROTO, hello.proto) {
+            self.commands.push_back(Command::Send {
+                to: from.id,
+                msg: ControlMessage::Incompatible(Incompatible {
+                    proto: PROTO,
+                    app_version: self.config.app_version.clone(),
+                }),
+            });
+            self.commands.push_back(Command::NotifyIncompatible {
+                peer: from.id,
+                name: profile.name,
+                proto: hello.proto,
+                app_version: hello.app_version,
+            });
+            self.commands
+                .push_back(close(CloseCode::ProtocolIncompatible));
+            return;
+        }
         if hello.room_id != self.config.room_id || invite_token != self.config.token {
             self.commands.push_back(close(CloseCode::Refused));
             return;

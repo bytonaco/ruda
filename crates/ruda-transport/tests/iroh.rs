@@ -5,7 +5,8 @@ use iroh::endpoint::{PortmapperConfig, presets};
 use iroh::tls::CaTlsConfig;
 use iroh::{Endpoint, RelayMap, RelayMode, RelayUrl};
 use ruda_proto::{
-    Caps, CloseCode, ControlMessage, EndpointId, FrameDecoder, InviteToken, Profile, RoomId,
+    CLOSE_AFTER_BREACHES, Caps, CloseCode, ControlMessage, EndpointId, FrameDecoder, Hello,
+    HelloKind, Incompatible, InviteToken, MAX_AVATAR, PROTO, Profile, ProtoVersion, RoomId,
     encode_frame,
 };
 use ruda_room::{
@@ -85,6 +86,7 @@ struct Peer {
     role: Role,
     links: BTreeMap<EndpointId, (IrohConnection, FrameDecoder)>,
     asked: Vec<EndpointId>,
+    notices: Vec<String>,
 }
 
 impl Peer {
@@ -159,6 +161,12 @@ impl Peer {
                     }
                 }
                 Command::AskOwner { peer, .. } => self.asked.push(peer),
+                Command::NotifyIncompatible {
+                    name, app_version, ..
+                } => {
+                    self.notices
+                        .push(ruda_proto::update_notice(&name, &app_version));
+                }
                 Command::DropRequest { .. } | Command::Media(_) => {}
             }
         }
@@ -187,6 +195,7 @@ fn owner(transport: IrohTransport) -> Peer {
         role: Role::Owner(Box::new(room)),
         links: BTreeMap::new(),
         asked: Vec::new(),
+        notices: Vec::new(),
     }
 }
 
@@ -205,6 +214,7 @@ fn joiner(transport: IrohTransport, owner: &Peer) -> Peer {
         role: Role::Joiner(j),
         links: BTreeMap::new(),
         asked: Vec::new(),
+        notices: Vec::new(),
     };
     peer.flush();
     peer
@@ -359,4 +369,106 @@ async fn relayed_connection_upgrades_to_direct() {
         (ca.stats().path == Path::Direct).then_some(())
     })
     .await;
+}
+
+/// An avatar stream of `len` bytes: type 1, then padding.
+fn avatar(len: usize) -> Vec<u8> {
+    let mut bytes = vec![0; len];
+    bytes[0] = ruda_proto::STREAM_AVATAR as u8;
+    bytes
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn oversize_stream_is_dropped_and_the_next_one_still_arrives() {
+    let relay = relay().await;
+    let (mut a, mut b) = (transport(&relay).await, transport(&relay).await);
+    let (mut ca, mut cb) = pair(&mut a, &mut b).await;
+    let secs = Duration::from_secs(5);
+
+    ca.send_frame(avatar(MAX_AVATAR + 1), Priority::Base, secs)
+        .unwrap();
+    ca.send_frame(avatar(MAX_AVATAR), Priority::Base, secs)
+        .unwrap();
+    let got = wait("avatar at the cap", || cb.recv_frame()).await;
+    assert_eq!(got.len(), MAX_AVATAR);
+    assert_eq!(cb.recv_frame(), None);
+    assert_eq!(cb.close_reason(), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn repeated_breaches_close_with_internal_error() {
+    let relay = relay().await;
+    let (mut a, mut b) = (transport(&relay).await, transport(&relay).await);
+    let (mut ca, cb) = pair(&mut a, &mut b).await;
+    for _ in 0..CLOSE_AFTER_BREACHES {
+        ca.send_frame(
+            avatar(MAX_AVATAR + 1),
+            Priority::Base,
+            Duration::from_secs(5),
+        )
+        .unwrap();
+    }
+    let reason = wait("close", || cb.close_reason()).await;
+    assert_eq!(reason, CloseReason::Closed(CloseCode::InternalError));
+    let reason = wait("close at the sender", || ca.close_reason()).await;
+    assert_eq!(reason, CloseReason::Closed(CloseCode::InternalError));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn newer_major_is_refused_with_incompatible_over_iroh() {
+    let relay = relay().await;
+    let mut ana = owner(transport(&relay).await);
+    let mut newer = transport(&relay).await;
+    let Role::Owner(room) = &ana.role else {
+        unreachable!()
+    };
+    let invite = room.invite();
+
+    // A dialer from the future: same Hello, protocol major 2.
+    let mut conn = newer
+        .connect(ana.transport.local_id(), &ana.transport.relay_url())
+        .unwrap();
+    let hello = ControlMessage::Hello(Hello {
+        proto: ProtoVersion { major: 2, minor: 0 },
+        app_version: "2.0.0".into(),
+        caps: Caps::empty(),
+        room_id: invite.room_id,
+        kind: HelloKind::Knock {
+            invite_token: invite.token,
+            profile: Profile { name: "Bia".into() },
+        },
+    });
+    conn.send_control(&encode_frame(&hello)).unwrap();
+
+    let start = Instant::now();
+    let mut decoder = FrameDecoder::default();
+    let mut got = Vec::new();
+    let reason = loop {
+        assert!(start.elapsed() < LIMIT, "timed out waiting for the refusal");
+        ana.poll(start.elapsed());
+        while let Some(bytes) = conn.recv_control() {
+            decoder.push(&bytes);
+        }
+        while let Some(msg) = decoder.next_message().unwrap() {
+            got.push(msg);
+        }
+        if let Some(reason) = conn.close_reason() {
+            break reason;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    };
+
+    assert_eq!(reason, CloseReason::Closed(CloseCode::ProtocolIncompatible));
+    assert_eq!(
+        got,
+        [ControlMessage::Incompatible(Incompatible {
+            proto: PROTO,
+            app_version: "0.1.0".into(),
+        })]
+    );
+    assert_eq!(ana.notices, ["Bia uses Rudá 2.0 · update"]);
+    let Role::Owner(room) = &ana.role else {
+        unreachable!()
+    };
+    assert_eq!(room.members().len(), 1);
 }

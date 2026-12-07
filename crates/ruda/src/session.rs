@@ -6,7 +6,7 @@
 use crate::state::{Intent, JoinOutcome, JoinRequest, Joining, Phase, RoomView, Snapshot};
 use ruda_proto::{
     Caps, CloseCode, ControlMessage, EndpointId, FrameDecoder, InviteToken, Profile, RoomId,
-    encode_frame,
+    encode_frame, update_notice,
 };
 use ruda_room::{
     ADMISSION_TIMEOUT, Command, JoinEnd, JoinEvent, JoinState, Joiner, Member, MemberEvent,
@@ -41,6 +41,8 @@ pub struct Session<T: Transport> {
     role: Role,
     links: BTreeMap<EndpointId, (T::Connection, FrameDecoder)>,
     requests: Vec<JoinRequest>,
+    /// Shown after a version refusal; cleared when the Peer leaves.
+    notice: Option<String>,
 }
 
 impl<T: Transport> Session<T> {
@@ -51,6 +53,7 @@ impl<T: Transport> Session<T> {
             role: Role::Idle,
             links: BTreeMap::new(),
             requests: Vec::new(),
+            notice: None,
         }
     }
 
@@ -96,6 +99,7 @@ impl<T: Transport> Session<T> {
         Snapshot {
             phase,
             offline: None,
+            notice: self.notice.clone(),
         }
     }
 
@@ -156,6 +160,7 @@ impl<T: Transport> Session<T> {
             conn.close(code);
         }
         self.requests.clear();
+        self.notice = None;
         self.role = Role::Idle;
     }
 
@@ -303,6 +308,11 @@ impl<T: Transport> Session<T> {
                         _ => return,
                     }
                 };
+                if outcome == JoinOutcome::Incompatible
+                    && let Some(theirs) = joiner.incompatible()
+                {
+                    self.notice = Some(update_notice("The Room Owner", &theirs.app_version));
+                }
                 self.role = Role::Ended(outcome);
             }
             Role::Idle | Role::Ended(_) => {}
@@ -353,6 +363,9 @@ impl<T: Transport> Session<T> {
                     deadline,
                 }),
                 Command::DropRequest { peer } => self.requests.retain(|r| r.peer != peer),
+                Command::NotifyIncompatible {
+                    name, app_version, ..
+                } => self.notice = Some(update_notice(&name, &app_version)),
                 // Shares are not wired into the app yet.
                 Command::Media(_) => {}
             }

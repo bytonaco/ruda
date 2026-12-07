@@ -1,21 +1,29 @@
 //! Wire types shared by every layer.
 
 mod close;
+mod compat;
 mod control;
 mod frame;
 mod ids;
 mod invite;
+mod limits;
 mod media;
 pub mod varint;
 
 pub use close::CloseCode;
+pub use compat::{Compat, negotiate, update_notice};
 pub use control::{
-    Admitted, Caps, Codec, ControlMessage, Hello, HelloKind, KeyframeReason, PROTO, PauseReason,
-    Preset, Profile, ProtoVersion, Roster, RosterEntry, ShareState, ShareStatus, Welcome,
+    Admitted, Caps, Codec, ControlMessage, Hello, HelloKind, Incompatible, KeyframeReason, PROTO,
+    PauseReason, Preset, Profile, ProtoVersion, Roster, RosterEntry, ShareState, ShareStatus,
+    Welcome,
 };
 pub use frame::{FrameDecoder, FrameError, MAX_CONTROL_MESSAGE, encode_frame};
 pub use ids::{EndpointId, InviteToken, RoomId, ShareId};
 pub use invite::{INVITE_VERSION, Invite, InviteError};
+pub use limits::{
+    CLOSE_AFTER_BREACHES, MAX_AVATAR, MAX_DATAGRAM, MAX_INCOMING_UNI_STREAMS, MAX_VIDEO_FRAME,
+    RecvLimits, Verdict,
+};
 pub use media::{
     FrameFlags, MediaError, STREAM_AVATAR, STREAM_VIDEO_FRAME, VIDEO_HEADER_LEN, VideoFrameHeader,
     decode_video_frame, encode_video_frame,
