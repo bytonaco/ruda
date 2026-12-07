@@ -65,6 +65,14 @@ pub enum HelloKind {
         #[n(1)]
         profile: Profile,
     },
+    // Index 1 is kept for `Resume`.
+    /// A Member dials another Member listed in the Room Owner's roster.
+    #[n(2)]
+    Mesh {
+        /// Epoch of the roster the dialer saw the acceptor in.
+        #[n(0)]
+        roster_epoch: u64,
+    },
 }
 
 /// Acceptor's reply to a `Hello` it does not refuse.

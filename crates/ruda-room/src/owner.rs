@@ -140,7 +140,12 @@ impl OwnerRoom {
         let HelloKind::Knock {
             invite_token,
             profile,
-        } = hello.kind;
+        } = hello.kind
+        else {
+            // Members never dial the Room Owner: they reach it by knocking.
+            self.commands.push_back(close(CloseCode::Refused));
+            return;
+        };
         if hello.room_id != self.config.room_id || invite_token != self.config.token {
             self.commands.push_back(close(CloseCode::Refused));
             return;
