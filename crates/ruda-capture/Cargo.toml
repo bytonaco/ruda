@@ -10,7 +10,7 @@ workspace = true
 
 [features]
 fake = []
-# Hardware tests: real ScreenCaptureKit. They probe first and skip.
+# Hardware tests: real ScreenCaptureKit or Windows.Graphics.Capture. They probe first and skip.
 hw = []
 
 [dependencies]
@@ -25,6 +25,9 @@ objc2-core-graphics.workspace = true
 objc2-core-video.workspace = true
 objc2-core-media.workspace = true
 objc2-screen-capture-kit.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows.workspace = true
 
 [dev-dependencies]
 ruda-capture = { path = ".", features = ["fake"] }

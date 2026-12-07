@@ -10,12 +10,15 @@ workspace = true
 
 [features]
 fake = ["ruda-capture/fake"]
-# Hardware tests: real VideoToolbox. They probe first and skip.
+# Hardware tests: real VideoToolbox or Media Foundation. They probe first and skip.
 hw = []
 
 [dependencies]
 ruda-capture.workspace = true
 thiserror.workspace = true
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows.workspace = true
 
 [dev-dependencies]
 ruda-codec = { path = ".", features = ["fake"] }

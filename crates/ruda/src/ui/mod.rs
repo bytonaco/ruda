@@ -191,7 +191,7 @@ impl RudaApp {
                 _ => Vec::new(),
             };
             this.video
-                .update(cx, |v, _| v.retain(|id| watched.contains(&id)));
+                .update(cx, |v, cx| v.retain(|id| watched.contains(&id), cx));
             this.retain_layout(&watched, cx);
             cx.notify();
         })
@@ -780,7 +780,10 @@ impl RudaApp {
                 }),
                 ..Default::default()
             },
-            move |_, cx| cx.new(|cx| SettingsView::new(app, name, avatar, cx)),
+            move |window, cx| {
+                video::exclude_from_capture(window);
+                cx.new(|cx| SettingsView::new(app, name, avatar, cx))
+            },
         );
         cx.spawn(async move |this, cx| {
             if let Ok(handle) = opened.await {
@@ -903,7 +906,7 @@ impl RudaApp {
         name: String,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let picture = share_picture(self.video.read(cx).frame(share_id));
+        let picture = share_picture(self.video.read(cx).picture(share_id));
         div()
             .size_full()
             .relative()
@@ -1155,7 +1158,7 @@ impl RudaApp {
         let video = self.video.read(cx);
         let mut elements = tiles.iter().enumerate().map(|(i, t)| {
             let share_id = t.share_id;
-            let picture = share_picture(video.frame(share_id));
+            let picture = share_picture(video.picture(share_id));
             let group = SharedString::from(format!("tile-{i}"));
             let controls = div()
                 .absolute()
@@ -1363,9 +1366,9 @@ impl RudaApp {
 }
 
 /// A Share's picture, or a note while no frame has decoded yet.
-fn share_picture(frame: Option<&ruda_media::GpuFrame>) -> AnyElement {
-    match frame {
-        Some(frame) => video::surface(frame),
+fn share_picture(picture: Option<AnyElement>) -> AnyElement {
+    match picture {
+        Some(picture) => picture,
         None => div()
             .size_full()
             .flex()

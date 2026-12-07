@@ -4,6 +4,7 @@
 pub mod fake;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod pace;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
@@ -23,9 +24,12 @@ pub enum GpuFrame {
     /// No pixels: just enough to trace a frame end to end.
     #[cfg(feature = "fake")]
     Fake { frame_id: u64, capture_ts_us: u64 },
-    /// An NV12 full-range `CVPixelBuffer`.
+    /// An NV12 full-range `CVPixelBuffer` (macOS) or D3D11 texture
+    /// (Windows).
     #[cfg(target_os = "macos")]
     Native(macos::Frame),
+    #[cfg(target_os = "windows")]
+    Native(windows::Frame),
 }
 
 impl GpuFrame {

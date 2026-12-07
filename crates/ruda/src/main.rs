@@ -113,7 +113,8 @@ fn main() -> Result<()> {
                 }),
                 ..Default::default()
             },
-            move |_, cx| {
+            move |window, cx| {
+                ruda::ui::video::exclude_from_capture(window);
                 let app = cx.new(|cx| RudaApp::new(store.clone(), name, profile_path, cx));
                 show_frames(app.read(cx).video(), store.clone(), frame_rx, origin, cx);
                 app
@@ -175,7 +176,7 @@ fn show_frames(
             let captured = frame.capture_ts_us();
             store.update(cx, |s, _| s.frame_shown(share_id, captured));
             video.update(cx, |v, cx| {
-                v.show(share_id, frame);
+                v.show(share_id, frame, cx);
                 cx.notify();
             });
         }
