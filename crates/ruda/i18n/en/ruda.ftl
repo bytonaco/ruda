@@ -41,6 +41,7 @@ share-failed = Can’t share: { $error }
 member-watch = Watch
 member-watching = Watching
 tile-waiting = Waiting for video…
+tile-reconnecting = Reconnecting…
 
 admission-title = Wants to join
 admission-admit = Admit

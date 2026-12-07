@@ -162,6 +162,11 @@ impl<T: Transport, B: Backend> Session<T, B> {
                         .and_then(|i| view.members.get(i).cloned())
                         .unwrap_or_default(),
                     watching: shares.is_watching(state.share_id),
+                    stall: self
+                        .media
+                        .engine
+                        .tile(state.share_id, self.media.now)
+                        .unwrap_or(ruda_media::Tile::Live),
                 })
                 .collect();
         }

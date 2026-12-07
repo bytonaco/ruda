@@ -168,6 +168,9 @@ pub struct ShareView {
     pub name: String,
     /// This Peer receives it.
     pub watching: bool,
+    /// What its tile shows while frames stop: frozen, then dimmed with
+    /// "Reconnecting…". Audio follows `stall.audio_muted()`.
+    pub stall: ruda_media::Tile,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

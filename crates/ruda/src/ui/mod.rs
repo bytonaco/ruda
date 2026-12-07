@@ -95,6 +95,8 @@ pub struct Tile {
     pub name: String,
     /// A decoded frame is ready to draw.
     pub has_frame: bool,
+    /// Frozen on the last frame, or dimmed and reconnecting.
+    pub stall: ruda_media::Tile,
 }
 
 /// `m:ss` left, rounded up so it reads 0:00 only once time is up.
@@ -277,8 +279,15 @@ impl RudaApp {
                 share_id: s.share_id,
                 name: s.name.clone(),
                 has_frame: video.frame(s.share_id).is_some(),
+                stall: s.stall,
             })
             .collect()
+    }
+
+    /// The note over tile `i`: "Reconnecting…" once it has dimmed.
+    pub fn tile_note(&self, i: usize, cx: &App) -> Option<String> {
+        let tile = self.tiles(cx).into_iter().nth(i)?;
+        tile.stall.dimmed().then(|| fl!("tile-reconnecting"))
     }
 
     /// The Share filling the Room window.
@@ -932,7 +941,22 @@ impl RudaApp {
         let video = self.video.read(cx);
         let mut elements = tiles.iter().enumerate().map(|(i, t)| {
             let share_id = t.share_id;
-            let picture = share_picture(video.frame(share_id));
+            // A stalled tile keeps its last frame: nothing new reaches the slot.
+            let dimmed = t.stall.dimmed();
+            let picture = div()
+                .size_full()
+                .when(dimmed, |d| d.opacity(0.4))
+                .child(share_picture(video.frame(share_id)));
+            let note = dimmed.then(|| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .debug_selector(move || format!("tile-reconnecting-{i}"))
+                    .child(fl!("tile-reconnecting"))
+            });
             let group = SharedString::from(format!("tile-{i}"));
             let controls = div()
                 .absolute()
@@ -976,6 +1000,7 @@ impl RudaApp {
                 .rounded_md()
                 .overflow_hidden()
                 .child(picture)
+                .children(note)
                 .child(name_chip(&t.name))
                 .child(controls)
                 .into_any_element()
