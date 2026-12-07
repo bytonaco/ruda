@@ -8,9 +8,19 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Fake capture and codecs, for tests and ruda-sim.
+fake = ["ruda-capture/fake", "ruda-codec/fake"]
+
 [dependencies]
 ruda-proto.workspace = true
 ruda-capture.workspace = true
 ruda-codec.workspace = true
+ruda-transport.workspace = true
 thiserror.workspace = true
 
+
+[dev-dependencies]
+ruda-media = { path = ".", features = ["fake"] }
+ruda-capture = { workspace = true, features = ["fake"] }
+ruda-codec = { workspace = true, features = ["fake"] }

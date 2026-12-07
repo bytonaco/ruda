@@ -1,0 +1,245 @@
+//! The Sharer side: capture → encode → one `Arc<EncodedFrame>` per frame,
+//! handed to every Viewer's latest-wins slot.
+
+use crate::{Error, KeyframeGate, Slot};
+use ruda_capture::{Capture, GpuFrame};
+use ruda_codec::{EncodedFrame, Encoder};
+use ruda_proto::{Codec, EndpointId, Preset, ShareId, ShareState, ShareStatus};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+/// The pipeline clock: time since an origin the driver picks.
+pub type Clock = Arc<dyn Fn() -> Duration + Send + Sync>;
+
+/// One Viewer's hand-off from the encoder.
+pub type ViewerSlot = Arc<Slot<Arc<EncodedFrame>>>;
+
+/// Frame rate of a Quality Preset.
+pub fn preset_fps(preset: Preset) -> u32 {
+    match preset {
+        Preset::Smooth => 60,
+        Preset::Balanced | Preset::Light | Preset::Custom => 30,
+    }
+}
+
+struct Fanout {
+    state: ShareState,
+    gate: KeyframeGate,
+    keyframes: u64,
+    viewers: BTreeMap<EndpointId, ViewerSlot>,
+    /// Longest slot wait of Viewers already removed.
+    removed_wait: Duration,
+}
+
+/// Shared control of a running Share, usable from any thread.
+#[derive(Clone)]
+pub struct ShareHandle {
+    fanout: Arc<Mutex<Fanout>>,
+    captured: Arc<Slot<GpuFrame>>,
+}
+
+impl ShareHandle {
+    fn lock(&self) -> MutexGuard<'_, Fanout> {
+        self.fanout.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn state(&self) -> ShareState {
+        self.lock().state
+    }
+
+    /// Starts feeding `viewer` and asks for an IDR so it can decode.
+    pub fn add_viewer(&self, viewer: EndpointId) -> ViewerSlot {
+        let mut f = self.lock();
+        f.gate.request();
+        f.viewers.entry(viewer).or_default().clone()
+    }
+
+    pub fn remove_viewer(&self, viewer: EndpointId) {
+        let mut f = self.lock();
+        if let Some(slot) = f.viewers.remove(&viewer) {
+            slot.close();
+            f.removed_wait = f.removed_wait.max(slot.stats().max_wait);
+        }
+    }
+
+    pub fn request_keyframe(&self) {
+        self.lock().gate.request();
+    }
+
+    /// IDRs encoded so far.
+    pub fn keyframes(&self) -> u64 {
+        self.lock().keyframes
+    }
+
+    /// Longest any frame waited in one of this Share's slots.
+    pub fn max_slot_wait(&self) -> Duration {
+        let f = self.lock();
+        f.viewers
+            .values()
+            .map(|s| s.stats().max_wait)
+            .fold(f.removed_wait, Duration::max)
+            .max(self.captured.stats().max_wait)
+    }
+
+    fn end(&self) {
+        self.lock().state.state = ShareStatus::Ended;
+        self.captured.close();
+    }
+}
+
+struct CaptureStage<C> {
+    capture: C,
+    out: Arc<Slot<GpuFrame>>,
+}
+
+impl<C: Capture> CaptureStage<C> {
+    fn run(&mut self, now: Duration) -> Result<(), Error> {
+        if let Some(frame) = self.capture.poll(now)? {
+            self.out.put(frame, now);
+        }
+        Ok(())
+    }
+}
+
+struct EncodeStage<E> {
+    encoder: E,
+    handle: ShareHandle,
+}
+
+impl<E: Encoder> EncodeStage<E> {
+    fn encode(&mut self, frame: GpuFrame, now: Duration) -> Result<(), Error> {
+        let keyframe = self.handle.lock().gate.take(now);
+        let encoded = Arc::new(self.encoder.encode(frame, keyframe)?);
+        let mut f = self.handle.lock();
+        if encoded.keyframe {
+            f.keyframes += 1;
+        }
+        for slot in f.viewers.values() {
+            slot.put(encoded.clone(), now);
+        }
+        Ok(())
+    }
+}
+
+/// One Share's capture and encode, before it runs.
+pub struct Share<C, E> {
+    capture: CaptureStage<C>,
+    encode: EncodeStage<E>,
+}
+
+impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
+    pub fn new(share_id: ShareId, preset: Preset, capture: C, encoder: E) -> Self {
+        let (width, height) = capture.size();
+        let state = ShareState {
+            share_id,
+            generation: 0,
+            state: ShareStatus::Live,
+            codec: Codec::H264,
+            preset,
+            width,
+            height,
+            fps: preset_fps(preset),
+            has_audio: false,
+        };
+        let captured = Arc::new(Slot::new());
+        let handle = ShareHandle {
+            fanout: Arc::new(Mutex::new(Fanout {
+                state,
+                gate: KeyframeGate::new(),
+                keyframes: 0,
+                viewers: BTreeMap::new(),
+                removed_wait: Duration::ZERO,
+            })),
+            captured: captured.clone(),
+        };
+        Share {
+            capture: CaptureStage {
+                capture,
+                out: captured,
+            },
+            encode: EncodeStage { encoder, handle },
+        }
+    }
+
+    pub fn handle(&self) -> ShareHandle {
+        self.encode.handle.clone()
+    }
+
+    /// Runs capture then encode once on the calling thread: how the
+    /// deterministic simulation drives a Share.
+    pub fn step(&mut self, now: Duration) -> Result<(), Error> {
+        self.capture.run(now)?;
+        if let Some(frame) = self.capture.out.take(now) {
+            self.encode.encode(frame, now)?;
+        }
+        Ok(())
+    }
+
+    /// Runs capture and encode on dedicated threads until stopped.
+    pub fn spawn(self, clock: Clock) -> ShareThreads {
+        let stop = Arc::new(AtomicBool::new(false));
+        let handle = self.handle();
+        let Share {
+            mut capture,
+            mut encode,
+        } = self;
+        let captured = capture.out.clone();
+        let capture_thread = {
+            let (stop, clock, handle) = (stop.clone(), clock.clone(), handle.clone());
+            thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    if capture.run(clock()).is_err() {
+                        handle.end();
+                        return;
+                    }
+                    thread::sleep(Duration::from_millis(1));
+                }
+            })
+        };
+        let encode_thread = {
+            let (stop, handle) = (stop.clone(), handle.clone());
+            thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    let clock = clock.clone();
+                    let Some(frame) = captured.wait_take(Duration::from_millis(50), &*clock) else {
+                        continue;
+                    };
+                    if encode.encode(frame, clock()).is_err() {
+                        handle.end();
+                        return;
+                    }
+                }
+            })
+        };
+        ShareThreads {
+            handle,
+            stop,
+            threads: vec![capture_thread, encode_thread],
+        }
+    }
+}
+
+/// A Share running on its own capture and encode threads.
+pub struct ShareThreads {
+    handle: ShareHandle,
+    stop: Arc<AtomicBool>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+impl ShareThreads {
+    pub fn handle(&self) -> ShareHandle {
+        self.handle.clone()
+    }
+
+    /// Stops both threads and waits for them.
+    pub fn stop(self) {
+        self.stop.store(true, Ordering::Relaxed);
+        self.handle.end();
+        for t in self.threads {
+            let _ = t.join();
+        }
+    }
+}

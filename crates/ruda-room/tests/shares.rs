@@ -1,0 +1,240 @@
+use ruda_proto::{
+    Codec, ControlMessage, EndpointId, KeyframeReason, Preset, ShareId, ShareState, ShareStatus,
+};
+use ruda_room::{Command, MediaCommand, ShareError, ShareEvent, Shares};
+
+const ME: EndpointId = EndpointId([0; 32]);
+const MINE: ShareId = ShareId(100);
+
+fn peer(n: u8) -> EndpointId {
+    EndpointId([n; 32])
+}
+
+fn state(share_id: ShareId, state: ShareStatus) -> ShareState {
+    ShareState {
+        share_id,
+        generation: 0,
+        state,
+        codec: Codec::H264,
+        preset: Preset::Balanced,
+        width: 2560,
+        height: 1440,
+        fps: 30,
+        has_audio: false,
+    }
+}
+
+/// Local Member in a Room with peers 1 and 2.
+fn room() -> Shares {
+    let mut s = Shares::new(ME);
+    s.handle(ShareEvent::Members(vec![ME, peer(1), peer(2)]));
+    s
+}
+
+fn drain(s: &mut Shares) -> Vec<Command> {
+    std::iter::from_fn(|| s.poll_command()).collect()
+}
+
+fn media(cmd: MediaCommand) -> Command {
+    Command::Media(cmd)
+}
+
+/// Local Member sharing, media has reported it live.
+fn sharing() -> Shares {
+    let mut s = room();
+    s.start_share(MINE, Preset::Balanced).unwrap();
+    s.handle(ShareEvent::MediaState(state(MINE, ShareStatus::Live)));
+    drain(&mut s);
+    s
+}
+
+#[test]
+fn one_share_per_member() {
+    let mut s = room();
+    assert_eq!(s.start_share(MINE, Preset::Balanced), Ok(()));
+    assert_eq!(
+        s.start_share(ShareId(101), Preset::Light),
+        Err(ShareError::AlreadySharing)
+    );
+    assert_eq!(
+        drain(&mut s),
+        [media(MediaCommand::StartShare {
+            share_id: MINE,
+            preset: Preset::Balanced
+        })]
+    );
+}
+
+#[test]
+fn share_state_goes_directly_to_every_member() {
+    let mut s = room();
+    s.start_share(MINE, Preset::Balanced).unwrap();
+    drain(&mut s);
+    let live = state(MINE, ShareStatus::Live);
+    s.handle(ShareEvent::MediaState(live));
+    assert_eq!(
+        drain(&mut s),
+        [1, 2].map(|n| Command::Send {
+            to: peer(n),
+            msg: ControlMessage::ShareState(live)
+        })
+    );
+}
+
+#[test]
+fn a_member_who_joins_later_learns_the_share() {
+    let mut s = sharing();
+    s.handle(ShareEvent::Members(vec![ME, peer(1), peer(2), peer(3)]));
+    assert_eq!(
+        drain(&mut s),
+        [Command::Send {
+            to: peer(3),
+            msg: ControlMessage::ShareState(state(MINE, ShareStatus::Live))
+        }]
+    );
+}
+
+#[test]
+fn only_subscribed_members_become_viewers() {
+    let mut s = sharing();
+    let subscribe = ControlMessage::Subscribe { share_id: MINE };
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: subscribe.clone(),
+    });
+    // Not a Member: ignored.
+    s.handle(ShareEvent::Received {
+        from: peer(9),
+        msg: subscribe,
+    });
+    assert_eq!(
+        drain(&mut s),
+        [media(MediaCommand::AddViewer {
+            share_id: MINE,
+            viewer: peer(1)
+        })]
+    );
+    assert_eq!(s.viewers(), [peer(1)]);
+}
+
+#[test]
+fn viewers_leave_on_unsubscribe_or_disconnect() {
+    let mut s = sharing();
+    for n in [1, 2] {
+        s.handle(ShareEvent::Received {
+            from: peer(n),
+            msg: ControlMessage::Subscribe { share_id: MINE },
+        });
+    }
+    drain(&mut s);
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: ControlMessage::Unsubscribe { share_id: MINE },
+    });
+    s.handle(ShareEvent::Disconnected(peer(2)));
+    assert_eq!(
+        drain(&mut s),
+        [1, 2].map(|n| media(MediaCommand::RemoveViewer {
+            share_id: MINE,
+            viewer: peer(n)
+        }))
+    );
+    assert!(s.viewers().is_empty());
+}
+
+#[test]
+fn keyframe_requests_from_viewers_reach_media() {
+    let mut s = sharing();
+    let request = ControlMessage::KeyframeRequest {
+        share_id: MINE,
+        reason: KeyframeReason::Loss,
+    };
+    // Not a Viewer yet: ignored.
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: request.clone(),
+    });
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: ControlMessage::Subscribe { share_id: MINE },
+    });
+    drain(&mut s);
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: request,
+    });
+    assert_eq!(
+        drain(&mut s),
+        [media(MediaCommand::KeyframeRequest {
+            share_id: MINE,
+            reason: KeyframeReason::Loss
+        })]
+    );
+}
+
+#[test]
+fn stopping_ends_the_share_once_media_reports_it() {
+    let mut s = sharing();
+    s.handle(ShareEvent::Stop);
+    assert_eq!(
+        drain(&mut s),
+        [media(MediaCommand::StopShare { share_id: MINE })]
+    );
+    let ended = state(MINE, ShareStatus::Ended);
+    s.handle(ShareEvent::MediaState(ended));
+    assert_eq!(drain(&mut s).len(), 2);
+    assert_eq!(s.start_share(ShareId(101), Preset::Light), Ok(()));
+}
+
+#[test]
+fn watching_subscribes_to_the_sharer() {
+    let mut s = room();
+    let theirs = ShareId(7);
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: ControlMessage::ShareState(state(theirs, ShareStatus::Live)),
+    });
+    assert_eq!(s.shares(), [(peer(1), state(theirs, ShareStatus::Live))]);
+    s.handle(ShareEvent::Watch(theirs));
+    s.handle(ShareEvent::RequestKeyframe {
+        share_id: theirs,
+        reason: KeyframeReason::Stall,
+    });
+    s.handle(ShareEvent::Unwatch(theirs));
+    assert_eq!(
+        drain(&mut s),
+        [
+            ControlMessage::Subscribe { share_id: theirs },
+            ControlMessage::KeyframeRequest {
+                share_id: theirs,
+                reason: KeyframeReason::Stall
+            },
+            ControlMessage::Unsubscribe { share_id: theirs },
+        ]
+        .map(|msg| Command::Send { to: peer(1), msg })
+    );
+    assert!(!s.is_watching(theirs));
+}
+
+#[test]
+fn a_members_newer_share_replaces_its_old_one() {
+    let mut s = room();
+    for id in [7, 8] {
+        s.handle(ShareEvent::Received {
+            from: peer(1),
+            msg: ControlMessage::ShareState(state(ShareId(id), ShareStatus::Live)),
+        });
+    }
+    s.handle(ShareEvent::Received {
+        from: peer(2),
+        msg: ControlMessage::ShareState(state(ShareId(9), ShareStatus::Live)),
+    });
+    s.handle(ShareEvent::Received {
+        from: peer(2),
+        msg: ControlMessage::ShareState(state(ShareId(9), ShareStatus::Ended)),
+    });
+    assert_eq!(
+        s.shares(),
+        [(peer(1), state(ShareId(8), ShareStatus::Live))]
+    );
+}

@@ -1,6 +1,6 @@
 //! Control messages. Indexed fields: never reuse or renumber an index.
 
-use crate::{EndpointId, InviteToken, RoomId};
+use crate::{EndpointId, InviteToken, RoomId, ShareId};
 use minicbor::{Decode, Encode};
 
 /// `(major, minor)`. Major mismatch is incompatible; minor is additive.
@@ -116,4 +116,105 @@ pub enum ControlMessage {
     /// New roster snapshot for existing Members.
     #[n(3)]
     Roster(#[n(0)] Roster),
+    /// A Sharer's current Share, sent directly to every Member.
+    #[n(4)]
+    ShareState(#[n(0)] ShareState),
+    /// A Viewer asks a Sharer for its media.
+    #[n(5)]
+    Subscribe {
+        #[n(0)]
+        share_id: ShareId,
+    },
+    #[n(6)]
+    Unsubscribe {
+        #[n(0)]
+        share_id: ShareId,
+    },
+    /// A Viewer needs an IDR to decode.
+    #[n(7)]
+    KeyframeRequest {
+        #[n(0)]
+        share_id: ShareId,
+        #[n(1)]
+        reason: KeyframeReason,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(index_only)]
+pub enum PauseReason {
+    #[n(0)]
+    SourceClosed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub enum ShareStatus {
+    #[n(0)]
+    Live,
+    #[n(1)]
+    Paused(#[n(0)] PauseReason),
+    #[n(2)]
+    Minimised,
+    #[n(3)]
+    Ended,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(index_only)]
+pub enum Codec {
+    #[n(0)]
+    H264,
+    #[n(1)]
+    Hevc,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
+#[cbor(index_only)]
+pub enum Preset {
+    #[n(0)]
+    Smooth,
+    #[default]
+    #[n(1)]
+    Balanced,
+    #[n(2)]
+    Light,
+    #[n(3)]
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(index_only)]
+pub enum KeyframeReason {
+    #[n(0)]
+    Subscribe,
+    #[n(1)]
+    Loss,
+    #[n(2)]
+    Stall,
+    #[n(3)]
+    DecoderReset,
+}
+
+/// What a Sharer tells every Member about its Share.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct ShareState {
+    #[n(0)]
+    pub share_id: ShareId,
+    /// Bumps on Source change; older media is dropped.
+    #[n(1)]
+    pub generation: u32,
+    #[n(2)]
+    pub state: ShareStatus,
+    #[n(3)]
+    pub codec: Codec,
+    #[n(4)]
+    pub preset: Preset,
+    #[n(5)]
+    pub width: u32,
+    #[n(6)]
+    pub height: u32,
+    #[n(7)]
+    pub fps: u32,
+    #[n(8)]
+    pub has_audio: bool,
 }

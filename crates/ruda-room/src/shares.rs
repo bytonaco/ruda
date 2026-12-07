@@ -1,0 +1,271 @@
+use crate::Command;
+use ruda_proto::{
+    ControlMessage, EndpointId, KeyframeReason, Preset, ShareId, ShareState, ShareStatus,
+};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+/// What the Room asks of the local media engine.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MediaCommand {
+    StartShare {
+        share_id: ShareId,
+        preset: Preset,
+    },
+    StopShare {
+        share_id: ShareId,
+    },
+    AddViewer {
+        share_id: ShareId,
+        viewer: EndpointId,
+    },
+    RemoveViewer {
+        share_id: ShareId,
+        viewer: EndpointId,
+    },
+    KeyframeRequest {
+        share_id: ShareId,
+        reason: KeyframeReason,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ShareEvent {
+    /// The Room's Members from the latest roster.
+    Members(Vec<EndpointId>),
+    /// A control message from a Member.
+    Received {
+        from: EndpointId,
+        msg: ControlMessage,
+    },
+    /// The connection to a Member closed.
+    Disconnected(EndpointId),
+    /// The media engine reports the local Share.
+    MediaState(ShareState),
+    /// The local Member stops sharing.
+    Stop,
+    /// The local Member starts watching a Share.
+    Watch(ShareId),
+    Unwatch(ShareId),
+    /// The local decoder needs an IDR for a watched Share.
+    RequestKeyframe {
+        share_id: ShareId,
+        reason: KeyframeReason,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ShareError {
+    #[error("a Member has at most one Share")]
+    AlreadySharing,
+}
+
+struct Mine {
+    share_id: ShareId,
+    state: Option<ShareState>,
+    viewers: BTreeSet<EndpointId>,
+}
+
+/// One Member's view of the Room's Shares: its own Share and Viewers, and
+/// the Shares other Members announce. A Member has at most one Share.
+pub struct Shares {
+    local: EndpointId,
+    members: BTreeSet<EndpointId>,
+    mine: Option<Mine>,
+    /// Live Shares by Sharer.
+    remote: BTreeMap<EndpointId, ShareState>,
+    watching: BTreeSet<ShareId>,
+    commands: VecDeque<Command>,
+}
+
+impl Shares {
+    pub fn new(local: EndpointId) -> Self {
+        Shares {
+            local,
+            members: BTreeSet::new(),
+            mine: None,
+            remote: BTreeMap::new(),
+            watching: BTreeSet::new(),
+            commands: VecDeque::new(),
+        }
+    }
+
+    pub fn poll_command(&mut self) -> Option<Command> {
+        self.commands.pop_front()
+    }
+
+    /// Starts the local Member's Share.
+    pub fn start_share(&mut self, share_id: ShareId, preset: Preset) -> Result<(), ShareError> {
+        if self.mine.is_some() {
+            return Err(ShareError::AlreadySharing);
+        }
+        self.mine = Some(Mine {
+            share_id,
+            state: None,
+            viewers: BTreeSet::new(),
+        });
+        self.media(MediaCommand::StartShare { share_id, preset });
+        Ok(())
+    }
+
+    /// Members watching the local Share.
+    pub fn viewers(&self) -> Vec<EndpointId> {
+        self.mine
+            .as_ref()
+            .map_or_else(Vec::new, |m| m.viewers.iter().copied().collect())
+    }
+
+    /// Other Members' Shares, by Sharer.
+    pub fn shares(&self) -> Vec<(EndpointId, ShareState)> {
+        self.remote.iter().map(|(id, s)| (*id, *s)).collect()
+    }
+
+    pub fn is_watching(&self, share_id: ShareId) -> bool {
+        self.watching.contains(&share_id)
+    }
+
+    fn media(&mut self, cmd: MediaCommand) {
+        self.commands.push_back(Command::Media(cmd));
+    }
+
+    fn send(&mut self, to: EndpointId, msg: ControlMessage) {
+        self.commands.push_back(Command::Send { to, msg });
+    }
+
+    fn sharer_of(&self, share_id: ShareId) -> Option<EndpointId> {
+        self.remote
+            .iter()
+            .find(|(_, s)| s.share_id == share_id)
+            .map(|(id, _)| *id)
+    }
+
+    /// The local Share id, if `share_id` names it.
+    fn my_share(&self, share_id: ShareId) -> Option<ShareId> {
+        self.mine
+            .as_ref()
+            .map(|m| m.share_id)
+            .filter(|id| *id == share_id)
+    }
+
+    pub fn handle(&mut self, event: ShareEvent) {
+        match event {
+            ShareEvent::Members(list) => self.on_members(list),
+            ShareEvent::Received { from, msg } => self.on_message(from, msg),
+            ShareEvent::Disconnected(id) => self.member_gone(id),
+            ShareEvent::MediaState(state) => self.on_media_state(state),
+            ShareEvent::Stop => {
+                if let Some(mine) = &self.mine {
+                    let share_id = mine.share_id;
+                    self.media(MediaCommand::StopShare { share_id });
+                }
+            }
+            ShareEvent::Watch(share_id) => {
+                if let Some(sharer) = self.sharer_of(share_id)
+                    && self.watching.insert(share_id)
+                {
+                    self.send(sharer, ControlMessage::Subscribe { share_id });
+                }
+            }
+            ShareEvent::Unwatch(share_id) => {
+                if self.watching.remove(&share_id)
+                    && let Some(sharer) = self.sharer_of(share_id)
+                {
+                    self.send(sharer, ControlMessage::Unsubscribe { share_id });
+                }
+            }
+            ShareEvent::RequestKeyframe { share_id, reason } => {
+                if self.watching.contains(&share_id)
+                    && let Some(sharer) = self.sharer_of(share_id)
+                {
+                    self.send(sharer, ControlMessage::KeyframeRequest { share_id, reason });
+                }
+            }
+        }
+    }
+
+    fn on_members(&mut self, list: Vec<EndpointId>) {
+        let list: BTreeSet<_> = list.into_iter().filter(|id| *id != self.local).collect();
+        for gone in self.members.difference(&list).copied().collect::<Vec<_>>() {
+            self.member_gone(gone);
+        }
+        let joined: Vec<_> = list.difference(&self.members).copied().collect();
+        self.members = list;
+        if let Some(state) = self.mine.as_ref().and_then(|m| m.state) {
+            for id in joined {
+                self.send(id, ControlMessage::ShareState(state));
+            }
+        }
+    }
+
+    fn on_message(&mut self, from: EndpointId, msg: ControlMessage) {
+        if !self.members.contains(&from) {
+            return;
+        }
+        match msg {
+            ControlMessage::ShareState(state) => {
+                let old = match state.state {
+                    ShareStatus::Ended => self.remote.remove(&from),
+                    _ => self.remote.insert(from, state),
+                };
+                if let Some(old) = old
+                    && (old.share_id != state.share_id || state.state == ShareStatus::Ended)
+                {
+                    self.watching.remove(&old.share_id);
+                }
+            }
+            ControlMessage::Subscribe { share_id } => {
+                let Some(share_id) = self.my_share(share_id) else {
+                    return;
+                };
+                let mine = self.mine.as_mut().expect("my_share matched");
+                if mine.viewers.insert(from) {
+                    self.media(MediaCommand::AddViewer {
+                        share_id,
+                        viewer: from,
+                    });
+                }
+            }
+            ControlMessage::Unsubscribe { share_id } => {
+                if self.my_share(share_id).is_some() {
+                    self.remove_viewer(from);
+                }
+            }
+            ControlMessage::KeyframeRequest { share_id, reason }
+                if self.my_share(share_id).is_some() && self.viewers().contains(&from) =>
+            {
+                self.media(MediaCommand::KeyframeRequest { share_id, reason });
+            }
+            _ => {}
+        }
+    }
+
+    fn remove_viewer(&mut self, viewer: EndpointId) {
+        if let Some(mine) = &mut self.mine
+            && mine.viewers.remove(&viewer)
+        {
+            let share_id = mine.share_id;
+            self.media(MediaCommand::RemoveViewer { share_id, viewer });
+        }
+    }
+
+    fn member_gone(&mut self, id: EndpointId) {
+        self.remove_viewer(id);
+        if let Some(old) = self.remote.remove(&id) {
+            self.watching.remove(&old.share_id);
+        }
+    }
+
+    fn on_media_state(&mut self, state: ShareState) {
+        let Some(mine) = &mut self.mine else { return };
+        if mine.share_id != state.share_id {
+            return;
+        }
+        if state.state == ShareStatus::Ended {
+            self.mine = None;
+        } else {
+            mine.state = Some(state);
+        }
+        for id in self.members.clone() {
+            self.send(id, ControlMessage::ShareState(state));
+        }
+    }
+}

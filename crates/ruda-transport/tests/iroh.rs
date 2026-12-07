@@ -159,7 +159,7 @@ impl Peer {
                     }
                 }
                 Command::AskOwner { peer, .. } => self.asked.push(peer),
-                Command::DropRequest { .. } => {}
+                Command::DropRequest { .. } | Command::Media(_) => {}
             }
         }
     }
