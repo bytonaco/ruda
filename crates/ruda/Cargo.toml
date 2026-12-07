@@ -16,4 +16,15 @@ ruda-capture.workspace = true
 ruda-codec.workspace = true
 ruda-media.workspace = true
 anyhow.workspace = true
+gpui.workspace = true
+gpui_platform.workspace = true
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+i18n-embed = { version = "0.16", features = ["fluent-system", "desktop-requester"] }
+i18n-embed-fl = "0.10"
+rust-embed = "8"
+whoami = "2"
+getrandom = "0.4"
 
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+ruda-transport = { workspace = true, features = ["mem"] }

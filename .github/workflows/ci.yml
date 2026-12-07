@@ -66,4 +66,4 @@ jobs:
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - run: cargo build --workspace
       - run: cargo test --workspace --all-features
-      - run: cargo run -p ruda
+      - run: cargo run -p ruda -- --version

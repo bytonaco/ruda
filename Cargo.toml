@@ -19,6 +19,9 @@ ruda-room = { path = "crates/ruda-room" }
 ruda-capture = { path = "crates/ruda-capture" }
 ruda-codec = { path = "crates/ruda-codec" }
 ruda-media = { path = "crates/ruda-media" }
+# GPUI from a pinned Zed rev (ADR 0002 later moves it to a patched fork).
+gpui = { git = "https://github.com/zed-industries/zed", rev = "1cb7fa678005406068c89fec64bece391960b15b" }
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "1cb7fa678005406068c89fec64bece391960b15b", features = ["font-kit", "runtime_shaders"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
