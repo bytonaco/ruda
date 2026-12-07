@@ -32,7 +32,14 @@ fn all(bytes: &[u8]) -> Result<Vec<ControlMessage>, FrameError> {
 #[test]
 fn unknown_message_variant_is_skipped_and_the_stream_continues() {
     let mut e = Encoder::new(Vec::new());
-    e.array(2).unwrap().u32(99).unwrap().array(1).unwrap().u8(0).unwrap();
+    e.array(2)
+        .unwrap()
+        .u32(99)
+        .unwrap()
+        .array(1)
+        .unwrap()
+        .u8(0)
+        .unwrap();
     let mut bytes = framed(e.into_writer());
     bytes.extend(encode_frame(&subscribe(5)));
     assert_eq!(all(&bytes), Ok(vec![subscribe(5)]));
@@ -44,7 +51,12 @@ fn unknown_trailing_fields_of_a_message_are_skipped() {
     let mut e = Encoder::new(Vec::new());
     e.array(2).unwrap().u8(1).unwrap().array(1).unwrap();
     e.array(5).unwrap();
-    e.array(2).unwrap().u16(PROTO.major).unwrap().u16(1).unwrap();
+    e.array(2)
+        .unwrap()
+        .u16(PROTO.major)
+        .unwrap()
+        .u16(1)
+        .unwrap();
     e.str("1.1.0").unwrap().u64(3).unwrap();
     e.str("new field").unwrap().array(1).unwrap().u8(7).unwrap();
     let mut bytes = framed(e.into_writer());
@@ -92,7 +104,12 @@ fn known_hello_still_decodes_with_unknown_trailing_fields() {
     e.array(2).unwrap().u8(0).unwrap();
     e.array(3).unwrap();
     e.bytes(&[9; 16]).unwrap();
-    e.array(2).unwrap().str("Ana").unwrap().str("extra").unwrap();
+    e.array(2)
+        .unwrap()
+        .str("Ana")
+        .unwrap()
+        .str("extra")
+        .unwrap();
     // Extra field of the Knock payload, then of the Hello itself.
     e.str("newer knock field").unwrap();
     e.str("newer hello field").unwrap();

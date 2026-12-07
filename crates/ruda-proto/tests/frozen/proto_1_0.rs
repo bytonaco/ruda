@@ -64,7 +64,6 @@ byte_id!(
 #[cbor(transparent)]
 pub struct ShareId(#[n(0)] pub u64);
 
-
 /// `(major, minor)`. Major mismatch is incompatible; minor is additive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
 pub struct ProtoVersion {

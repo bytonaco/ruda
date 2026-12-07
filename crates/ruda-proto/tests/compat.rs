@@ -53,5 +53,8 @@ fn incompatible_round_trips_through_a_frame() {
 fn update_notice_names_the_peer_and_its_version() {
     assert_eq!(update_notice("Ana", "2.0.1"), "Ana uses Rudá 2.0 · update");
     assert_eq!(update_notice("Ana", "1.12"), "Ana uses Rudá 1.12 · update");
-    assert_eq!(update_notice("Ana", "weird"), "Ana uses Rudá weird · update");
+    assert_eq!(
+        update_notice("Ana", "weird"),
+        "Ana uses Rudá weird · update"
+    );
 }

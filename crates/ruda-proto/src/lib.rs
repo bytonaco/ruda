@@ -13,8 +13,9 @@ pub mod varint;
 pub use close::CloseCode;
 pub use compat::{Compat, negotiate, update_notice};
 pub use control::{
-    Admitted, Caps, Codec, ControlMessage, Hello, HelloKind, Incompatible, KeyframeReason, PROTO, PauseReason,
-    Preset, Profile, ProtoVersion, Roster, RosterEntry, ShareState, ShareStatus, Welcome,
+    Admitted, Caps, Codec, ControlMessage, Hello, HelloKind, Incompatible, KeyframeReason, PROTO,
+    PauseReason, Preset, Profile, ProtoVersion, Roster, RosterEntry, ShareState, ShareStatus,
+    Welcome,
 };
 pub use frame::{FrameDecoder, FrameError, MAX_CONTROL_MESSAGE, encode_frame};
 pub use ids::{EndpointId, InviteToken, RoomId, ShareId};
