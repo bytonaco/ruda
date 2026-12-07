@@ -75,7 +75,7 @@ const SECOND: Duration = Duration::from_secs(1);
 fn a_long_gap_between_frames_is_reported_as_a_stall() {
     let mut viewer = MediaEngine::new(FakeBackend);
     viewer.watch(SHARE).unwrap();
-    viewer.receive(0 * MS, &frame(0, true));
+    viewer.receive(Duration::ZERO, &frame(0, true));
     viewer.receive(33 * MS, &frame(1, false));
     viewer.receive(600 * MS, &frame(2, false));
     let out = viewer.poll_feedback(600 * MS);
@@ -104,7 +104,7 @@ fn run_sharer(
                 last_recv_us: at,
             });
         }
-        if (now - start).as_millis() % 50 == 0 {
+        if (now - start).as_millis().is_multiple_of(50) {
             let now_us = now.as_micros() as u64;
             let (arrived, later) = pending.drain(..).partition(|f| f.last_recv_us <= now_us);
             pending = later;
