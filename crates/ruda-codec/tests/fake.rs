@@ -48,3 +48,20 @@ fn garbage_is_a_decode_error() {
     let mut dec = FakeDecoder::default();
     assert!(matches!(dec.decode(b"nope"), Err(Error::Backend(_))));
 }
+
+#[test]
+fn a_configured_encoder_sizes_frames_to_its_bitrate() {
+    let config = ruda_codec::EncodeConfig {
+        width: 1280,
+        height: 720,
+        fps: 30,
+        bitrate_bps: 2_400_000,
+    };
+    let mut enc = FakeEncoder::new(config);
+    let mut dec = FakeDecoder::default();
+    let key = enc.encode(frame(1), true).unwrap();
+    assert_eq!(key.data.len(), 10_000);
+    assert_eq!(dec.decode(&key.data).unwrap(), frame(1));
+    enc.set_bitrate(1_200_000).unwrap();
+    assert_eq!(enc.encode(frame(2), false).unwrap().data.len(), 5_000);
+}

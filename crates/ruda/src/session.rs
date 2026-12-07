@@ -356,9 +356,29 @@ impl<T: Transport, B: Backend> Session<T, B> {
 
     /// Moves video frames between the transport and the media engine.
     fn pump_media(&mut self, now: Duration) {
-        for (conn, _) in self.links.values_mut() {
+        for (from, (conn, _)) in self.links.iter_mut() {
             while let Some(bytes) = conn.recv_frame() {
                 self.media.engine.receive(now, &bytes);
+            }
+            while let Some(bytes) = conn.recv_datagram() {
+                self.media.engine.receive_datagram(now, *from, &bytes);
+            }
+            self.media.engine.link_stats(now, *from, conn.stats());
+        }
+        let sharers: BTreeMap<ShareId, EndpointId> = self
+            .media
+            .shares
+            .as_ref()
+            .map(|s| {
+                s.shares()
+                    .into_iter()
+                    .map(|(sharer, state)| (state.share_id, sharer))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (share_id, bytes) in self.media.engine.poll_feedback(now) {
+            if let Some((conn, _)) = sharers.get(&share_id).and_then(|s| self.links.get_mut(s)) {
+                let _ = conn.send_datagram(bytes);
             }
         }
         if let Err(e) = self.media.engine.step(now) {

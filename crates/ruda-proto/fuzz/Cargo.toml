@@ -48,3 +48,10 @@ path = "fuzz_targets/varint.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "feedback"
+path = "fuzz_targets/feedback.rs"
+test = false
+doc = false
+bench = false

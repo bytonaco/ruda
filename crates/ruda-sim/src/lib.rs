@@ -454,6 +454,31 @@ impl Sim {
         &self.peers[peer].keyframe_times
     }
 
+    /// Changes the link between `a` and `b` for traffic sent from now on,
+    /// e.g. to cap its bandwidth or move it to another path.
+    pub fn set_link(&mut self, a: PeerIx, b: PeerIx, link: LinkConfig) {
+        self.net.set_link(self.peers[a].id, self.peers[b].id, link);
+    }
+
+    /// The link between `a` and `b` as it is now.
+    pub fn link(&self, a: PeerIx, b: PeerIx) -> LinkConfig {
+        self.net.link(self.peers[a].id, self.peers[b].id)
+    }
+
+    /// The encoder bitrate of the Peer's Share, if it is sharing.
+    pub fn bitrate(&self, sharer: PeerIx) -> Option<u32> {
+        self.peers[sharer].media.share().map(|h| h.bitrate())
+    }
+
+    /// The Sharer's delay-based estimate of its path to `viewer`.
+    pub fn rate_estimate(&self, sharer: PeerIx, viewer: PeerIx) -> Option<u32> {
+        let viewer = self.peers[viewer].id;
+        self.peers[sharer]
+            .media
+            .rate()
+            .and_then(|r| r.estimate(viewer))
+    }
+
     /// Longest any frame waited in any Peer's latest-wins slot.
     pub fn max_slot_wait(&self) -> Duration {
         self.peers
@@ -518,6 +543,20 @@ impl Sim {
                 *peer.frames_to.entry(to).or_default() += 1;
             }
         }
+        for (to, link) in &peer.links {
+            peer.media.link_stats(now, *to, link.conn.stats());
+        }
+        let sharers: BTreeMap<ShareId, EndpointId> = peer
+            .shares
+            .shares()
+            .into_iter()
+            .map(|(sharer, state)| (state.share_id, sharer))
+            .collect();
+        for (share, bytes) in peer.media.poll_feedback(now) {
+            if let Some(link) = sharers.get(&share).and_then(|s| peer.links.get_mut(s)) {
+                let _ = link.conn.send_datagram(bytes);
+            }
+        }
         for &share in &peer.watched {
             if let Some(ruda_media::GpuFrame::Fake { frame_id, .. }) =
                 peer.media.display(share).and_then(|d| d.take(now))
@@ -576,6 +615,7 @@ impl Sim {
                 link.decoder.push(&bytes);
             }
             let frames: Vec<_> = std::iter::from_fn(|| link.conn.recv_frame()).collect();
+            let datagrams: Vec<_> = std::iter::from_fn(|| link.conn.recv_datagram()).collect();
             let relay_url = link.conn.remote_relay_url();
             let mut msgs = Vec::new();
             loop {
@@ -596,6 +636,9 @@ impl Sim {
             for bytes in frames {
                 *peer.frames_from.entry(remote).or_default() += 1;
                 peer.media.receive(now, &bytes);
+            }
+            for bytes in datagrams {
+                peer.media.receive_datagram(now, remote, &bytes);
             }
             if let Some(reason) = closed {
                 self.peers[ix].links.remove(&remote);
