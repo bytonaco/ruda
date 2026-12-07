@@ -9,8 +9,8 @@ use ruda_proto::{
     encode_frame,
 };
 use ruda_room::{
-    ADMISSION_TIMEOUT, Command, JoinEnd, JoinEvent, JoinState, Joiner, OwnerConfig, OwnerEvent,
-    OwnerRoom, Remote,
+    ADMISSION_TIMEOUT, Command, JoinEnd, JoinEvent, JoinState, Joiner, Member, MemberEvent,
+    OwnerConfig, OwnerEvent, OwnerRoom, Remote,
 };
 use ruda_transport::{CloseReason, Connection, Transport};
 use std::collections::BTreeMap;
@@ -26,6 +26,8 @@ enum Role {
     Owner(Box<OwnerRoom>),
     Joiner {
         joiner: Joiner,
+        /// Keeps the mesh once admitted.
+        member: Option<Box<Member>>,
         owner: EndpointId,
         invite: String,
         deadline: Option<Duration>,
@@ -64,11 +66,23 @@ impl<T: Transport> Session<T> {
             }),
             Role::Joiner {
                 joiner,
+                member,
                 invite,
                 deadline,
                 ..
-            } => match joiner.state() {
-                JoinState::Admitted(roster) => Phase::Room(RoomView {
+            } => match (member, joiner.state()) {
+                (Some(member), _) => Phase::Room(RoomView {
+                    owner: false,
+                    members: member
+                        .roster()
+                        .members
+                        .iter()
+                        .map(|m| m.name.clone())
+                        .collect(),
+                    invite: invite.clone(),
+                    requests: Vec::new(),
+                }),
+                (None, JoinState::Admitted(roster)) => Phase::Room(RoomView {
                     owner: false,
                     members: roster.members.iter().map(|m| m.name.clone()).collect(),
                     invite: invite.clone(),
@@ -108,6 +122,7 @@ impl<T: Transport> Session<T> {
                     Joiner::new(invite, Profile { name }, APP_VERSION.into(), Caps::empty());
                 self.role = Role::Joiner {
                     joiner,
+                    member: None,
                     owner,
                     invite: text,
                     deadline: None,
@@ -144,12 +159,39 @@ impl<T: Transport> Session<T> {
         self.role = Role::Idle;
     }
 
+    /// Peers this one has a working Room link to: as Room Owner, its
+    /// Members; as a Member, the Room Owner and its mesh peers.
+    pub fn linked(&self) -> Vec<EndpointId> {
+        self.links
+            .keys()
+            .copied()
+            .filter(|id| match &self.role {
+                Role::Owner(room) => room.members().iter().any(|m| m.endpoint_id == *id),
+                Role::Joiner {
+                    member: Some(member),
+                    owner,
+                    ..
+                } => id == owner || member.connected().contains(id),
+                _ => false,
+            })
+            .collect()
+    }
+
+    /// Keeps `conn` as the link to its Peer; a newer connection supersedes
+    /// an older one.
+    fn store_link(&mut self, conn: T::Connection) {
+        let id = conn.remote_id();
+        if let Some((mut old, _)) = self.links.insert(id, (conn, FrameDecoder::default())) {
+            old.close(CloseCode::Superseded);
+        }
+    }
+
     /// Moves bytes between the transport and the Room state machine.
     pub fn poll(&mut self, now: Duration) {
         while let Some(conn) = self.transport.accept() {
-            if matches!(self.role, Role::Owner(_)) {
-                self.links
-                    .insert(conn.remote_id(), (conn, FrameDecoder::default()));
+            // A joiner may be dialed by a Member that saw it admitted first.
+            if matches!(self.role, Role::Owner(_) | Role::Joiner { .. }) {
+                self.store_link(conn);
             } else {
                 let mut conn = conn;
                 conn.close(CloseCode::Refused);
@@ -216,12 +258,20 @@ impl<T: Transport> Session<T> {
                 }
             }
             Role::Joiner {
-                joiner, deadline, ..
+                member: Some(member),
+                ..
+            } => member.handle(MemberEvent::Received { from, msg }),
+            Role::Joiner {
+                joiner,
+                member,
+                deadline,
+                ..
             } => {
                 joiner.handle(JoinEvent::Received { from, msg });
                 if *joiner.state() == JoinState::Waiting && deadline.is_none() {
                     *deadline = Some(now + ADMISSION_TIMEOUT);
                 }
+                *member = joiner.take_member(self.transport.local_id()).map(Box::new);
             }
             Role::Idle | Role::Ended(_) => {}
         }
@@ -230,8 +280,17 @@ impl<T: Transport> Session<T> {
     fn on_closed(&mut self, now: Duration, from: EndpointId, code: Option<CloseCode>) {
         match &mut self.role {
             Role::Owner(room) => room.handle(now, OwnerEvent::Disconnected(from)),
-            Role::Joiner { joiner, owner, .. } => {
+            Role::Joiner {
+                joiner,
+                member,
+                owner,
+                ..
+            } => {
                 if *owner != from {
+                    if let Some(member) = member {
+                        member.handle(MemberEvent::Closed { from });
+                    }
+                    joiner.handle(JoinEvent::Closed { from, code });
                     return;
                 }
                 let admitted = matches!(joiner.state(), JoinState::Admitted(_));
@@ -254,17 +313,24 @@ impl<T: Transport> Session<T> {
         loop {
             let cmd = match &mut self.role {
                 Role::Owner(room) => room.poll_command(),
-                Role::Joiner { joiner, .. } => joiner.poll_command(),
+                Role::Joiner { joiner, member, .. } => joiner
+                    .poll_command()
+                    .or_else(|| member.as_mut().and_then(|m| m.poll_command())),
                 Role::Idle | Role::Ended(_) => None,
             };
             let Some(cmd) = cmd else { return };
             match cmd {
                 Command::Connect { to, relay_url } => {
                     match self.transport.connect(to, &relay_url) {
-                        Ok(conn) => {
-                            self.links.insert(to, (conn, FrameDecoder::default()));
-                        }
-                        Err(_) => self.role = Role::Ended(JoinOutcome::Unreachable),
+                        Ok(conn) => self.store_link(conn),
+                        Err(_) => match &mut self.role {
+                            Role::Joiner {
+                                member: Some(member),
+                                owner,
+                                ..
+                            } if *owner != to => member.handle(MemberEvent::Closed { from: to }),
+                            _ => self.role = Role::Ended(JoinOutcome::Unreachable),
+                        },
                     }
                 }
                 Command::Send { to, msg } => {

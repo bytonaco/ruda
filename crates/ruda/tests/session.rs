@@ -9,6 +9,7 @@ use std::time::Duration;
 
 const ANA: EndpointId = EndpointId([1; 32]);
 const BIA: EndpointId = EndpointId([2; 32]);
+const CAIO: EndpointId = EndpointId([3; 32]);
 
 struct World {
     net: MemNetwork,
@@ -164,4 +165,41 @@ fn owner_leaving_ends_room_for_members() {
         w.bia.snapshot().phase,
         Phase::JoinEnded(JoinOutcome::RoomEnded)
     );
+}
+
+#[test]
+fn admitted_members_link_directly_and_see_everyone() {
+    let mut w = world();
+    let mut caio = Session::new(w.net.endpoint(CAIO), Box::new(|| [0; 16]));
+    w.knock();
+    let invite = Invite::parse(&w.ana.snapshot().invite().unwrap()).unwrap();
+    caio.handle(
+        w.now(),
+        Intent::Join {
+            invite,
+            name: "Caio".into(),
+        },
+    );
+    let run = |w: &mut World, caio: &mut Session<MemEndpoint>, ms: u64| {
+        let end = w.net.now() + Duration::from_millis(ms);
+        while w.net.now() < end {
+            let t = w.net.now() + Duration::from_millis(5);
+            w.net.advance_to(t);
+            w.ana.poll(t);
+            w.bia.poll(t);
+            caio.poll(t);
+        }
+    };
+    run(&mut w, &mut caio, 100);
+    w.ana.handle(w.now(), Intent::Admit(BIA));
+    w.ana.handle(w.now(), Intent::Admit(CAIO));
+    run(&mut w, &mut caio, 200);
+    for s in [&w.ana, &w.bia, &caio] {
+        let Phase::Room(room) = &s.snapshot().phase else {
+            panic!("not in the Room: {:?}", s.snapshot().phase)
+        };
+        assert_eq!(room.members, ["Ana", "Bia", "Caio"]);
+    }
+    assert_eq!(w.bia.linked(), [ANA, CAIO]);
+    assert_eq!(caio.linked(), [ANA, BIA]);
 }
