@@ -23,6 +23,8 @@ pub enum MemberEvent {
     },
     /// The connection to `from` closed.
     Closed { from: EndpointId },
+    /// This Member leaves: close every link with `Leave`.
+    Leave,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,6 +95,21 @@ impl Member {
             MemberEvent::Closed { from } => {
                 self.links.remove(&from);
                 self.held.remove(&from);
+            }
+            MemberEvent::Leave => {
+                let mut to: Vec<_> = self.links.keys().copied().collect();
+                to.extend(self.held.keys().copied());
+                to.push(self.config.owner);
+                to.sort();
+                to.dedup();
+                self.links.clear();
+                self.held.clear();
+                for to in to {
+                    self.commands.push_back(Command::Close {
+                        to,
+                        code: CloseCode::Leave,
+                    });
+                }
             }
         }
     }

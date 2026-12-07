@@ -29,6 +29,14 @@ pub enum OwnerEvent {
     Decline(EndpointId),
     /// The connection to a Peer closed.
     Disconnected(EndpointId),
+    /// A Member closed its link with `Leave`.
+    Left(EndpointId),
+    /// The Room Owner removes a Member.
+    Remove(EndpointId),
+    /// The Room Owner ends the Room, or leaves it.
+    EndRoom,
+    /// The Room Owner swaps the Invite token; the caller supplies it.
+    ResetInvite(InviteToken),
 }
 
 struct Pending {
@@ -44,6 +52,7 @@ pub struct OwnerRoom {
     epoch: u64,
     pending: BTreeMap<EndpointId, Pending>,
     commands: VecDeque<Command>,
+    ended: bool,
 }
 
 impl OwnerRoom {
@@ -59,7 +68,13 @@ impl OwnerRoom {
             epoch: 1,
             pending: BTreeMap::new(),
             commands: VecDeque::new(),
+            ended: false,
         }
+    }
+
+    /// The Room was ended; it refuses every knock.
+    pub fn is_ended(&self) -> bool {
+        self.ended
     }
 
     pub fn invite(&self) -> Invite {
@@ -115,6 +130,62 @@ impl OwnerRoom {
                     self.commands.push_back(Command::DropRequest { peer: id });
                 }
             }
+            OwnerEvent::Left(id) => {
+                self.disconnected_pending(id);
+                self.drop_member(id, None);
+            }
+            OwnerEvent::Remove(id) => self.drop_member(id, Some(CloseCode::Removed)),
+            OwnerEvent::EndRoom => self.end_room(),
+            OwnerEvent::ResetInvite(token) => self.config.token = token,
+        }
+    }
+
+    fn disconnected_pending(&mut self, id: EndpointId) {
+        if self.pending.remove(&id).is_some() {
+            self.commands.push_back(Command::DropRequest { peer: id });
+        }
+    }
+
+    /// Takes a Member out of the roster and tells the others. `close` is
+    /// the code to close its link with; `None` when it already closed.
+    fn drop_member(&mut self, id: EndpointId, close: Option<CloseCode>) {
+        let Some(at) = self
+            .members
+            .iter()
+            .skip(1)
+            .position(|m| m.endpoint_id == id)
+        else {
+            return;
+        };
+        self.members.remove(at + 1);
+        self.epoch += 1;
+        if let Some(code) = close {
+            self.commands.push_back(Command::Close { to: id, code });
+        }
+        let roster = self.roster();
+        for m in &self.members[1..] {
+            self.commands.push_back(Command::Send {
+                to: m.endpoint_id,
+                msg: ControlMessage::Roster(roster.clone()),
+            });
+        }
+    }
+
+    fn end_room(&mut self) {
+        self.ended = true;
+        let waiting: Vec<_> = std::mem::take(&mut self.pending).into_keys().collect();
+        for id in waiting {
+            self.commands.push_back(Command::DropRequest { peer: id });
+            self.commands.push_back(Command::Close {
+                to: id,
+                code: CloseCode::RoomEnded,
+            });
+        }
+        for m in self.members.split_off(1) {
+            self.commands.push_back(Command::Close {
+                to: m.endpoint_id,
+                code: CloseCode::RoomEnded,
+            });
         }
     }
 
@@ -159,7 +230,7 @@ impl OwnerRoom {
                 .push_back(close(CloseCode::ProtocolIncompatible));
             return;
         }
-        if hello.room_id != self.config.room_id || invite_token != self.config.token {
+        if self.ended || hello.room_id != self.config.room_id || invite_token != self.config.token {
             self.commands.push_back(close(CloseCode::Refused));
             return;
         }
