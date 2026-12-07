@@ -399,7 +399,7 @@ async fn oversize_stream_is_dropped_and_the_next_one_still_arrives() {
 async fn repeated_breaches_close_with_internal_error() {
     let relay = relay().await;
     let (mut a, mut b) = (transport(&relay).await, transport(&relay).await);
-    let (mut ca, mut cb) = pair(&mut a, &mut b).await;
+    let (mut ca, cb) = pair(&mut a, &mut b).await;
     for _ in 0..CLOSE_AFTER_BREACHES {
         ca.send_frame(
             avatar(MAX_AVATAR + 1),
