@@ -1,8 +1,10 @@
 //! The Rudá app: GPUI UI wired to the Room driver and the iroh transport.
 
 pub mod avatar;
+pub mod fingerprint;
 pub mod i18n;
 pub mod link;
+pub mod peers;
 pub mod profile;
 pub mod session;
 pub mod state;

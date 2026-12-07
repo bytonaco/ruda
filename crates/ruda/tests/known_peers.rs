@@ -1,0 +1,277 @@
+//! Known Peers through the Room driver: every Peer shared a Room with is
+//! remembered, can be renamed locally and forgotten.
+
+use ruda::avatar;
+use ruda::peers::KnownPeers;
+use ruda::session::Session;
+use ruda::state::{Intent, KnownPeerView, Phase, Snapshot};
+use ruda_proto::{EndpointId, Invite};
+use ruda_transport::mem::{MemEndpoint, MemNetwork};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+const ANA: EndpointId = EndpointId([1; 32]);
+const BIA: EndpointId = EndpointId([2; 32]);
+
+struct World {
+    net: MemNetwork,
+    today: Arc<AtomicU64>,
+    ana: Session<MemEndpoint>,
+    bia: Session<MemEndpoint>,
+}
+
+impl World {
+    fn new() -> Self {
+        let net = MemNetwork::new(1);
+        let today = Arc::new(AtomicU64::new(20_000));
+        let peers = || {
+            let t = today.clone();
+            KnownPeers::new(move || t.load(Ordering::Relaxed))
+        };
+        let mut n = 0u8;
+        let ana = Session::new(
+            net.endpoint(ANA),
+            Box::new(move || {
+                n += 1;
+                [n; 16]
+            }),
+        )
+        .with_known_peers(peers());
+        let bia = Session::new(net.endpoint(BIA), Box::new(|| [0; 16])).with_known_peers(peers());
+        World {
+            net,
+            today: today.clone(),
+            ana,
+            bia,
+        }
+    }
+
+    fn run(&mut self, ms: u64) {
+        let end = self.net.now() + Duration::from_millis(ms);
+        while self.net.now() < end {
+            let t = self.net.now() + Duration::from_millis(5);
+            self.net.advance_to(t);
+            self.ana.poll(t);
+            self.bia.poll(t);
+        }
+    }
+
+    fn now(&self) -> Duration {
+        self.net.now()
+    }
+
+    fn profile(&mut self, ana: &str, bia: &str) {
+        let now = self.now();
+        self.ana.handle(
+            now,
+            Intent::SetProfile {
+                name: ana.into(),
+                avatar: Some(avatar::solid([200, 30, 30])),
+            },
+        );
+        self.bia.handle(
+            now,
+            Intent::SetProfile {
+                name: bia.into(),
+                avatar: Some(avatar::solid([30, 30, 200])),
+            },
+        );
+    }
+
+    /// Bia knocks on Ana's open Room.
+    fn knock(&mut self) {
+        let now = self.now();
+        let invite = Invite::parse(&self.ana.snapshot().invite().unwrap()).unwrap();
+        self.bia.handle(
+            now,
+            Intent::Join {
+                invite,
+                name: "x".into(),
+            },
+        );
+        self.run(200);
+    }
+
+    /// Ana opens a Room, Bia knocks and is admitted.
+    fn meet(&mut self) {
+        self.ana
+            .handle(self.now(), Intent::CreateRoom { name: "x".into() });
+        self.knock();
+        self.ana.handle(self.now(), Intent::Admit(BIA));
+        self.run(200);
+    }
+}
+
+fn known(s: &Snapshot) -> Vec<KnownPeerView> {
+    s.known.clone()
+}
+
+fn members(s: &Snapshot) -> Vec<String> {
+    let Phase::Room(room) = &s.phase else {
+        panic!("not in a Room: {:?}", s.phase)
+    };
+    room.members.clone()
+}
+
+#[test]
+fn nobody_is_known_before_sharing_a_room() {
+    let mut w = World::new();
+    w.profile("Ana", "Bia");
+    w.ana
+        .handle(w.now(), Intent::CreateRoom { name: "x".into() });
+    w.knock();
+    // Bia is only knocking.
+    assert_eq!(known(&w.ana.snapshot()), []);
+    assert_eq!(known(&w.bia.snapshot()), []);
+}
+
+#[test]
+fn everyone_in_the_room_becomes_a_known_peer_with_profile_and_day() {
+    let mut w = World::new();
+    w.profile("Ana", "Bia");
+    w.meet();
+    let snap = w.ana.snapshot();
+    assert_eq!(
+        known(&snap),
+        [KnownPeerView {
+            id: BIA,
+            name: "Bia".into(),
+            nickname: None,
+            last_seen: 20_000,
+        }]
+    );
+    assert!(snap.avatars.contains_key(&BIA));
+    // And the other way round.
+    assert_eq!(known(&w.bia.snapshot())[0].id, ANA);
+    assert_eq!(known(&w.bia.snapshot())[0].name, "Ana");
+}
+
+#[test]
+fn a_known_peer_stays_after_the_room_ends_with_its_avatar() {
+    let mut w = World::new();
+    w.profile("Ana", "Bia");
+    w.meet();
+    w.bia.handle(w.now(), Intent::Leave);
+    w.ana.handle(w.now(), Intent::Leave);
+    w.run(100);
+    let snap = w.ana.snapshot();
+    assert_eq!(snap.phase, Phase::Home);
+    assert_eq!(known(&snap)[0].name, "Bia");
+    assert!(snap.avatars.contains_key(&BIA));
+}
+
+#[test]
+fn a_newer_profile_overwrites_the_record() {
+    let mut w = World::new();
+    w.profile("Ana", "Bia");
+    w.meet();
+    w.today.store(20_003, Ordering::Relaxed);
+    let now = w.now();
+    w.bia.handle(
+        now,
+        Intent::SetProfile {
+            name: "Beatriz".into(),
+            avatar: None,
+        },
+    );
+    w.run(200);
+    let known = known(&w.ana.snapshot());
+    assert_eq!(known.len(), 1);
+    assert_eq!(known[0].name, "Beatriz");
+    assert_eq!(known[0].last_seen, 20_003);
+}
+
+#[test]
+fn the_cached_name_survives_until_the_peer_is_in_a_room_again() {
+    let mut w = World::new();
+    w.profile("Ana", "Bia");
+    w.meet();
+    w.bia.handle(w.now(), Intent::Leave);
+    w.run(100);
+    w.bia.handle(
+        w.now(),
+        Intent::SetProfile {
+            name: "Beatriz".into(),
+            avatar: None,
+        },
+    );
+    w.knock();
+    let snap = w.ana.snapshot();
+    let Phase::Room(room) = &snap.phase else {
+        panic!("owner left the Room")
+    };
+    // The knock shows the new name; the record still has the old one.
+    assert_eq!(room.requests[0].name, "Beatriz");
+    assert_eq!(known(&snap)[0].name, "Bia");
+}
+
+#[test]
+fn a_nickname_shows_in_the_room_and_never_leaves_the_device() {
+    let mut w = World::new();
+    w.profile("Ana", "Bia");
+    w.meet();
+    w.ana.handle(
+        w.now(),
+        Intent::SetNickname {
+            peer: BIA,
+            nickname: "Bibi".into(),
+        },
+    );
+    w.run(100);
+    assert_eq!(members(&w.ana.snapshot()), ["Ana", "Bibi (Bia)"]);
+    assert_eq!(
+        known(&w.ana.snapshot())[0].nickname.as_deref(),
+        Some("Bibi")
+    );
+    // Bia sees nothing of it.
+    assert_eq!(members(&w.bia.snapshot()), ["Ana", "Bia"]);
+    // A nickname equal to the Profile name adds nothing.
+    w.ana.handle(
+        w.now(),
+        Intent::SetNickname {
+            peer: BIA,
+            nickname: "Bia".into(),
+        },
+    );
+    assert_eq!(members(&w.ana.snapshot()), ["Ana", "Bia"]);
+    // Blank clears it.
+    w.ana.handle(
+        w.now(),
+        Intent::SetNickname {
+            peer: BIA,
+            nickname: "".into(),
+        },
+    );
+    assert_eq!(known(&w.ana.snapshot())[0].nickname, None);
+}
+
+#[test]
+fn forget_deletes_the_record_and_it_stays_gone_while_in_the_room() {
+    let mut w = World::new();
+    w.profile("Ana", "Bia");
+    w.meet();
+    w.ana.handle(w.now(), Intent::Forget(BIA));
+    w.run(100);
+    let snap = w.ana.snapshot();
+    assert_eq!(known(&snap), []);
+    // Meeting again later makes them known again.
+    w.ana.handle(w.now(), Intent::Leave);
+    w.bia.handle(w.now(), Intent::Leave);
+    w.run(100);
+    w.ana
+        .handle(w.now(), Intent::CreateRoom { name: "x".into() });
+    w.knock();
+    w.ana.handle(w.now(), Intent::Admit(BIA));
+    w.run(200);
+    assert_eq!(known(&w.ana.snapshot()).len(), 1);
+}
+
+#[test]
+fn the_snapshot_knows_the_local_peer() {
+    let mut w = World::new();
+    assert_eq!(w.bia.snapshot().local, Some(BIA));
+    w.profile("Ana", "Bia");
+    w.meet();
+    assert_eq!(w.ana.snapshot().local, Some(ANA));
+}
