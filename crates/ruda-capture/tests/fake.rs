@@ -10,6 +10,8 @@ fn ids(cap: &mut FakeCapture, times: &[u64]) -> Vec<Option<u64>> {
         .map(|&t| {
             cap.poll(MS * t as u32).unwrap().map(|f| match f {
                 GpuFrame::Fake { frame_id, .. } => frame_id,
+                #[allow(unreachable_patterns)]
+                _ => panic!("not a fake frame"),
             })
         })
         .collect()

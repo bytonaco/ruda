@@ -23,6 +23,9 @@ pub enum GpuFrame {
     /// No pixels: just enough to trace a frame end to end.
     #[cfg(feature = "fake")]
     Fake { frame_id: u64, capture_ts_us: u64 },
+    /// An NV12 full-range `CVPixelBuffer`.
+    #[cfg(target_os = "macos")]
+    Native(macos::Frame),
 }
 
 /// A running capture of one Source.
