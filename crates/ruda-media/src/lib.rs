@@ -8,6 +8,10 @@
 mod engine;
 mod keyframe;
 #[cfg(target_os = "macos")]
+#[path = "native_macos.rs"]
+mod native;
+#[cfg(target_os = "windows")]
+#[path = "native_windows.rs"]
 mod native;
 mod share;
 mod slot;
@@ -17,7 +21,7 @@ mod viewer;
 pub use engine::FakeBackend;
 pub use engine::{Backend, MediaEngine, MediaEvent, NoMedia, Unavailable};
 pub use keyframe::{KEYFRAME_MERGE, KeyframeGate};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use native::NativeBackend;
 pub use ruda_capture::GpuFrame;
 pub use share::{
@@ -31,9 +35,9 @@ pub use viewer::{
 
 /// The real capture and codecs of this platform; [`NoMedia`] where Rudá
 /// has none yet.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub type PlatformBackend = NativeBackend;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub type PlatformBackend = NoMedia;
 
 /// Media pipeline failures.

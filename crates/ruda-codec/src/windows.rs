@@ -469,7 +469,7 @@ impl MfEncoder {
 
 impl Encoder for MfEncoder {
     fn encode(&mut self, frame: GpuFrame, keyframe: bool) -> Result<EncodedFrame, Error> {
-        #[allow(unreachable_patterns)]
+        #[allow(unreachable_patterns, irrefutable_let_patterns)]
         let GpuFrame::Native(Frame {
             texture,
             frame_id,

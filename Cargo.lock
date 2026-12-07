@@ -6332,6 +6332,8 @@ dependencies = [
  "gpui_platform",
  "i18n-embed",
  "i18n-embed-fl",
+ "image",
+ "raw-window-handle",
  "ruda-capture",
  "ruda-codec",
  "ruda-media",
@@ -6381,6 +6383,7 @@ dependencies = [
  "ruda-proto",
  "ruda-transport",
  "thiserror 2.0.21",
+ "windows 0.62.2",
 ]
 
 [[package]]
