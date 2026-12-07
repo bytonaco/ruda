@@ -131,3 +131,34 @@ fn packing_then_unpacking_round_trips_the_wire() {
     let back = unpack(&key.data).unwrap();
     assert_eq!(p.pack(&back.annexb).unwrap().data, key.data);
 }
+
+/// Four frames from VideoToolbox (macOS), grey levels 60, 180, 180, 120:
+/// an IDR then enhancement, base and enhancement frames. Each payload is
+/// led by its length (4 bytes, big endian).
+const VIDEOTOOLBOX: &[u8] = include_bytes!("fixtures/videotoolbox_320x180.h264");
+
+fn payloads(mut bytes: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    while let Some((len, rest)) = bytes.split_first_chunk::<4>() {
+        let len = u32::from_be_bytes(*len) as usize;
+        out.push(&rest[..len]);
+        bytes = &rest[len..];
+    }
+    out
+}
+
+#[test]
+fn a_macos_share_survives_the_trip_through_annexb() {
+    let mut p = Packetizer::default();
+    let frames = payloads(VIDEOTOOLBOX);
+    assert_eq!(frames.len(), 4);
+    let got: Vec<_> = frames
+        .iter()
+        .map(|payload| {
+            let packed = p.pack(&unpack(payload).unwrap().annexb).unwrap();
+            assert_eq!(&packed.data, payload);
+            (packed.keyframe, packed.layer)
+        })
+        .collect();
+    assert_eq!(got, [(true, 0), (false, 1), (false, 0), (false, 1)]);
+}

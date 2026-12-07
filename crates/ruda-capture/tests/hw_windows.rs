@@ -46,7 +46,7 @@ fn captures_the_primary_monitor_as_nv12_at_the_asked_size() {
         return;
     };
     assert_eq!(frame.texture.format(), DXGI_FORMAT_NV12);
-    assert_eq!(frame.texture.size(), (640, 360));
+    assert_eq!(frame.texture.size, (640, 360));
     assert!(frame.image.is_none());
 }
 

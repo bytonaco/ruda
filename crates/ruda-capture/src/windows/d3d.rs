@@ -5,7 +5,7 @@ use crate::Error;
 use std::any::Any;
 use std::fmt;
 use std::sync::{Arc, OnceLock};
-use windows::Win32::Foundation::{HMODULE, POINT};
+use windows::Win32::Foundation::{HMODULE, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
 };
@@ -139,6 +139,7 @@ impl Device {
         Ok(Texture {
             texture: out.ok_or_else(|| Error::Backend("CreateTexture2D gave no texture".into()))?,
             subresource: 0,
+            size: (w, h),
             keep: None,
         })
     }
@@ -206,6 +207,9 @@ fn primary_adapter() -> Result<(IDXGIAdapter1, DXGI_ADAPTER_DESC1), Error> {
 pub struct Texture {
     pub texture: ID3D11Texture2D,
     pub subresource: u32,
+    /// The picture's size: the top-left of the texture, which a decoder
+    /// may pad (e.g. 1080 lines in a 1088-line texture).
+    pub size: (u32, u32),
     pub keep: Option<Arc<dyn Any + Send + Sync>>,
 }
 
@@ -216,7 +220,8 @@ unsafe impl Send for Texture {}
 unsafe impl Sync for Texture {}
 
 impl Texture {
-    pub fn size(&self) -> (u32, u32) {
+    /// The whole texture's size, padding included.
+    pub fn texture_size(&self) -> (u32, u32) {
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         // SAFETY: a valid texture.
         unsafe { self.texture.GetDesc(&mut desc) };
@@ -242,7 +247,7 @@ impl Eq for Texture {}
 
 impl fmt::Debug for Texture {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let (w, h) = self.size();
+        let (w, h) = self.size;
         write!(
             f,
             "Texture({w}x{h} @ {:p}[{}])",
@@ -350,6 +355,14 @@ impl Converter {
             context.VideoProcessorSetStreamColorSpace1(&processor, 0, from);
             context.VideoProcessorSetOutputColorSpace1(&processor, to);
             context.VideoProcessorSetStreamAutoProcessingMode(&processor, 0, false);
+            // Only the picture: a source texture may be larger.
+            let picture = RECT {
+                left: 0,
+                top: 0,
+                right: input.0 as i32,
+                bottom: input.1 as i32,
+            };
+            context.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&picture));
             context.VideoProcessorSetStreamFrameFormat(
                 &processor,
                 0,
@@ -369,7 +382,8 @@ impl Converter {
         self.input
     }
 
-    /// Converts `src` (slice `slice`) into all of `dst`, scaling to fit.
+    /// Converts the input-size top-left of `src` (slice `slice`) into all
+    /// of `dst`, scaling to fit.
     pub fn blt(
         &self,
         src: &ID3D11Texture2D,
@@ -435,7 +449,7 @@ unsafe impl Send for Readback {}
 
 impl Readback {
     pub fn read(&mut self, device: &Device, frame: &Texture) -> Result<CpuImage, Error> {
-        let size = frame.size();
+        let size = frame.size;
         if self.state.as_ref().is_none_or(|(c, ..)| c.input() != size) {
             let converter = Converter::new(device, size, size, Direction::Nv12ToBgra)?;
             let bgra = device.texture(size, DXGI_FORMAT_B8G8R8A8_UNORM)?;

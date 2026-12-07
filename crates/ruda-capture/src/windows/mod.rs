@@ -137,6 +137,7 @@ impl Pool {
         Ok(Some(Texture {
             texture,
             subresource: 0,
+            size: self.size,
             keep: Some(used),
         }))
     }
