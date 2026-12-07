@@ -5,7 +5,11 @@
 //! it; the view-model methods are what tests assert on.
 
 mod field;
+mod layout;
+mod popout;
 pub mod video;
+
+pub use layout::grid_rows;
 
 use crate::fl;
 use crate::profile;
@@ -13,11 +17,12 @@ use crate::state::{Intent, JoinOutcome, Phase, RoomStore, RoomView, ShareProblem
 use crate::theme;
 use field::TextField;
 use gpui::{
-    AnyElement, App, ClipboardItem, Context, Entity, SharedString, Stateful, Task, Window, div,
-    prelude::*, px,
+    AnyElement, AnyWindowHandle, App, ClipboardItem, Context, Entity, SharedString, Stateful, Task,
+    Window, div, prelude::*, px,
 };
 use ruda_proto::{EndpointId, Invite, ShareId};
 use ruda_room::MAX_MEMBERS;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 use video::Video;
@@ -99,7 +104,17 @@ pub struct RudaApp {
     invite_invalid: bool,
     copied: bool,
     video: Entity<Video>,
+    /// The Share filling the Room window, if any.
+    fullscreen: Option<ShareId>,
+    popouts: BTreeMap<ShareId, PopOut>,
     _ticker: Task<()>,
+}
+
+/// One Share in its own window.
+struct PopOut {
+    /// Known once the window exists.
+    handle: Option<AnyWindowHandle>,
+    keep_on_top: bool,
 }
 
 impl RudaApp {
@@ -124,6 +139,7 @@ impl RudaApp {
             };
             this.video
                 .update(cx, |v, _| v.retain(|id| watched.contains(&id)));
+            this.retain_layout(&watched, cx);
             cx.notify();
         })
         .detach();
@@ -151,6 +167,8 @@ impl RudaApp {
             invite_invalid: false,
             copied: false,
             video,
+            fullscreen: None,
+            popouts: BTreeMap::new(),
             _ticker: ticker,
         }
     }
@@ -239,13 +257,142 @@ impl RudaApp {
         let video = self.video.read(cx);
         room.shares
             .iter()
-            .filter(|s| s.watching)
+            .filter(|s| s.watching && !self.popouts.contains_key(&s.share_id))
             .map(|s| Tile {
                 share_id: s.share_id,
                 name: s.name.clone(),
                 has_frame: video.frame(s.share_id).is_some(),
             })
             .collect()
+    }
+
+    /// The Share filling the Room window.
+    pub fn fullscreen(&self) -> Option<ShareId> {
+        self.fullscreen
+    }
+
+    pub fn enter_fullscreen(&mut self, share_id: ShareId, cx: &mut Context<Self>) {
+        self.fullscreen = Some(share_id);
+        cx.notify();
+    }
+
+    pub fn exit_fullscreen(&mut self, cx: &mut Context<Self>) {
+        self.fullscreen = None;
+        cx.notify();
+    }
+
+    /// Shares showing in their own windows.
+    pub fn popped_out(&self) -> Vec<ShareId> {
+        self.popouts.keys().copied().collect()
+    }
+
+    pub fn keep_on_top(&self, share_id: ShareId) -> bool {
+        self.popouts.get(&share_id).is_some_and(|p| p.keep_on_top)
+    }
+
+    /// Moves a Share from the grid into its own window. The same decoded
+    /// frames feed it; nothing is re-subscribed.
+    pub fn pop_out(&mut self, share_id: ShareId, cx: &mut Context<Self>) {
+        let keep_on_top = self.keep_on_top(share_id);
+        self.open_popout(share_id, keep_on_top, cx);
+    }
+
+    /// Reopens the pop-out window as (not) always above other windows.
+    pub fn set_keep_on_top(&mut self, share_id: ShareId, on: bool, cx: &mut Context<Self>) {
+        if self.popouts.contains_key(&share_id) {
+            self.open_popout(share_id, on, cx);
+        }
+    }
+
+    /// Closes the pop-out and puts the Share back in the grid.
+    pub fn back_to_room(&mut self, share_id: ShareId, cx: &mut Context<Self>) {
+        if let Some(handle) = self.popouts.remove(&share_id).and_then(|p| p.handle) {
+            close_window(handle, cx);
+        }
+        cx.notify();
+    }
+
+    /// Stops receiving a Share. It is then shown nowhere, and the layout
+    /// drops it when the Room state confirms.
+    pub fn stop_watching(&mut self, share_id: ShareId, cx: &mut Context<Self>) {
+        self.send(Intent::Unwatch(share_id), cx);
+    }
+
+    fn open_popout(&mut self, share_id: ShareId, keep_on_top: bool, cx: &mut Context<Self>) {
+        let Some(name) = self.room(cx).and_then(|r| {
+            r.shares
+                .iter()
+                .find(|s| s.share_id == share_id && s.watching)
+                .map(|s| s.name.clone())
+        }) else {
+            return;
+        };
+        let old = self.popouts.remove(&share_id);
+        let app = cx.entity().downgrade();
+        let video = self.video.clone();
+        popout::open(app, video, share_id, name, keep_on_top, cx);
+        self.popouts.insert(
+            share_id,
+            PopOut {
+                handle: None,
+                keep_on_top,
+            },
+        );
+        if let Some(handle) = old.and_then(|o| o.handle) {
+            close_window(handle, cx);
+        }
+        if self.fullscreen == Some(share_id) {
+            self.fullscreen = None;
+        }
+        cx.notify();
+    }
+
+    fn popout_opened(
+        &mut self,
+        share_id: ShareId,
+        window: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        match self.popouts.get_mut(&share_id) {
+            Some(p) if p.handle.is_none() => p.handle = Some(window),
+            // Already closed or replaced before the window came up.
+            _ => close_window(window, cx),
+        }
+    }
+
+    /// The pop-out window went away on its own (the user closed it): the
+    /// Share returns to the grid.
+    fn popout_closed(
+        &mut self,
+        share_id: ShareId,
+        window: AnyWindowHandle,
+        cx: &mut Context<Self>,
+    ) {
+        if self.popouts.get(&share_id).is_some_and(|p| {
+            p.handle
+                .is_some_and(|h| h.window_id() == window.window_id())
+        }) {
+            self.popouts.remove(&share_id);
+            cx.notify();
+        }
+    }
+
+    /// Forgets layout of Shares no longer watched; their pop-outs close.
+    fn retain_layout(&mut self, watched: &[ShareId], cx: &mut Context<Self>) {
+        if self.fullscreen.is_some_and(|id| !watched.contains(&id)) {
+            self.fullscreen = None;
+        }
+        let gone: Vec<ShareId> = self
+            .popouts
+            .keys()
+            .filter(|id| !watched.contains(id))
+            .copied()
+            .collect();
+        for id in gone {
+            if let Some(handle) = self.popouts.remove(&id).and_then(|p| p.handle) {
+                close_window(handle, cx);
+            }
+        }
     }
 
     pub fn waiting_card(&self, cx: &App) -> Option<WaitingCard> {
@@ -390,6 +537,52 @@ impl RudaApp {
                                 .child(fl!("home-invite-invalid")),
                         )
                     }),
+            )
+            .into_any_element()
+    }
+
+    /// One Share filling the whole window, with an Exit control.
+    fn fullscreen_view(
+        &self,
+        share_id: ShareId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let picture = share_picture(self.video.read(cx).frame(share_id));
+        div()
+            .size_full()
+            .relative()
+            .bg(gpui::black())
+            .child(picture)
+            .child(name_chip(&name))
+            .child(
+                div()
+                    .absolute()
+                    .top_2()
+                    .right_2()
+                    .flex()
+                    .gap_1()
+                    .child(
+                        button(
+                            "stop-watching-fullscreen",
+                            fl!("tile-stop-watching"),
+                            Kind::Danger,
+                        )
+                        .bg(theme::elevated())
+                        .debug_selector(|| "stop-watching-fullscreen".into())
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.stop_watching(share_id, cx)),
+                        ),
+                    )
+                    .child(
+                        button(
+                            "exit-fullscreen",
+                            fl!("tile-exit-fullscreen"),
+                            Kind::Primary,
+                        )
+                        .debug_selector(|| "exit-fullscreen".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.exit_fullscreen(cx))),
+                    ),
             )
             .into_any_element()
     }
@@ -580,44 +773,79 @@ impl RudaApp {
                     .debug_selector(move || leave_id.into())
                     .on_click(cx.listener(|this, _, _, cx| this.send(Intent::Leave, cx))),
             );
+        if let Some(share_id) = self.fullscreen
+            && let Some(name) = room
+                .shares
+                .iter()
+                .find(|s| s.share_id == share_id && s.watching)
+                .map(|s| s.name.clone())
+        {
+            return self.fullscreen_view(share_id, name, cx);
+        }
         let tiles = self.tiles(cx);
         let video = self.video.read(cx);
-        let tile_elements: Vec<AnyElement> = tiles
-            .iter()
-            .map(|t| {
-                let picture = match video.frame(t.share_id) {
-                    Some(frame) => video::surface(frame),
-                    None => div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .child(muted(fl!("tile-waiting")))
-                        .into_any_element(),
-                };
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_w(px(240.))
-                    .h_full()
-                    .bg(gpui::black())
-                    .rounded_md()
-                    .overflow_hidden()
-                    .child(picture)
-                    .child(
-                        div()
-                            .absolute()
-                            .bottom_2()
-                            .left_2()
-                            .px_2()
-                            .rounded_sm()
-                            .bg(theme::elevated())
-                            .text_size(theme::small_size())
-                            .child(t.name.clone()),
+        let mut elements = tiles.iter().enumerate().map(|(i, t)| {
+            let share_id = t.share_id;
+            let picture = share_picture(video.frame(share_id));
+            let group = SharedString::from(format!("tile-{i}"));
+            let controls = div()
+                .absolute()
+                .top_2()
+                .right_2()
+                .flex()
+                .gap_1()
+                .child(
+                    button(("fullscreen", i), fl!("tile-fullscreen"), Kind::Ghost)
+                        .bg(theme::elevated())
+                        .debug_selector(move || format!("fullscreen-{i}"))
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.enter_fullscreen(share_id, cx)),
+                        ),
+                )
+                .child(
+                    button(("pop-out", i), fl!("tile-pop-out"), Kind::Ghost)
+                        .bg(theme::elevated())
+                        .debug_selector(move || format!("pop-out-{i}"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.pop_out(share_id, cx))),
+                )
+                .child(
+                    button(
+                        ("stop-watching", i),
+                        fl!("tile-stop-watching"),
+                        Kind::Danger,
                     )
-                    .into_any_element()
-            })
-            .collect();
+                    .bg(theme::elevated())
+                    .debug_selector(move || format!("stop-watching-{i}"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.stop_watching(share_id, cx))),
+                )
+                .opacity(0.)
+                .group_hover(group.clone(), |s| s.opacity(1.));
+            div()
+                .group(group)
+                .relative()
+                .flex_1()
+                .min_w(px(160.))
+                .h_full()
+                .bg(gpui::black())
+                .rounded_md()
+                .overflow_hidden()
+                .child(picture)
+                .child(name_chip(&t.name))
+                .child(controls)
+                .into_any_element()
+        });
+        let mut tile_elements: Vec<AnyElement> = Vec::new();
+        for n in grid_rows(tiles.len()) {
+            let row: Vec<AnyElement> = elements.by_ref().take(n).collect();
+            tile_elements.push(
+                div()
+                    .flex_1()
+                    .flex()
+                    .gap_2()
+                    .children(row)
+                    .into_any_element(),
+            );
+        }
         let bar = self.bottom_bar(cx).unwrap_or(BottomBar {
             sharing: false,
             error: None,
@@ -655,7 +883,13 @@ impl RudaApp {
                 .gap_2()
                 .child(muted(fl!("room-stage-empty")))
         } else {
-            div().flex_1().flex().gap_2().p_2().children(tile_elements)
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_2()
+                .children(tile_elements)
         };
         let stage = div()
             .flex_1()
@@ -728,6 +962,40 @@ impl RudaApp {
             )
             .into_any_element()
     }
+}
+
+/// A Share's picture, or a note while no frame has decoded yet.
+fn share_picture(frame: Option<&ruda_media::GpuFrame>) -> AnyElement {
+    match frame {
+        Some(frame) => video::surface(frame),
+        None => div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(muted(fl!("tile-waiting")))
+            .into_any_element(),
+    }
+}
+
+/// The Sharer's name over a corner of the picture.
+fn name_chip(name: &str) -> gpui::Div {
+    div()
+        .absolute()
+        .bottom_2()
+        .left_2()
+        .px_2()
+        .rounded_sm()
+        .bg(theme::elevated())
+        .text_size(theme::small_size())
+        .child(name.to_string())
+}
+
+fn close_window(handle: AnyWindowHandle, cx: &mut App) {
+    // The window may be mid-update (a click in it asked for this).
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |_, window, _| window.remove_window());
+    });
 }
 
 fn outcome_text(outcome: JoinOutcome) -> (String, String) {
