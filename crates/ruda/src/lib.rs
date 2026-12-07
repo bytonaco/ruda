@@ -9,3 +9,4 @@ pub mod state;
 pub mod theme;
 pub mod ui;
 pub mod update;
+pub mod update_policy;
