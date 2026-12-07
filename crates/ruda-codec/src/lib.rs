@@ -55,6 +55,14 @@ pub struct EncodedFrame {
 pub trait Encoder: Send {
     /// Encodes one frame; `keyframe` forces an IDR.
     fn encode(&mut self, frame: GpuFrame, keyframe: bool) -> Result<EncodedFrame, Error>;
+
+    /// Changes the average bitrate from the next frame on, without an IDR
+    /// or a change of fps or resolution. Encoders without the knob keep
+    /// their opening bitrate.
+    fn set_bitrate(&mut self, bps: u32) -> Result<(), Error> {
+        let _ = bps;
+        Ok(())
+    }
 }
 
 pub trait Decoder: Send {

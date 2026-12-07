@@ -543,6 +543,22 @@ impl Encoder for MfEncoder {
             }
         }
     }
+
+    /// CBR's mean bitrate, which MF encoders take while streaming.
+    fn set_bitrate(&mut self, bps: u32) -> Result<(), Error> {
+        if bps == self.config.bitrate_bps {
+            return Ok(());
+        }
+        if !set(
+            &self.api,
+            &CODECAPI_AVEncCommonMeanBitRate,
+            VARIANT::from(bps),
+        ) {
+            return Err(Error::Backend("encoder refused the new bitrate".into()));
+        }
+        self.config.bitrate_bps = bps;
+        Ok(())
+    }
 }
 
 impl Drop for MfEncoder {

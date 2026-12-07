@@ -12,7 +12,7 @@ use ruda_proto::{
 use ruda_room::{
     Command, JoinEvent, JoinState, Joiner, OwnerConfig, OwnerEvent, OwnerRoom, Remote,
 };
-use ruda_transport::iroh::{ALPN, IrohConnection, IrohTransport};
+use ruda_transport::iroh::{ALPN, IrohConnection, IrohTransport, quic_config};
 use ruda_transport::{CloseReason, Connection, Path, Priority, Transport};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
@@ -40,6 +40,7 @@ fn builder(relay: &Relay) -> iroh::endpoint::Builder {
         .relay_mode(RelayMode::Custom(relay.map.clone()))
         .ca_tls_config(CaTlsConfig::insecure_skip_verify())
         .portmapper_config(PortmapperConfig::Disabled)
+        .transport_config(quic_config())
 }
 
 async fn transport(relay: &Relay) -> IrohTransport {
@@ -341,6 +342,25 @@ async fn speaks_only_the_ruda_alpn() {
     let conn = other.connect(addr, ALPN).await.unwrap();
     assert_eq!(conn.alpn(), b"ruda");
     wait("accept", || b.accept()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn connections_use_bbrv3_congestion_control() {
+    let relay = relay().await;
+    let mut b = transport(&relay).await;
+    let a = builder(&relay).bind().await.unwrap();
+    let to = ruda_transport::iroh::endpoint_id(b.local_id()).unwrap();
+    let addr = iroh::EndpointAddr::new(to).with_relay_url(relay.url.clone());
+    let conn = a.connect(addr, ALPN).await.unwrap();
+    wait("accept", || b.accept()).await;
+    let cc = conn
+        .congestion_state(iroh::endpoint::PathId::ZERO)
+        .expect("the first path");
+    assert!(
+        cc.into_any()
+            .downcast::<noq_proto::congestion::Bbr3>()
+            .is_ok()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

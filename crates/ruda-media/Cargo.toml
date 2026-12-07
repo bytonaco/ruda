@@ -25,6 +25,7 @@ thiserror.workspace = true
 ruda-media = { path = ".", features = ["fake"] }
 ruda-capture = { workspace = true, features = ["fake"] }
 ruda-codec = { workspace = true, features = ["fake"] }
+proptest.workspace = true
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
 windows.workspace = true

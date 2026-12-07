@@ -450,6 +450,28 @@ impl Encoder for VtEncoder {
             .recv_timeout(ENCODE_TIMEOUT)
             .map_err(|_| Error::Backend("encoder stalled".into()))?
     }
+
+    fn set_bitrate(&mut self, bps: u32) -> Result<(), Error> {
+        if bps == self.config.bitrate_bps {
+            return Ok(());
+        }
+        let value = cf::num_i32(bps.min(i32::MAX as u32) as i32);
+        // SAFETY: a valid session, a process-wide key and a number we own.
+        let st = unsafe {
+            let st = VTSessionSetProperty(
+                self.session,
+                kVTCompressionPropertyKey_AverageBitRate,
+                value,
+            );
+            cf::release(&[value]);
+            st
+        };
+        if st != 0 {
+            return Err(backend("set bitrate", st));
+        }
+        self.config.bitrate_bps = bps;
+        Ok(())
+    }
 }
 
 impl Drop for VtEncoder {

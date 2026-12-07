@@ -25,15 +25,25 @@ pub fn preset_fps(preset: Preset) -> u32 {
     }
 }
 
+/// Target bitrate of a Quality Preset, in bits per second.
+pub fn preset_bitrate(preset: Preset) -> u32 {
+    match preset {
+        Preset::Smooth => 8_000_000,
+        Preset::Balanced | Preset::Custom => 5_000_000,
+        Preset::Light => 1_500_000,
+    }
+}
+
 /// Encoder settings of a Quality Preset for a Source of `source` pixels:
 /// fitted into the preset's box (2560x1440 for 1440p, turned for portrait
 /// Sources), aspect kept, never upscaled, sides even.
 pub fn encode_config(preset: Preset, source: (u32, u32)) -> EncodeConfig {
-    let (long, short, bitrate_bps) = match preset {
-        Preset::Smooth => (1920, 1080, 8_000_000),
-        Preset::Balanced | Preset::Custom => (2560, 1440, 5_000_000),
-        Preset::Light => (1280, 720, 1_500_000),
+    let (long, short) = match preset {
+        Preset::Smooth => (1920, 1080),
+        Preset::Balanced | Preset::Custom => (2560, 1440),
+        Preset::Light => (1280, 720),
     };
+    let bitrate_bps = preset_bitrate(preset);
     let (w, h) = (u64::from(source.0.max(2)), u64::from(source.1.max(2)));
     let (box_w, box_h) = if w >= h { (long, short) } else { (short, long) };
     // Scale by the tighter side, never above 1.
@@ -61,6 +71,10 @@ struct Fanout {
     removed_wait: Duration,
     /// Called after each encode, so a sender can go at once.
     on_encoded: Option<Notify>,
+    /// Encoder bitrate the rate control asks for.
+    bitrate: u32,
+    /// Set when `bitrate` changed and the encoder has not been told yet.
+    bitrate_changed: bool,
 }
 
 /// A callback from a pipeline thread.
@@ -100,6 +114,21 @@ impl ShareHandle {
     /// Calls `notify` on the encode thread after every encoded frame.
     pub fn on_encoded(&self, notify: Notify) {
         self.lock().on_encoded = Some(notify);
+    }
+
+    /// Asks the encoder for `bps` from its next frame on. Only quality
+    /// changes: fps, resolution and keyframes stay as they are.
+    pub fn set_bitrate(&self, bps: u32) {
+        let mut f = self.lock();
+        if f.bitrate != bps {
+            f.bitrate = bps;
+            f.bitrate_changed = true;
+        }
+    }
+
+    /// The encoder bitrate in force, in bits per second.
+    pub fn bitrate(&self) -> u32 {
+        self.lock().bitrate
     }
 
     pub fn request_keyframe(&self) {
@@ -148,7 +177,15 @@ struct EncodeStage<E> {
 
 impl<E: Encoder> EncodeStage<E> {
     fn encode(&mut self, frame: GpuFrame, now: Duration) -> Result<(), Error> {
-        let keyframe = self.handle.lock().gate.take(now);
+        let (keyframe, bitrate) = {
+            let mut f = self.handle.lock();
+            let bitrate = std::mem::take(&mut f.bitrate_changed).then_some(f.bitrate);
+            (f.gate.take(now), bitrate)
+        };
+        if let Some(bps) = bitrate {
+            // A refused change keeps the old bitrate; the Share goes on.
+            let _ = self.encoder.set_bitrate(bps);
+        }
         let encoded = match self.encoder.encode(frame, keyframe) {
             Ok(encoded) => Arc::new(encoded),
             Err(CodecError::FrameDropped) => {
@@ -206,6 +243,8 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
                 viewers: BTreeMap::new(),
                 removed_wait: Duration::ZERO,
                 on_encoded: None,
+                bitrate: preset_bitrate(preset),
+                bitrate_changed: false,
             })),
             captured: captured.clone(),
         };
