@@ -289,7 +289,10 @@ impl Member {
                         CloseCode::DroppedAfterGrace => MemberStatus::Disconnected,
                         code => MemberStatus::Ended(code),
                     };
-                    self.quit(status, CloseCode::Leave);
+                    // The Room Owner tells the mesh, which closes our links.
+                    self.out = Some(status);
+                    self.links.clear();
+                    self.held.clear();
                 }
                 _ => {
                     self.links.remove(&from);
