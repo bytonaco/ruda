@@ -28,6 +28,8 @@ pub struct Snapshot {
     pub phase: Phase,
     /// The transport could not start.
     pub offline: Option<String>,
+    /// "<name> uses Rudá X.Y · update", after a version refusal on either side.
+    pub notice: Option<String>,
 }
 
 impl Snapshot {

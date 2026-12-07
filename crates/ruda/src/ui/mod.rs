@@ -277,7 +277,12 @@ impl RudaApp {
                 }))
                 .child(back(fl!("waiting-cancel"), "cancel-join", cx)),
             WaitingCard::Ended(outcome) => {
-                let (head, body) = outcome_text(outcome);
+                let (head, mut body) = outcome_text(outcome);
+                if outcome == JoinOutcome::Incompatible
+                    && let Some(notice) = self.store.read(cx).snapshot().notice.clone()
+                {
+                    body = notice;
+                }
                 card.child(title(head)).child(muted(body)).child(back(
                     fl!("join-back"),
                     "dismiss-join",
@@ -362,7 +367,13 @@ impl RudaApp {
             .flex()
             .items_center()
             .justify_center()
-            .child(muted(fl!("room-stage-empty")));
+            .flex_col()
+            .gap_2()
+            .child(muted(fl!("room-stage-empty")))
+            .when_some(
+                self.store.read(cx).snapshot().notice.clone(),
+                |d, notice| d.child(div().text_color(theme::danger()).child(notice)),
+            );
         let cards = self
             .admission_cards(cx)
             .into_iter()

@@ -11,10 +11,10 @@ use crate::identity::DeviceIdentity;
 use crate::{CloseReason, Connection, Error, FrameId, Path, PeerId, Priority, Stats, Transport};
 use ::iroh::address_lookup::AddrFilter;
 use ::iroh::endpoint::{
-    ConnectionError, PortmapperConfig, RecvStream, SendStream, VarInt, presets,
+    ConnectionError, PortmapperConfig, ReadToEndError, RecvStream, SendStream, VarInt, presets,
 };
 use ::iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, TransportAddr};
-use ruda_proto::CloseCode;
+use ruda_proto::{CloseCode, MAX_VIDEO_FRAME, RecvLimits, Verdict};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -24,8 +24,6 @@ use tokio::sync::{mpsc, oneshot, watch};
 /// The one ALPN Rudá speaks.
 pub const ALPN: &[u8] = b"ruda";
 
-/// Largest frame a Peer accepts.
-const MAX_FRAME: usize = 64 << 20;
 /// How long a closing side waits for its control bytes to be acknowledged.
 const CLOSE_FLUSH: Duration = Duration::from_secs(2);
 /// How long a closed connection waits for control bytes still being read.
@@ -210,6 +208,8 @@ struct Shared {
     /// Cancels a frame still in flight.
     in_flight: HashMap<FrameId, oneshot::Sender<()>>,
     next_frame: u64,
+    /// Receive-limit accounting for this connection.
+    limits: RecvLimits,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -363,21 +363,54 @@ async fn read_control(mut recv: RecvStream, shared: Arc<Mutex<Shared>>) {
     lock(&shared).control_done = true;
 }
 
+/// Applies a receive-limit verdict: `Close` shuts the connection. Returns
+/// whether the item may be kept.
+fn enforce(verdict: Verdict, conn: &::iroh::endpoint::Connection, shared: &Mutex<Shared>) -> bool {
+    match verdict {
+        Verdict::Accept => true,
+        Verdict::Drop => false,
+        Verdict::Close(code) => {
+            lock(shared).closed.get_or_insert(CloseReason::Closed(code));
+            conn.close(VarInt::from_u32(code.code()), b"");
+            false
+        }
+    }
+}
+
 async fn read_frames(conn: ::iroh::endpoint::Connection, shared: Arc<Mutex<Shared>>) {
     while let Ok(mut recv) = conn.accept_uni().await {
-        let shared = shared.clone();
+        let verdict = lock(&shared).limits.stream_opened();
+        if !enforce(verdict, &conn, &shared) {
+            let _ = recv.stop(VarInt::from_u32(0));
+            continue;
+        }
+        let (conn, shared) = (conn.clone(), shared.clone());
         tokio::spawn(async move {
             // A reset frame fails here and is dropped.
-            if let Ok(bytes) = recv.read_to_end(MAX_FRAME).await {
-                lock(&shared).frames.push_back(bytes);
-            }
+            let verdict = match recv.read_to_end(MAX_VIDEO_FRAME).await {
+                Ok(bytes) => {
+                    let mut s = lock(&shared);
+                    let verdict = s.limits.check_stream(&bytes);
+                    if verdict == Verdict::Accept {
+                        s.frames.push_back(bytes);
+                    }
+                    verdict
+                }
+                Err(ReadToEndError::TooLong) => lock(&shared).limits.stream_overflow(),
+                Err(_) => Verdict::Accept,
+            };
+            lock(&shared).limits.stream_finished();
+            enforce(verdict, &conn, &shared);
         });
     }
 }
 
 async fn read_datagrams(conn: ::iroh::endpoint::Connection, shared: Arc<Mutex<Shared>>) {
     while let Ok(d) = conn.read_datagram().await {
-        lock(&shared).datagrams.push_back(d.to_vec());
+        let verdict = lock(&shared).limits.check_datagram(d.len());
+        if enforce(verdict, &conn, &shared) {
+            lock(&shared).datagrams.push_back(d.to_vec());
+        }
     }
 }
 

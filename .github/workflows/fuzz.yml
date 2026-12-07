@@ -1,0 +1,29 @@
+name: fuzz
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  # Short nightly run of every `ruda-proto` decoder target (docs/protocol.md).
+  proto:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [control_frames, video_frame, invite, recv_limits, varint]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/ruda-proto/fuzz
+      - uses: taiki-e/install-action@cargo-fuzz
+      - run: cargo fuzz run ${{ matrix.target }} -- -max_total_time=120
+        working-directory: crates/ruda-proto
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: fuzz-crash-${{ matrix.target }}
+          path: crates/ruda-proto/fuzz/artifacts

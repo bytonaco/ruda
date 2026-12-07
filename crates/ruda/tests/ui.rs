@@ -31,6 +31,7 @@ fn open(cx: &mut TestAppContext, phase: Phase) -> Harness<'_> {
         store.set_snapshot(Snapshot {
             phase,
             offline: None,
+            notice: None,
         });
         store
     });
@@ -119,6 +120,7 @@ fn admission_cards_follow_the_room_state(cx: &mut TestAppContext) {
         s.set_snapshot(Snapshot {
             phase: owner_room(vec![request(BIA, "Bia", 100), request(CAIO, "Caio", 120)]),
             offline: None,
+            notice: None,
         });
         cx.notify();
     });
@@ -215,6 +217,7 @@ fn admitted_joiner_leaves_the_waiting_card(cx: &mut TestAppContext) {
                 requests: vec![],
             }),
             offline: None,
+            notice: None,
         });
         cx.notify();
     });

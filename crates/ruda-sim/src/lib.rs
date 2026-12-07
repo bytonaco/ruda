@@ -105,6 +105,8 @@ struct Peer {
     requests: BTreeSet<EndpointId>,
     /// Every Peer the Room Owner was ever asked about.
     asked: BTreeSet<EndpointId>,
+    /// "uses Rudá X.Y · update" notices shown to the Room Owner.
+    notices: Vec<String>,
     shares: Shares,
     media: MediaEngine<FakeBackend>,
     /// Roster epoch last given to `shares`.
@@ -181,6 +183,7 @@ impl Sim {
             knock: None,
             requests: BTreeSet::new(),
             asked: BTreeSet::new(),
+            notices: Vec::new(),
             shares: Shares::new(id),
             media: MediaEngine::new(FakeBackend),
             members_epoch: 0,
@@ -268,6 +271,11 @@ impl Sim {
     /// Whether the Room Owner was ever asked about `peer`.
     pub fn was_asked(&self, owner: PeerIx, peer: PeerIx) -> bool {
         self.peers[owner].asked.contains(&self.peers[peer].id)
+    }
+
+    /// Incompatible-version notices the Room Owner has been shown.
+    pub fn notices(&self, owner: PeerIx) -> &[String] {
+        &self.peers[owner].notices
     }
 
     pub fn join_state(&self, joiner: PeerIx) -> &JoinState {
@@ -604,6 +612,11 @@ impl Sim {
                 Command::DropRequest { peer: p } => {
                     peer.requests.remove(&p);
                 }
+                Command::NotifyIncompatible {
+                    name, app_version, ..
+                } => peer
+                    .notices
+                    .push(ruda_proto::update_notice(&name, &app_version)),
                 Command::Media(cmd) => apply_media(peer, cmd),
             }
         }

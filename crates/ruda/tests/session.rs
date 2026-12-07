@@ -3,12 +3,17 @@
 
 use ruda::session::Session;
 use ruda::state::{Intent, JoinOutcome, Phase};
-use ruda_proto::{EndpointId, Invite};
+use ruda_proto::{
+    Caps, CloseCode, ControlMessage, EndpointId, FrameDecoder, Hello, HelloKind, Incompatible,
+    Invite, InviteToken, Profile, ProtoVersion, RoomId, encode_frame,
+};
 use ruda_transport::mem::{MemEndpoint, MemNetwork};
+use ruda_transport::{CloseReason, Connection, Transport};
 use std::time::Duration;
 
 const ANA: EndpointId = EndpointId([1; 32]);
 const BIA: EndpointId = EndpointId([2; 32]);
+const CAIO: EndpointId = EndpointId([3; 32]);
 
 struct World {
     net: MemNetwork,
@@ -149,6 +154,85 @@ fn cancelled_knock_returns_home_and_drops_request() {
         panic!("owner left the Room")
     };
     assert!(room.requests.is_empty());
+}
+
+#[test]
+fn owner_is_told_which_newer_version_knocked() {
+    let mut w = world();
+    w.ana
+        .handle(w.now(), Intent::CreateRoom { name: "Ana".into() });
+    let invite = Invite::parse(&w.ana.snapshot().invite().unwrap()).unwrap();
+    // A Peer from the future knocks with protocol major 2.
+    let mut future = w.net.endpoint(CAIO);
+    let mut conn = future
+        .connect(ANA, &invite.relay_url)
+        .expect("owner is on the network");
+    let hello = ControlMessage::Hello(Hello {
+        proto: ProtoVersion { major: 2, minor: 0 },
+        app_version: "2.0.1".into(),
+        caps: Caps::empty(),
+        room_id: invite.room_id,
+        kind: HelloKind::Knock {
+            invite_token: invite.token,
+            profile: Profile {
+                name: "Caio".into(),
+            },
+        },
+    });
+    conn.send_control(&encode_frame(&hello)).unwrap();
+    w.run(200);
+
+    assert_eq!(
+        w.ana.snapshot().notice.as_deref(),
+        Some("Caio uses Rudá 2.0 · update")
+    );
+    let mut dec = FrameDecoder::default();
+    while let Some(b) = conn.recv_control() {
+        dec.push(&b);
+    }
+    assert!(matches!(
+        dec.next_message(),
+        Ok(Some(ControlMessage::Incompatible(_)))
+    ));
+    assert_eq!(
+        conn.close_reason(),
+        Some(CloseReason::Closed(CloseCode::ProtocolIncompatible))
+    );
+}
+
+#[test]
+fn joiner_is_told_which_newer_version_refused_it() {
+    let mut w = world();
+    let mut future = w.net.endpoint(CAIO);
+    let invite = Invite {
+        owner: CAIO,
+        relay_url: MemNetwork::relay_url_of(CAIO),
+        room_id: RoomId([5; 16]),
+        token: InviteToken([6; 16]),
+    };
+    w.bia.handle(
+        w.now(),
+        Intent::Join {
+            invite,
+            name: "Bia".into(),
+        },
+    );
+    w.run(100);
+    let mut conn = future.accept().expect("the joiner dialled");
+    conn.send_control(&encode_frame(&ControlMessage::Incompatible(Incompatible {
+        proto: ProtoVersion { major: 2, minor: 0 },
+        app_version: "2.0.1".into(),
+    })))
+    .unwrap();
+    conn.close(CloseCode::ProtocolIncompatible);
+    w.run(100);
+
+    let snap = w.bia.snapshot();
+    assert_eq!(snap.phase, Phase::JoinEnded(JoinOutcome::Incompatible));
+    assert_eq!(
+        snap.notice.as_deref(),
+        Some("The Room Owner uses Rudá 2.0 · update")
+    );
 }
 
 #[test]
