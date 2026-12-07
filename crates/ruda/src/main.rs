@@ -12,6 +12,8 @@ use ruda::session::Session;
 use ruda::state::{Intent, RoomStore, Snapshot};
 use ruda::ui::RudaApp;
 use ruda::ui::video::Video;
+use ruda::update::{self, Updater};
+use ruda::update_policy::Trigger;
 use ruda_capture as _;
 use ruda_codec as _;
 use ruda_media::{GpuFrame, MediaEngine, PlatformBackend, Slot};
@@ -80,8 +82,12 @@ fn main() -> Result<()> {
             let avatar = profile_path.as_deref().and_then(profile::load_avatar);
             store.read(cx).send(Intent::SetProfile { name, avatar });
         }
+        let updater = Updater::start(update::settings_path(), origin);
+        cx.set_global(updater.clone());
         let quit_store = store.clone();
         cx.on_app_quit(move |cx| {
+            // A downloaded update applies once the app has exited.
+            updater.apply(Trigger::Quit);
             quit_store.read(cx).send(Intent::Leave);
             cx.background_executor().timer(QUIT_GRACE)
         })
