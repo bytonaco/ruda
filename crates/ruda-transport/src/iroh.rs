@@ -11,7 +11,8 @@ use crate::identity::DeviceIdentity;
 use crate::{CloseReason, Connection, Error, FrameId, Path, PeerId, Priority, Stats, Transport};
 use ::iroh::address_lookup::AddrFilter;
 use ::iroh::endpoint::{
-    ConnectionError, PortmapperConfig, ReadToEndError, RecvStream, SendStream, VarInt, presets,
+    ConnectionError, IdleTimeout, PortmapperConfig, QuicTransportConfig, ReadToEndError,
+    RecvStream, SendStream, VarInt, presets,
 };
 use ::iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, TransportAddr};
 use ruda_proto::{CloseCode, MAX_VIDEO_FRAME, RecvLimits, Verdict};
@@ -84,7 +85,14 @@ pub fn endpoint_builder(
     } else {
         PortmapperConfig::Disabled
     };
+    let quic = QuicTransportConfig::builder()
+        .keep_alive_interval(crate::KEEP_ALIVE)
+        .max_idle_timeout(Some(
+            IdleTimeout::try_from(crate::IDLE_TIMEOUT).expect("10 s fits a QUIC varint"),
+        ))
+        .build();
     Endpoint::builder(presets::N0)
+        .transport_config(quic)
         .secret_key(identity.secret_key().clone())
         .alpns(vec![ALPN.to_vec()])
         .addr_filter(AddrFilter::relay_only())
