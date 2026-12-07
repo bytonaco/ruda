@@ -14,8 +14,8 @@ const SHARE: ShareId = ShareId(1);
 #[test]
 #[ignore = "hw: needs Screen Recording permission and hardware H.264"]
 fn main_display_reaches_a_viewer_as_420f_at_the_preset_size() {
-    if !ScreenCapture::has_permission() {
-        eprintln!("skipped: no Screen Recording permission for this process");
+    if let Err(e) = ScreenCapture::probe() {
+        eprintln!("skipped: {e}");
         return;
     }
     let start = Instant::now();

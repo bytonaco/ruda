@@ -285,6 +285,19 @@ impl ScreenCapture {
         objc2_core_graphics::CGPreflightScreenCaptureAccess()
     }
 
+    /// Why capture cannot run now, if it cannot: no permission, or no
+    /// Display to capture (e.g. while the screen is locked).
+    pub fn probe() -> Result<(), Error> {
+        if !Self::has_permission() {
+            return Err(Error::Backend("no Screen Recording permission".into()));
+        }
+        // SAFETY: a plain property read.
+        if unsafe { shareable_content()?.displays() }.count() == 0 {
+            return Err(Error::Backend("no Display to capture".into()));
+        }
+        Ok(())
+    }
+
     /// The main Display's size in pixels.
     pub fn main_display_size() -> Result<(u32, u32), Error> {
         let id = objc2_core_graphics::CGMainDisplayID();

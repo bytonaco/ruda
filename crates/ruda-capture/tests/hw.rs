@@ -7,11 +7,13 @@ use ruda_capture::{Capture, GpuFrame};
 use std::time::{Duration, Instant};
 
 fn probe() -> bool {
-    if !ScreenCapture::has_permission() {
-        eprintln!("skipped: no Screen Recording permission for this process");
-        return false;
+    match ScreenCapture::probe() {
+        Ok(()) => true,
+        Err(e) => {
+            eprintln!("skipped: {e}");
+            false
+        }
     }
-    true
 }
 
 /// Polls until a frame arrives or 3 s pass.
