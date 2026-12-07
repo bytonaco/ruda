@@ -432,6 +432,26 @@ impl<T: Transport, B: Backend> Session<T, B> {
                     self.media.engine.receive(now, &bytes);
                 }
             }
+            while let Some(bytes) = conn.recv_datagram() {
+                self.media.engine.receive_datagram(now, *id, &bytes);
+            }
+            self.media.engine.link_stats(now, *id, conn.stats());
+        }
+        let sharers: BTreeMap<ShareId, EndpointId> = self
+            .media
+            .shares
+            .as_ref()
+            .map(|s| {
+                s.shares()
+                    .into_iter()
+                    .map(|(sharer, state)| (state.share_id, sharer))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (share_id, bytes) in self.media.engine.poll_feedback(now) {
+            if let Some((conn, _)) = sharers.get(&share_id).and_then(|s| self.links.get_mut(s)) {
+                let _ = conn.send_datagram(bytes);
+            }
         }
         if let Err(e) = self.media.engine.step(now) {
             self.media.error = Some(problem(&e));

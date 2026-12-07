@@ -4,6 +4,7 @@ mod avatar;
 mod close;
 mod compat;
 mod control;
+mod datagram;
 mod frame;
 mod ids;
 mod invite;
@@ -21,6 +22,10 @@ pub use control::{
     Admitted, Caps, Codec, ControlMessage, Hello, HelloKind, Incompatible, KeyframeReason, PROTO,
     PauseReason, Preset, Profile, ProtoVersion, Roster, RosterEntry, ShareState, ShareStatus,
     Welcome,
+};
+pub use datagram::{
+    DATAGRAM_AUDIO, DATAGRAM_FEEDBACK, DATAGRAM_PING, DATAGRAM_PONG, Feedback, FrameReport,
+    MAX_FEEDBACK_FRAMES, decode_feedback, encode_feedback,
 };
 pub use frame::{FrameDecoder, FrameError, MAX_CONTROL_MESSAGE, encode_frame};
 pub use ids::{EndpointId, InviteToken, RoomId, ShareId};

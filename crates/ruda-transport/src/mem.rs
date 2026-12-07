@@ -221,6 +221,11 @@ impl MemNetwork {
         }
     }
 
+    /// The link between `a` and `b`.
+    pub fn link(&self, a: PeerId, b: PeerId) -> LinkConfig {
+        self.0.borrow().link(a, b)
+    }
+
     /// Sets the link between `a` and `b`; it applies to traffic sent from now on.
     pub fn set_link(&self, a: PeerId, b: PeerId, link: LinkConfig) {
         self.0.borrow_mut().links.insert((a.min(b), a.max(b)), link);
