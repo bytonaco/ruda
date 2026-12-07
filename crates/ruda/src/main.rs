@@ -5,6 +5,7 @@
 use anyhow::Result;
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use ruda::fl;
+use ruda::link;
 // Wired in by later tickets (Shares).
 use ruda::profile;
 use ruda::session::Session;
@@ -35,6 +36,8 @@ fn banner() -> String {
 }
 
 fn main() -> Result<()> {
+    // Velopack install/update/uninstall hooks run here and exit.
+    ruda::update::run_hooks();
     // Lets CI smoke-test the binary without opening a window.
     if std::env::args().any(|a| a == "--version") {
         println!("{}", banner());
@@ -52,7 +55,18 @@ fn main() -> Result<()> {
 
     let profile_path = profile::default_path();
     let name = profile_path.as_deref().and_then(profile::load);
-    gpui_platform::application().run(move |cx: &mut App| {
+    // `ruda://` links: launch args now, open-URL events (macOS) while running.
+    let (link_tx, link_rx) = unbounded_channel::<String>();
+    if let Some(link) = link::invite_from_args(std::env::args().skip(1)) {
+        let _ = link_tx.send(link);
+    }
+    let app = gpui_platform::application();
+    app.on_open_urls(move |urls| {
+        if let Some(link) = link::invite_from_args(urls) {
+            let _ = link_tx.send(link);
+        }
+    });
+    app.run(move |cx: &mut App| {
         let store = cx.new(|_| RoomStore::new(move || origin.elapsed(), intent_tx));
         feed(&store, snapshot_rx, cx);
         let quit_store = store.clone();
@@ -63,7 +77,7 @@ fn main() -> Result<()> {
         .detach();
 
         let bounds = Bounds::centered(None, size(px(960.), px(640.)), cx);
-        cx.open_window(
+        let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(720.), px(480.))),
@@ -74,8 +88,8 @@ fn main() -> Result<()> {
                 ..Default::default()
             },
             move |_, cx| cx.new(|cx| RudaApp::new(store, name, profile_path, cx)),
-        )
-        .detach_and_log_err(cx);
+        );
+        route_links(window, link_rx, cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -85,6 +99,30 @@ fn main() -> Result<()> {
         cx.activate(true);
     });
     Ok(())
+}
+
+/// Puts each opened `ruda://` link in the window's join field.
+fn route_links(
+    window: gpui::Task<Result<gpui::WindowHandle<RudaApp>>>,
+    mut rx: UnboundedReceiver<String>,
+    cx: &mut App,
+) {
+    cx.spawn(async move |cx| {
+        let window = match window.await {
+            Ok(window) => window,
+            Err(e) => {
+                eprintln!("could not open the window: {e}");
+                return;
+            }
+        };
+        while let Some(link) = rx.recv().await {
+            let _ = window.update(cx, |app, window, cx| {
+                app.open_link(&link, cx);
+                window.activate_window();
+            });
+        }
+    })
+    .detach();
 }
 
 /// Moves each driver snapshot into the store, on the main thread.

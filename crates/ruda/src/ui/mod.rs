@@ -129,6 +129,18 @@ impl RudaApp {
         Some(fl!("room-name", owner = owner.as_str()))
     }
 
+    /// A `ruda://` link was opened: put it in the join field, ready to Join.
+    pub fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
+        self.invite_field
+            .update(cx, |f, cx| f.set_text(url.trim().to_string(), cx));
+        self.invite_invalid = false;
+        cx.notify();
+    }
+
+    pub fn invite_text(&self, cx: &App) -> String {
+        self.invite_field.read(cx).text().to_string()
+    }
+
     fn send(&self, intent: Intent, cx: &App) {
         self.store.read(cx).send(intent);
     }

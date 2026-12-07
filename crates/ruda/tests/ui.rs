@@ -223,3 +223,23 @@ fn admitted_joiner_leaves_the_waiting_card(cx: &mut TestAppContext) {
     });
     assert_eq!(h.waiting_card(), None);
 }
+
+#[gpui::test]
+fn opening_a_link_fills_the_invite_field_on_the_home_screen(cx: &mut TestAppContext) {
+    let h = open(cx, Phase::Home);
+    h.app
+        .update(h.cx, |app, cx| app.open_link("ruda://join/abc", cx));
+    let text = h.app.read_with(h.cx, |app, cx| app.invite_text(cx));
+    assert_eq!(text, "ruda://join/abc");
+}
+
+#[gpui::test]
+fn a_second_link_replaces_the_first(cx: &mut TestAppContext) {
+    let h = open(cx, Phase::Home);
+    h.app
+        .update(h.cx, |app, cx| app.open_link("ruda://join/abc", cx));
+    h.app
+        .update(h.cx, |app, cx| app.open_link("ruda://join/def", cx));
+    let text = h.app.read_with(h.cx, |app, cx| app.invite_text(cx));
+    assert_eq!(text, "ruda://join/def");
+}
