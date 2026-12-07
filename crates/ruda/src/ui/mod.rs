@@ -444,6 +444,8 @@ impl RudaApp {
         } else {
             ("leave-room", fl!("room-leave"))
         };
+        let owner = room.owner;
+        let ids = room.member_ids.clone();
         let person = |name: &str| {
             div()
                 .flex()
@@ -477,6 +479,18 @@ impl RudaApp {
                         )
                         .child(div().flex_1().child(row.name.clone()))
                         .when(i == 0, |d| d.child(muted(fl!("room-owner"))))
+                        .when(owner && i > 0 && ids.get(i).is_some(), |d| {
+                            let target = ids.get(i).copied();
+                            d.child(
+                                button(("remove", i), fl!("room-remove"), Kind::Ghost)
+                                    .debug_selector(move || format!("remove-{i}"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Some(id) = target {
+                                            this.send(Intent::Remove(id), cx)
+                                        }
+                                    })),
+                            )
+                        })
                         .when_some(row.watch, |d, toggle| {
                             let (label, kind, intent) = if toggle.watching {
                                 (
@@ -534,6 +548,16 @@ impl RudaApp {
                     .debug_selector(|| "copy-invite".into())
                     .on_click(cx.listener(|this, _, _, cx| this.copy_invite(cx))),
             )
+            .when(room.owner, |d| {
+                d.child(
+                    button("reset-invite", fl!("room-reset-invite"), Kind::Ghost)
+                        .debug_selector(|| "reset-invite".into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.copied = false;
+                            this.send(Intent::ResetInvite, cx)
+                        })),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -553,6 +577,7 @@ impl RudaApp {
             .child(div().flex_1())
             .child(
                 button(leave_id, leave_label, Kind::Danger)
+                    .debug_selector(move || leave_id.into())
                     .on_click(cx.listener(|this, _, _, cx| this.send(Intent::Leave, cx))),
             );
         let tiles = self.tiles(cx);
@@ -713,6 +738,8 @@ fn outcome_text(outcome: JoinOutcome) -> (String, String) {
         JoinOutcome::Unreachable => (fl!("join-unreachable"), fl!("join-unreachable-body")),
         JoinOutcome::Incompatible => (fl!("join-incompatible"), fl!("join-incompatible-body")),
         JoinOutcome::RoomEnded => (fl!("join-room-ended"), fl!("join-room-ended-body")),
+        JoinOutcome::Removed => (fl!("join-removed"), fl!("join-removed-body")),
+        JoinOutcome::Refused => (fl!("join-refused"), fl!("join-refused-body")),
     }
 }
 

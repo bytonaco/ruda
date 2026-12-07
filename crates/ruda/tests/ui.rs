@@ -50,6 +50,7 @@ fn owner_room(requests: Vec<JoinRequest>) -> Phase {
     Phase::Room(RoomView {
         owner: true,
         members: vec!["Ana".into()],
+        member_ids: vec![EndpointId([1; 32])],
         invite: "ruda://join/abc".into(),
         requests,
         ..Default::default()
@@ -147,6 +148,7 @@ fn joiner_sees_no_admission_cards(cx: &mut TestAppContext) {
         Phase::Room(RoomView {
             owner: false,
             members: vec!["Ana".into(), "Bia".into()],
+            member_ids: vec![EndpointId([1; 32]), EndpointId([2; 32])],
             invite: "ruda://join/abc".into(),
             requests: vec![],
             ..Default::default()
@@ -215,6 +217,7 @@ fn admitted_joiner_leaves_the_waiting_card(cx: &mut TestAppContext) {
             phase: Phase::Room(RoomView {
                 owner: false,
                 members: vec!["Ana".into(), "Bia".into()],
+                member_ids: vec![EndpointId([1; 32]), EndpointId([2; 32])],
                 invite: "ruda://join/abc".into(),
                 requests: vec![],
                 ..Default::default()
@@ -234,6 +237,11 @@ fn sidebar_lists_members_count_and_waiting_requests(cx: &mut TestAppContext) {
         Phase::Room(RoomView {
             owner: true,
             members: vec!["Ana".into(), "Bia".into(), "Caio".into()],
+            member_ids: vec![
+                EndpointId([1; 32]),
+                EndpointId([2; 32]),
+                EndpointId([3; 32]),
+            ],
             invite: "ruda://join/abc".into(),
             requests: vec![request(EndpointId([4; 32]), "Duda", 100)],
             ..Default::default()
@@ -257,6 +265,7 @@ fn member_sidebar_has_no_waiting_section(cx: &mut TestAppContext) {
         Phase::Room(RoomView {
             owner: false,
             members: vec!["Ana".into(), "Bia".into()],
+            member_ids: vec![EndpointId([1; 32]), EndpointId([2; 32])],
             invite: "ruda://join/abc".into(),
             requests: vec![],
             ..Default::default()
@@ -285,4 +294,54 @@ fn a_second_link_replaces_the_first(cx: &mut TestAppContext) {
         .update(h.cx, |app, cx| app.open_link("ruda://join/def", cx));
     let text = h.app.read_with(h.cx, |app, cx| app.invite_text(cx));
     assert_eq!(text, "ruda://join/def");
+}
+
+#[gpui::test]
+fn owner_removes_a_member_and_resets_the_invite(cx: &mut TestAppContext) {
+    let mut h = open(
+        cx,
+        Phase::Room(RoomView {
+            owner: true,
+            members: vec!["Ana".into(), "Bia".into()],
+            member_ids: vec![EndpointId([1; 32]), BIA],
+            invite: "ruda://join/abc".into(),
+            requests: vec![],
+            ..Default::default()
+        }),
+    );
+    h.click("remove-1");
+    h.click("reset-invite");
+    h.click("end-room");
+    assert_eq!(
+        h.sent(),
+        [Intent::Remove(BIA), Intent::ResetInvite, Intent::Leave]
+    );
+}
+
+#[gpui::test]
+fn a_member_has_no_owner_controls(cx: &mut TestAppContext) {
+    let mut h = open(
+        cx,
+        Phase::Room(RoomView {
+            owner: false,
+            members: vec!["Ana".into(), "Bia".into()],
+            member_ids: vec![EndpointId([1; 32]), BIA],
+            invite: "ruda://join/abc".into(),
+            requests: vec![],
+            ..Default::default()
+        }),
+    );
+    h.cx.run_until_parked();
+    assert!(h.cx.debug_bounds("remove-1").is_none());
+    assert!(h.cx.debug_bounds("reset-invite").is_none());
+    h.click("leave-room");
+    assert_eq!(h.sent(), [Intent::Leave]);
+}
+
+#[gpui::test]
+fn removed_and_refused_have_their_own_end_cards(cx: &mut TestAppContext) {
+    for outcome in [JoinOutcome::Removed, JoinOutcome::Refused] {
+        let mut h = open(cx, Phase::JoinEnded(outcome));
+        assert_eq!(h.waiting_card(), Some(WaitingCard::Ended(outcome)));
+    }
 }

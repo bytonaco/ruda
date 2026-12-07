@@ -120,7 +120,6 @@ impl<T: Transport, B: Backend> Session<T, B> {
 
     /// Adds what the Room's Shares look like from here.
     fn with_shares(&self, mut view: RoomView) -> RoomView {
-        view.member_ids = self.member_ids();
         view.local = Some(self.transport.local_id());
         view.sharing = self.media.engine.share().is_some();
         view.share_error = self.media.error.clone();
@@ -151,6 +150,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
             Role::Owner(room) => Phase::Room(RoomView {
                 owner: true,
                 members: room.members().iter().map(|m| m.name.clone()).collect(),
+                member_ids: room.members().iter().map(|m| m.endpoint_id).collect(),
                 invite: room.invite().to_link(),
                 requests: self.requests.clone(),
                 ..Default::default()
@@ -170,6 +170,12 @@ impl<T: Transport, B: Backend> Session<T, B> {
                         .iter()
                         .map(|m| m.name.clone())
                         .collect(),
+                    member_ids: member
+                        .roster()
+                        .members
+                        .iter()
+                        .map(|m| m.endpoint_id)
+                        .collect(),
                     invite: invite.clone(),
                     requests: Vec::new(),
                     ..Default::default()
@@ -177,6 +183,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 (None, JoinState::Admitted(roster)) => Phase::Room(RoomView {
                     owner: false,
                     members: roster.members.iter().map(|m| m.name.clone()).collect(),
+                    member_ids: roster.members.iter().map(|m| m.endpoint_id).collect(),
                     invite: invite.clone(),
                     requests: Vec::new(),
                     ..Default::default()
@@ -228,6 +235,11 @@ impl<T: Transport, B: Backend> Session<T, B> {
             }
             Intent::Admit(id) => self.owner_event(now, OwnerEvent::Admit(id)),
             Intent::Deny(id) => self.owner_event(now, OwnerEvent::Decline(id)),
+            Intent::Remove(id) => self.owner_event(now, OwnerEvent::Remove(id)),
+            Intent::ResetInvite => {
+                let token = InviteToken((self.entropy)());
+                self.owner_event(now, OwnerEvent::ResetInvite(token));
+            }
             Intent::Leave => self.leave(),
             Intent::ShareScreen => {
                 self.sync_members();
@@ -371,9 +383,15 @@ impl<T: Transport, B: Backend> Session<T, B> {
     /// Ends whatever this Peer is doing and returns Home.
     fn leave(&mut self) {
         let code = match &mut self.role {
-            Role::Owner(_) => CloseCode::RoomEnded,
-            Role::Joiner { joiner, .. } => {
-                joiner.handle(JoinEvent::Cancel);
+            Role::Owner(room) => {
+                room.handle(Duration::ZERO, OwnerEvent::EndRoom);
+                CloseCode::RoomEnded
+            }
+            Role::Joiner { joiner, member, .. } => {
+                match member {
+                    Some(member) => member.handle(MemberEvent::Leave),
+                    None => joiner.handle(JoinEvent::Cancel),
+                }
                 CloseCode::Leave
             }
             Role::Idle | Role::Ended(_) => CloseCode::Leave,
@@ -456,6 +474,12 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 self.on_closed(now, id, None);
             } else if let Some(reason) = closed {
                 self.links.remove(&id);
+                if let (Role::Owner(room), CloseReason::Closed(CloseCode::Leave)) =
+                    (&mut self.role, &reason)
+                {
+                    room.handle(now, OwnerEvent::Left(id));
+                    continue;
+                }
                 let code = match reason {
                     CloseReason::Closed(code) => Some(code),
                     CloseReason::Lost => None,
@@ -539,7 +563,10 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 let admitted = matches!(joiner.state(), JoinState::Admitted(_));
                 joiner.handle(JoinEvent::Closed { from, code });
                 let outcome = if admitted {
-                    JoinOutcome::RoomEnded
+                    match code {
+                        Some(CloseCode::Removed) => JoinOutcome::Removed,
+                        _ => JoinOutcome::RoomEnded,
+                    }
                 } else {
                     match joiner.state() {
                         JoinState::Ended(end) => outcome(end),
@@ -550,6 +577,14 @@ impl<T: Transport, B: Backend> Session<T, B> {
                     && let Some(theirs) = joiner.incompatible()
                 {
                     self.notice = Some(update_notice("The Room Owner", &theirs.app_version));
+                }
+                // The Room is over for this Peer: let go of the mesh too.
+                if let Some(member) = member {
+                    member.handle(MemberEvent::Leave);
+                }
+                self.flush();
+                for (_, (mut conn, _)) in std::mem::take(&mut self.links) {
+                    conn.close(CloseCode::Leave);
                 }
                 self.role = Role::Ended(outcome);
             }
@@ -629,13 +664,7 @@ fn problem(e: &ruda_media::Error) -> ShareProblem {
 
 fn outcome(end: &JoinEnd) -> JoinOutcome {
     match end {
-        JoinEnd::Closed(CloseCode::Declined) => JoinOutcome::Declined,
-        JoinEnd::Closed(CloseCode::RoomFull) => JoinOutcome::RoomFull,
-        JoinEnd::Closed(CloseCode::AdmissionTimeout) => JoinOutcome::TimedOut,
-        JoinEnd::Closed(CloseCode::ProtocolIncompatible) => JoinOutcome::Incompatible,
-        JoinEnd::Closed(CloseCode::RoomEnded) => JoinOutcome::RoomEnded,
-        JoinEnd::Closed(_) | JoinEnd::ConnectionLost | JoinEnd::Cancelled => {
-            JoinOutcome::Unreachable
-        }
+        JoinEnd::Closed(code) => JoinOutcome::from_close(*code),
+        JoinEnd::ConnectionLost | JoinEnd::Cancelled => JoinOutcome::Unreachable,
     }
 }
