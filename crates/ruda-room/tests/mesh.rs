@@ -329,10 +329,17 @@ fn mesh_hello_before_admission_is_answered_once_admitted() {
     let mut m = j.take_member(ME).expect("admitted");
     assert_eq!(
         drain(&mut m),
-        [Command::Send {
-            to: peer(1),
-            msg: welcome()
-        }]
+        [
+            Command::Send {
+                to: peer(1),
+                msg: welcome()
+            },
+            Command::Send {
+                to: peer(1),
+                msg: ControlMessage::Profile(Profile { name: "Me".into() }),
+            },
+            Command::SendAvatar { to: peer(1) },
+        ]
     );
     assert_eq!(m.connected(), [peer(1)]);
 }

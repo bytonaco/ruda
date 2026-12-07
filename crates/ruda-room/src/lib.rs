@@ -36,6 +36,9 @@ pub enum Command {
     Connect { to: EndpointId, relay_url: String },
     /// Send a control message on the connection to `to`.
     Send { to: EndpointId, msg: ControlMessage },
+    /// Send this Peer's avatar, if it has one, to `to` on its own uni
+    /// stream. The Room keeps no image bytes: the driver does.
+    SendAvatar { to: EndpointId },
     /// Close the connection to `to`.
     Close { to: EndpointId, code: CloseCode },
     /// Show the Room Owner a join request.

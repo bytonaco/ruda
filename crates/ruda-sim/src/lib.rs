@@ -729,6 +729,8 @@ impl Sim {
                 } => peer
                     .notices
                     .push(ruda_proto::update_notice(&name, &app_version)),
+                // Avatars are the driver's: the simulation has no images.
+                Command::SendAvatar { .. } => {}
                 Command::Media(cmd) => apply_media(peer, cmd),
             }
         }

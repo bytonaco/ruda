@@ -1,7 +1,7 @@
 use crate::{Command, MAX_MEMBERS, Member, MemberConfig, MemberEvent};
 use ruda_proto::{
     Caps, CloseCode, ControlMessage, EndpointId, Hello, HelloKind, Incompatible, Invite, PROTO,
-    Profile, RoomId, Roster,
+    Profile, RoomId, Roster, normalize_name,
 };
 use std::collections::VecDeque;
 
@@ -48,12 +48,14 @@ pub struct Joiner {
     /// Hellos from other Peers before admission, for the Member to answer.
     early: Vec<(EndpointId, Hello)>,
     member_taken: bool,
+    profile: Profile,
     commands: VecDeque<Command>,
     incompatible: Option<Incompatible>,
 }
 
 impl Joiner {
-    pub fn new(invite: Invite, profile: Profile, app_version: String, caps: Caps) -> Self {
+    pub fn new(invite: Invite, mut profile: Profile, app_version: String, caps: Caps) -> Self {
+        profile.name = normalize_name(&profile.name);
         let owner = invite.owner;
         let room_id = invite.room_id;
         let hello = Hello {
@@ -63,7 +65,7 @@ impl Joiner {
             room_id: invite.room_id,
             kind: HelloKind::Knock {
                 invite_token: invite.token,
-                profile,
+                profile: profile.clone(),
             },
         };
         Joiner {
@@ -74,6 +76,7 @@ impl Joiner {
             state: JoinState::Knocking,
             early: Vec::new(),
             member_taken: false,
+            profile,
             incompatible: None,
             commands: VecDeque::from([
                 Command::Connect {
@@ -120,6 +123,7 @@ impl Joiner {
             caps: self.caps,
         };
         let mut member = Member::new(config, roster.clone());
+        member.set_profile(self.profile.clone());
         for (from, hello) in self.early.drain(..) {
             member.handle(MemberEvent::Received {
                 from,
@@ -153,7 +157,12 @@ impl Joiner {
                 self.early.retain(|(id, _)| *id != from);
             }
             JoinEvent::Received { msg, .. } => match msg {
-                ControlMessage::Welcome(_) => self.state = JoinState::Waiting,
+                ControlMessage::Welcome(_) => {
+                    self.state = JoinState::Waiting;
+                    // The knock carried the name; the avatar follows.
+                    self.commands
+                        .push_back(Command::SendAvatar { to: self.owner });
+                }
                 ControlMessage::Admitted(a) => self.state = JoinState::Admitted(a.roster),
                 ControlMessage::Incompatible(i) => self.incompatible = Some(i),
                 _ => {}

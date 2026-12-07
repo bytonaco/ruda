@@ -62,6 +62,23 @@ impl Video {
     }
 }
 
+/// Keeps a Rudá window out of every screen capture, Shares included
+/// (macOS leaves Rudá out through its capture filter instead).
+#[cfg(target_os = "windows")]
+pub fn exclude_from_capture(window: &gpui::Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    // The trait's handle, not GPUI's own `Window::window_handle`.
+    if let Ok(handle) = HasWindowHandle::window_handle(window)
+        && let RawWindowHandle::Win32(win32) = handle.as_raw()
+        && let Err(e) = ruda_capture::windows::exclude_window(win32.hwnd.get())
+    {
+        eprintln!("could not exclude the window from capture: {e}");
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn exclude_from_capture(_: &gpui::Window) {}
+
 /// Frees a replaced frame's image from GPUI's sprite atlas.
 fn free(shown: Option<Shown>, cx: &mut App) {
     if let Some(image) = shown.and_then(|s| s.image) {

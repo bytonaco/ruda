@@ -75,6 +75,11 @@ fn main() -> Result<()> {
     app.run(move |cx: &mut App| {
         let store = cx.new(|_| RoomStore::new(move || origin.elapsed(), intent_tx));
         feed(&store, snapshot_rx, cx);
+        // The saved Profile goes to the driver before any Room exists.
+        if let Some(name) = name.clone() {
+            let avatar = profile_path.as_deref().and_then(profile::load_avatar);
+            store.read(cx).send(Intent::SetProfile { name, avatar });
+        }
         let quit_store = store.clone();
         cx.on_app_quit(move |cx| {
             quit_store.read(cx).send(Intent::Leave);
@@ -97,7 +102,7 @@ fn main() -> Result<()> {
                 ..Default::default()
             },
             move |window, cx| {
-                exclude_from_capture(window);
+                ruda::ui::video::exclude_from_capture(window);
                 let app = cx.new(|cx| RudaApp::new(store, name, profile_path, cx));
                 show_frames(app.read(cx).video(), frame_rx, origin, cx);
                 app
@@ -114,22 +119,6 @@ fn main() -> Result<()> {
     });
     Ok(())
 }
-
-/// Keeps a Rudá window out of every screen capture, Shares included
-/// (macOS leaves Rudá out through its capture filter instead).
-#[cfg(target_os = "windows")]
-fn exclude_from_capture(window: &gpui::Window) {
-    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-    if let Ok(handle) = window.window_handle()
-        && let RawWindowHandle::Win32(win32) = handle.as_raw()
-        && let Err(e) = ruda_capture::windows::exclude_window(win32.hwnd.get())
-    {
-        eprintln!("could not exclude the window from capture: {e}");
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-fn exclude_from_capture(_: &gpui::Window) {}
 
 /// Puts each opened `ruda://` link in the window's join field.
 fn route_links(
