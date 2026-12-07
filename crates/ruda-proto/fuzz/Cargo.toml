@@ -50,6 +50,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "avatar"
+path = "fuzz_targets/avatar.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "feedback"
 path = "fuzz_targets/feedback.rs"
 test = false

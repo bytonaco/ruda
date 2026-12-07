@@ -1,5 +1,6 @@
 //! Wire types shared by every layer.
 
+mod avatar;
 mod close;
 mod compat;
 mod control;
@@ -9,8 +10,12 @@ mod ids;
 mod invite;
 mod limits;
 mod media;
+mod name;
 pub mod varint;
 
+pub use avatar::{
+    AVATAR_SIZE, AvatarError, MAX_AVATAR_JPEG, decode_avatar_stream, encode_avatar_stream,
+};
 pub use close::CloseCode;
 pub use compat::{Compat, negotiate, update_notice};
 pub use control::{
@@ -33,3 +38,4 @@ pub use media::{
     FrameFlags, MediaError, STREAM_AVATAR, STREAM_VIDEO_FRAME, VIDEO_HEADER_LEN, VideoFrameHeader,
     decode_video_frame, encode_video_frame,
 };
+pub use name::{MAX_NAME_GRAPHEMES, initials, normalize_name};
