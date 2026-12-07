@@ -1,10 +1,10 @@
 //! A Member joining the full mesh from the Room Owner's roster.
 
 use ruda_proto::{
-    Caps, CloseCode, ControlMessage, EndpointId, Hello, HelloKind, InviteToken, PROTO, Profile,
-    ProtoVersion, RoomId, Roster, RosterEntry, Welcome,
+    Admitted, Caps, CloseCode, ControlMessage, EndpointId, Hello, HelloKind, Invite, InviteToken,
+    PROTO, Profile, ProtoVersion, RoomId, Roster, RosterEntry, Welcome,
 };
-use ruda_room::{Command, Member, MemberConfig, MemberEvent};
+use ruda_room::{Command, JoinEvent, Joiner, Member, MemberConfig, MemberEvent};
 
 const OWNER: EndpointId = EndpointId([0xf0; 32]);
 const ME: EndpointId = EndpointId([5; 32]);
@@ -277,6 +277,64 @@ fn closed_link_is_no_longer_connected() {
     m.handle(from(peer(9), welcome()));
     m.handle(MemberEvent::Closed { from: peer(9) });
     assert!(m.connected().is_empty());
+}
+
+fn joiner() -> Joiner {
+    let mut j = Joiner::new(
+        Invite {
+            owner: OWNER,
+            relay_url: "mem://relay".into(),
+            room_id: ROOM,
+            token: InviteToken([2; 16]),
+        },
+        Profile { name: "Me".into() },
+        "0.1.0".into(),
+        Caps::empty(),
+    );
+    while j.poll_command().is_some() {}
+    j
+}
+
+#[test]
+fn joiner_becomes_a_member_once_admitted() {
+    let mut j = joiner();
+    assert!(j.take_member(ME).is_none(), "not admitted yet");
+    let admitted = roster(2, &[OWNER, ME, peer(9)]);
+    j.handle(JoinEvent::Received {
+        from: OWNER,
+        msg: ControlMessage::Admitted(Admitted {
+            roster: admitted.clone(),
+        }),
+    });
+    let mut m = j.take_member(ME).expect("admitted");
+    assert_eq!(m.roster(), &admitted);
+    assert_eq!(dials(&drain(&mut m)), [peer(9)]);
+    assert!(j.take_member(ME).is_none(), "only once");
+}
+
+#[test]
+fn mesh_hello_before_admission_is_answered_once_admitted() {
+    // A Member may get the new roster and dial before `Admitted` lands.
+    let mut j = joiner();
+    j.handle(JoinEvent::Received {
+        from: peer(1),
+        msg: ControlMessage::Hello(mesh_hello(2)),
+    });
+    j.handle(JoinEvent::Received {
+        from: OWNER,
+        msg: ControlMessage::Admitted(Admitted {
+            roster: roster(2, &[OWNER, peer(1), ME]),
+        }),
+    });
+    let mut m = j.take_member(ME).expect("admitted");
+    assert_eq!(
+        drain(&mut m),
+        [Command::Send {
+            to: peer(1),
+            msg: welcome()
+        }]
+    );
+    assert_eq!(m.connected(), [peer(1)]);
 }
 
 #[test]
