@@ -4,7 +4,7 @@ use gpui::{AppContext, Entity, Modifiers, TestAppContext, VisualTestContext};
 use ruda::state::{
     Intent, JoinOutcome, JoinRequest, Joining, Phase, RoomStore, RoomView, Snapshot,
 };
-use ruda::ui::{AdmissionCard, RudaApp, WaitingCard};
+use ruda::ui::{AdmissionCard, RudaApp, Sidebar, WaitingCard};
 use ruda_proto::EndpointId;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -219,4 +219,42 @@ fn admitted_joiner_leaves_the_waiting_card(cx: &mut TestAppContext) {
         cx.notify();
     });
     assert_eq!(h.waiting_card(), None);
+}
+
+#[gpui::test]
+fn sidebar_lists_members_count_and_waiting_requests(cx: &mut TestAppContext) {
+    let h = open(
+        cx,
+        Phase::Room(RoomView {
+            owner: true,
+            members: vec!["Ana".into(), "Bia".into(), "Caio".into()],
+            invite: "ruda://join/abc".into(),
+            requests: vec![request(EndpointId([4; 32]), "Duda", 100)],
+        }),
+    );
+    let sidebar = h.app.read_with(h.cx, |app, cx| app.sidebar(cx));
+    assert_eq!(
+        sidebar,
+        Some(Sidebar {
+            members: vec!["Ana".into(), "Bia".into(), "Caio".into()],
+            count: "3/8".into(),
+            waiting: vec!["Duda".into()],
+        })
+    );
+}
+
+#[gpui::test]
+fn member_sidebar_has_no_waiting_section(cx: &mut TestAppContext) {
+    let h = open(
+        cx,
+        Phase::Room(RoomView {
+            owner: false,
+            members: vec!["Ana".into(), "Bia".into()],
+            invite: "ruda://join/abc".into(),
+            requests: vec![],
+        }),
+    );
+    let sidebar = h.app.read_with(h.cx, |app, cx| app.sidebar(cx)).unwrap();
+    assert_eq!(sidebar.count, "2/8");
+    assert!(sidebar.waiting.is_empty());
 }

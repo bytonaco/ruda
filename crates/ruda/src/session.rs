@@ -25,7 +25,7 @@ enum Role {
     Idle,
     Owner(Box<OwnerRoom>),
     Joiner {
-        joiner: Joiner,
+        joiner: Box<Joiner>,
         /// Keeps the mesh once admitted.
         member: Option<Box<Member>>,
         owner: EndpointId,
@@ -121,7 +121,7 @@ impl<T: Transport> Session<T> {
                 let joiner =
                     Joiner::new(invite, Profile { name }, APP_VERSION.into(), Caps::empty());
                 self.role = Role::Joiner {
-                    joiner,
+                    joiner: Box::new(joiner),
                     member: None,
                     owner,
                     invite: text,
