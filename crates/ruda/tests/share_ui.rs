@@ -4,6 +4,7 @@
 use gpui::{AppContext, Entity, Modifiers, TestAppContext, VisualTestContext};
 use ruda::state::{Intent, Phase, RoomStore, RoomView, ShareProblem, ShareView, Snapshot};
 use ruda::ui::{BottomBar, MemberRow, RudaApp, Tile, WatchToggle};
+use ruda_media::Tile as MediaTile;
 use ruda_proto::{EndpointId, ShareId};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -33,6 +34,7 @@ fn room(sharing: bool, watching: bool, error: Option<ShareProblem>) -> RoomView 
             sharer: BIA,
             name: "Bia".into(),
             watching,
+            stall: MediaTile::Live,
         }],
         share_error: error,
         ..Default::default()
@@ -142,6 +144,7 @@ fn the_stage_shows_one_tile_per_watched_share(cx: &mut TestAppContext) {
             share_id: SHARE,
             name: "Bia".into(),
             has_frame: false,
+            stall: MediaTile::Live,
         }]
     );
 }
@@ -207,4 +210,32 @@ fn the_report_holds_peer_paths_and_glass_to_glass_and_nothing_secret(cx: &mut Te
     assert!(report.contains("Bia: 40 ms"), "{report}");
     // The invite grants entry to the Room: it never goes in a report.
     assert!(!report.contains("ruda://join"), "{report}");
+}
+
+fn stalled(stall: MediaTile) -> RoomView {
+    let mut view = room(false, true, None);
+    view.shares[0].stall = stall;
+    view
+}
+
+#[gpui::test]
+fn a_gap_freezes_the_tile_without_a_note(cx: &mut TestAppContext) {
+    let mut h = open(cx, stalled(MediaTile::Frozen));
+    let tile = &h.tiles()[0];
+    assert_eq!(tile.stall, MediaTile::Frozen);
+    assert!(tile.stall.audio_muted() && !tile.stall.dimmed());
+    h.cx.run_until_parked();
+    assert!(h.cx.debug_bounds("tile-reconnecting-0").is_none());
+}
+
+#[gpui::test]
+fn a_second_without_frames_dims_the_tile_and_says_reconnecting(cx: &mut TestAppContext) {
+    let mut h = open(cx, stalled(MediaTile::Reconnecting));
+    assert_eq!(h.tiles()[0].stall, MediaTile::Reconnecting);
+    assert_eq!(
+        h.app.read_with(h.cx, |app, cx| app.tile_note(0, cx)),
+        Some("Reconnecting…".to_string())
+    );
+    h.cx.run_until_parked();
+    assert!(h.cx.debug_bounds("tile-reconnecting-0").is_some());
 }

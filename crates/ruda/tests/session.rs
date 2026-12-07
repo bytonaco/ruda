@@ -2,7 +2,7 @@
 //! snapshots out.
 
 use ruda::session::Session;
-use ruda::state::{Intent, JoinOutcome, Phase};
+use ruda::state::{Intent, JoinOutcome, MemberLink, Phase};
 use ruda_proto::{
     Caps, CloseCode, ControlMessage, EndpointId, FrameDecoder, Hello, HelloKind, Incompatible,
     Invite, InviteToken, Profile, ProtoVersion, RoomId, encode_frame,
@@ -410,4 +410,38 @@ fn nothing_is_measured_outside_a_room() {
     let mut w = world();
     w.run(3000);
     assert!(w.ana.snapshot().diagnostics.is_empty());
+}
+
+#[test]
+fn a_member_drop_within_grace_is_silent_on_both_sides() {
+    let mut w = admitted();
+    w.net.set_down(ANA, BIA, true);
+    w.run(11_000);
+    let room = room_of(&w.ana);
+    assert_eq!(room.members, ["Ana", "Bia"]);
+    assert_eq!(room.links, [MemberLink::Ok, MemberLink::Reconnecting]);
+    assert!(room_of(&w.bia).owner_away.is_some());
+    w.net.set_down(ANA, BIA, false);
+    w.run(6_000);
+    assert_eq!(room_of(&w.ana).links, [MemberLink::Ok, MemberLink::Ok]);
+    assert_eq!(room_of(&w.bia).owner_away, None);
+    assert_eq!(w.bia.linked(), [ANA]);
+}
+
+#[test]
+fn after_grace_the_member_is_disconnected_and_rejoin_knocks_again() {
+    let mut w = admitted();
+    w.net.set_down(ANA, BIA, true);
+    w.run(41_000);
+    assert_eq!(room_of(&w.ana).members, ["Ana"]);
+    assert_eq!(
+        w.bia.snapshot().phase,
+        Phase::JoinEnded(JoinOutcome::Disconnected)
+    );
+    w.net.set_down(ANA, BIA, false);
+    w.bia.handle(w.now(), Intent::Rejoin);
+    w.run(100);
+    let room = room_of(&w.ana);
+    assert_eq!(room.requests.len(), 1);
+    assert_eq!(room.requests[0].peer, BIA);
 }

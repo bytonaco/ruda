@@ -22,7 +22,7 @@ use crate::fl;
 use crate::logging::{self, LogLevel};
 use crate::peers::{display_name, format_date};
 use crate::profile;
-use crate::state::{Intent, JoinOutcome, Phase, RoomStore, RoomView, ShareProblem};
+use crate::state::{Intent, JoinOutcome, MemberLink, Phase, RoomStore, RoomView, ShareProblem};
 use crate::theme;
 use crate::update::Updater;
 use crate::update_policy::Trigger;
@@ -134,6 +134,8 @@ pub struct Tile {
     pub name: String,
     /// A decoded frame is ready to draw.
     pub has_frame: bool,
+    /// Frozen on the last frame, or dimmed and reconnecting.
+    pub stall: ruda_media::Tile,
 }
 
 /// `m:ss` left, rounded up so it reads 0:00 only once time is up.
@@ -485,8 +487,15 @@ impl RudaApp {
                 share_id: s.share_id,
                 name: s.name.clone(),
                 has_frame: video.frame(s.share_id).is_some(),
+                stall: s.stall,
             })
             .collect()
+    }
+
+    /// The note over tile `i`: "Reconnecting…" once it has dimmed.
+    pub fn tile_note(&self, i: usize, cx: &App) -> Option<String> {
+        let tile = self.tiles(cx).into_iter().nth(i)?;
+        tile.stall.dimmed().then(|| fl!("tile-reconnecting"))
     }
 
     /// The Share filling the Room window.
@@ -616,6 +625,36 @@ impl RudaApp {
                 close_window(handle, cx);
             }
         }
+    }
+
+    /// Each Members row's link note, Room Owner first: `None` when fine.
+    pub fn member_links(&self, cx: &App) -> Vec<Option<String>> {
+        let Some(room) = self.room(cx) else {
+            return Vec::new();
+        };
+        room.members
+            .iter()
+            .enumerate()
+            .map(
+                |(i, name)| match room.links.get(i).copied().unwrap_or_default() {
+                    MemberLink::Ok => None,
+                    MemberLink::Reconnecting => Some(fl!("room-member-reconnecting")),
+                    MemberLink::CantReach => Some(fl!("room-cant-reach", name = name.as_str())),
+                },
+            )
+            .collect()
+    }
+
+    /// The Room-wide notice while links are down: the Room Owner's
+    /// countdown, or this Member reconnecting.
+    pub fn room_banner(&self, cx: &App) -> Option<String> {
+        let now = self.store.read(cx).now();
+        let room = self.room(cx)?;
+        if let Some(ends_at) = room.owner_away {
+            let time = countdown(ends_at.saturating_sub(now));
+            return Some(fl!("room-owner-away", time = time));
+        }
+        room.reconnecting.then(|| fl!("room-reconnecting"))
     }
 
     pub fn waiting_card(&self, cx: &App) -> Option<WaitingCard> {
@@ -980,11 +1019,19 @@ impl RudaApp {
                 {
                     body = notice;
                 }
-                card.child(title(head)).child(muted(body)).child(back(
-                    fl!("join-back"),
-                    "dismiss-join",
-                    cx,
-                ))
+                let actions = back(fl!("join-back"), "dismiss-join", cx).when(
+                    outcome == JoinOutcome::Disconnected,
+                    |d| {
+                        d.gap_2().child(
+                            button("rejoin", fl!("join-rejoin"), Kind::Primary)
+                                .debug_selector(|| "rejoin".into())
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.send(Intent::Rejoin, cx)),
+                                ),
+                        )
+                    },
+                );
+                card.child(title(head)).child(muted(body)).child(actions)
             }
         }
         .into_any_element()
@@ -1018,6 +1065,7 @@ impl RudaApp {
                 .child(avatar_view(name, id, jpeg.map(|a| &a[..]), 24.))
                 .child(div().flex_1().child(shown_name(name)))
         };
+        let notes = self.member_links(cx);
         let members =
             self.member_rows(cx)
                 .into_iter()
@@ -1042,6 +1090,9 @@ impl RudaApp {
                             ),
                         ))
                         .child(div().flex_1().child(shown_name(&row.name)))
+                        .when_some(notes.get(i).cloned().flatten(), |d, note| {
+                            d.child(muted(note))
+                        })
                         .when(i == 0, |d| d.child(muted(fl!("room-owner"))))
                         .when(owner && i > 0 && ids.get(i).is_some(), |d| {
                             let target = ids.get(i).copied();
@@ -1158,7 +1209,22 @@ impl RudaApp {
         let video = self.video.read(cx);
         let mut elements = tiles.iter().enumerate().map(|(i, t)| {
             let share_id = t.share_id;
-            let picture = share_picture(video.picture(share_id));
+            // A stalled tile keeps its last frame: nothing new reaches the slot.
+            let dimmed = t.stall.dimmed();
+            let picture = div()
+                .size_full()
+                .when(dimmed, |d| d.opacity(0.4))
+                .child(share_picture(video.picture(share_id)));
+            let note = dimmed.then(|| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .debug_selector(move || format!("tile-reconnecting-{i}"))
+                    .child(fl!("tile-reconnecting"))
+            });
             let group = SharedString::from(format!("tile-{i}"));
             let controls = div()
                 .absolute()
@@ -1202,6 +1268,7 @@ impl RudaApp {
                 .rounded_md()
                 .overflow_hidden()
                 .child(picture)
+                .children(note)
                 .child(name_chip(&t.name))
                 .child(controls)
                 .into_any_element()
@@ -1249,6 +1316,7 @@ impl RudaApp {
                             .on_click(cx.listener(|this, _, _, cx| this.copy_diagnostics(cx))),
                     )
             });
+        let banner = self.room_banner(cx);
         let notice = self.store.read(cx).snapshot().notice.clone();
         let content = if tile_elements.is_empty() {
             div()
@@ -1273,6 +1341,9 @@ impl RudaApp {
             .h_full()
             .flex()
             .flex_col()
+            .when_some(banner, |d, banner| {
+                d.child(div().text_color(theme::danger()).child(banner))
+            })
             .child(content.when_some(notice, |d, notice| {
                 d.child(div().text_color(theme::danger()).child(notice))
             }))
@@ -1409,6 +1480,7 @@ fn outcome_text(outcome: JoinOutcome) -> (String, String) {
         JoinOutcome::RoomEnded => (fl!("join-room-ended"), fl!("join-room-ended-body")),
         JoinOutcome::Removed => (fl!("join-removed"), fl!("join-removed-body")),
         JoinOutcome::Refused => (fl!("join-refused"), fl!("join-refused-body")),
+        JoinOutcome::Disconnected => (fl!("join-disconnected"), fl!("join-disconnected-body")),
     }
 }
 

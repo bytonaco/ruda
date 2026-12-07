@@ -16,6 +16,7 @@ mod native;
 mod rate;
 mod share;
 mod slot;
+mod stall;
 mod viewer;
 
 #[cfg(feature = "fake")]
@@ -33,6 +34,7 @@ pub use share::{
     preset_fps,
 };
 pub use slot::{Slot, SlotStats};
+pub use stall::{STALL_UI_AFTER, StallWatch, Tile};
 pub use viewer::{
     Outgoing, ReceiveOutcome, ReceiverThread, SEND_DEADLINE, ShareReceiver, ViewerSender, Wake,
     priority,
