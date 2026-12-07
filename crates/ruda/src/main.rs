@@ -75,6 +75,11 @@ fn main() -> Result<()> {
     app.run(move |cx: &mut App| {
         let store = cx.new(|_| RoomStore::new(move || origin.elapsed(), intent_tx));
         feed(&store, snapshot_rx, cx);
+        // The saved Profile goes to the driver before any Room exists.
+        if let Some(name) = name.clone() {
+            let avatar = profile_path.as_deref().and_then(profile::load_avatar);
+            store.read(cx).send(Intent::SetProfile { name, avatar });
+        }
         let quit_store = store.clone();
         cx.on_app_quit(move |cx| {
             quit_store.read(cx).send(Intent::Leave);
