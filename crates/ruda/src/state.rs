@@ -58,6 +58,8 @@ pub enum Intent {
     /// Start or stop receiving another Member's Share.
     Watch(ShareId),
     Unwatch(ShareId),
+    /// A tile that can't play its Share: start its decode over.
+    RetryWatch(ShareId),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -252,6 +254,8 @@ pub struct ShareView {
     /// How much of it our path gets, as its Sharer says: a "weak
     /// connection" badge, or a paused tile.
     pub delivery: ruda_proto::Delivery,
+    /// Its decoder gave out: "Can't play this Share · Retry".
+    pub failed: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -260,6 +264,8 @@ pub enum ShareProblem {
     NoHardware,
     /// Capture or codec failed, e.g. no Screen Recording permission.
     Failed(String),
+    /// The encoder kept failing: "Video encoder failed · Copy diagnostics".
+    EncoderFailed(String),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

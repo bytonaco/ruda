@@ -38,6 +38,7 @@ share-screen = Share screen
 share-stop = Stop sharing
 share-no-hardware = hardware video not available
 share-failed = Can’t share: { $error }
+share-encoder-failed = Video encoder failed
 member-watch = Watch
 member-watching = Watching
 tile-waiting = Waiting for video…
@@ -45,6 +46,8 @@ tile-reconnecting = Reconnecting…
 tile-weak = weak connection
 tile-very-weak = very weak connection
 tile-too-slow = Connection too slow for this Share
+tile-cant-play = Can’t play this Share
+tile-retry = Retry
 share-hint-cant-keep-up = { $count ->
     [one] { $count } Viewer can’t keep up
    *[other] { $count } Viewers can’t keep up

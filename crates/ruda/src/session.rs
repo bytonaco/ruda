@@ -277,6 +277,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
                         .tile(state.share_id, self.media.now)
                         .unwrap_or(ruda_media::Tile::Live),
                     delivery: shares.delivery(state.share_id),
+                    failed: self.media.engine.decode_failed(state.share_id),
                 })
                 .collect();
         }
@@ -540,6 +541,11 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 Err(e) => self.media.error = Some(problem(&e)),
             },
             Intent::Unwatch(share_id) => self.share_event(ShareEvent::Unwatch(share_id)),
+            Intent::RetryWatch(share_id) => {
+                if let Err(e) = self.media.engine.retry(share_id) {
+                    self.media.error = Some(problem(&e));
+                }
+            }
         }
         self.flush();
     }
@@ -862,6 +868,10 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 },
                 // Read from the engine when the snapshot is taken.
                 MediaEvent::SharerHint(_) => continue,
+                MediaEvent::ShareFailed { reason, .. } => {
+                    self.media.error = Some(ShareProblem::EncoderFailed(reason));
+                    continue;
+                }
             });
         }
         let shares = &self.media.shares;

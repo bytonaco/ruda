@@ -34,6 +34,7 @@ share-screen = Compartir pantalla
 share-stop = Dejar de compartir
 share-no-hardware = el video por hardware no está disponible
 share-failed = No se puede compartir: { $error }
+share-encoder-failed = El codificador de video falló
 member-watch = Ver
 member-watching = Viendo
 tile-waiting = Esperando el video…
@@ -185,6 +186,8 @@ tile-reconnecting = Reconectando…
 tile-weak = conexión débil
 tile-very-weak = conexión muy débil
 tile-too-slow = Conexión demasiado lenta para esta Pantalla compartida
+tile-cant-play = No se puede reproducir esta Pantalla compartida
+tile-retry = Reintentar
 share-hint-cant-keep-up = { $count ->
     [one] { $count } Espectador no puede seguir el ritmo
    *[other] { $count } Espectadores no pueden seguir el ritmo
