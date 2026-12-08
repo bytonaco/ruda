@@ -91,6 +91,23 @@ impl Backend for NativeBackend {
         Ok(Box::new(ruda_capture::macos::audio::ProcessTap::start()?))
     }
 
+    fn app_audio_capture(
+        &mut self,
+        _: &ShareSettings,
+        apps: &std::collections::BTreeSet<ruda_capture::audio_apps::AppKey>,
+    ) -> Result<Box<dyn ruda_capture::audio::AudioCapture>, Error> {
+        if !ruda_capture::macos::audio::ProcessTap::available() {
+            return Err(
+                ruda_capture::Error::Backend("audio capture needs macOS 14.2".into()).into(),
+            );
+        }
+        Ok(Box::new(ruda_capture::audio_apps::PerAppCapture::new(
+            ruda_capture::macos::audio_apps::MacApps,
+            apps.clone(),
+            std::process::id(),
+        )))
+    }
+
     fn encoder_for(
         &mut self,
         settings: &ShareSettings,

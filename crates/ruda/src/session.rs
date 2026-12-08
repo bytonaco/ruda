@@ -332,6 +332,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
         view.audio_stopped = self.media.audio_stopped && view.sharing;
         view.share_ended = self.media.share_ended;
         view.share_settings = view.sharing.then_some(self.media.settings);
+        view.share_audio_apps = self.media.engine.audio_apps().cloned();
         view.share_started = self.media.started.filter(|_| view.sharing);
         view.share_source = self
             .media
@@ -732,6 +733,10 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 self.media.engine.set_audio_muted(share_id, muted);
             }
             Intent::DismissAudioStopped => self.media.audio_stopped = false,
+            Intent::SetAudioApps(apps) => {
+                self.media.audio_stopped = false;
+                self.media.engine.set_audio_apps(apps);
+            }
             Intent::DismissShareEnded => self.media.share_ended = false,
             Intent::SystemSleep => self.sleep(now),
             Intent::SystemWake { asleep } => {

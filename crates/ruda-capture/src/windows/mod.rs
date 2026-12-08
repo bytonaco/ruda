@@ -7,6 +7,7 @@
 //! (Windows 11); elsewhere Windows draws its yellow border.
 
 pub mod audio;
+pub mod audio_apps;
 mod d3d;
 mod picking;
 

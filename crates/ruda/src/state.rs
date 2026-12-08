@@ -4,10 +4,11 @@
 //! main thread keeps the latest in a [`RoomStore`] entity and sends
 //! [`Intent`]s back. Times are offsets from the driver's origin `Instant`.
 
+use ruda_capture::audio_apps::AppKey;
 use ruda_media::{ShareSettings, Source};
 use ruda_proto::{CloseCode, EndpointId, Invite, ShareId, SourceKind};
 use ruda_transport::Path;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
@@ -67,6 +68,9 @@ pub enum Intent {
     MuteShare(ShareId, bool),
     /// Close the "Audio stopped" toast.
     DismissAudioStopped,
+    /// Share only these apps' sound (`None`: all audio but Rudá's). Sent
+    /// before Start sharing or Apply; a live Share taps again at once.
+    SetAudioApps(Option<BTreeSet<AppKey>>),
     /// Close the "Share ended" toast.
     DismissShareEnded,
     /// The system is about to sleep: the local Share stops and every link
@@ -253,6 +257,8 @@ pub struct RoomView {
     pub share_ended: bool,
     /// The settings of this Peer's live Share.
     pub share_settings: Option<ShareSettings>,
+    /// The apps this Peer's Share audio is limited to; `None` is all audio.
+    pub share_audio_apps: Option<BTreeSet<AppKey>>,
     /// What this Peer's live Share captures.
     pub share_source: Option<SourceView>,
     /// Whether this Peer's own live Share is live, paused (its Source

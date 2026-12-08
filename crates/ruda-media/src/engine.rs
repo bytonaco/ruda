@@ -16,6 +16,7 @@ use crate::{
 };
 use crate::{LayerSelector, PathSample, RateController, SharerHint};
 use ruda_capture::audio::AudioCapture;
+use ruda_capture::audio_apps::AppKey;
 #[cfg(feature = "fake")]
 use ruda_capture::fake::FakeFaults;
 use ruda_capture::{Capture, GpuFrame, Source, SourceKind};
@@ -46,6 +47,18 @@ pub trait Backend {
     /// out without sound.
     fn audio_capture(&mut self, _: &ShareSettings) -> Result<Box<dyn AudioCapture>, Error> {
         Err(ruda_capture::Error::Backend("no audio capture on this platform".into()).into())
+    }
+
+    /// Capture of only `apps`' sound, mixed, for a Share in per-app mode.
+    /// System sounds and Rudá are never in it. Backends without it keep
+    /// this default and the Share goes out without sound.
+    fn app_audio_capture(
+        &mut self,
+        _: &ShareSettings,
+        apps: &std::collections::BTreeSet<AppKey>,
+    ) -> Result<Box<dyn AudioCapture>, Error> {
+        let _ = apps;
+        Err(ruda_capture::Error::Backend("no per-app audio on this platform".into()).into())
     }
 
     /// Capture for a Sharer's own settings. Backends that honour resolution,
@@ -227,6 +240,15 @@ impl Backend for ScriptedBackend {
         )))
     }
 
+    /// The fake machine's apps all sound alike: the same fake tone.
+    fn app_audio_capture(
+        &mut self,
+        settings: &ShareSettings,
+        _: &std::collections::BTreeSet<AppKey>,
+    ) -> Result<Box<dyn AudioCapture>, Error> {
+        self.audio_capture(settings)
+    }
+
     fn capture_with(&mut self, settings: &ShareSettings) -> Result<Self::Capture, Error> {
         Ok(ruda_capture::fake::FakeCapture::with_faults(
             settings.fps,
@@ -353,6 +375,14 @@ impl Backend for FakeBackend {
 
     fn audio_capture(&mut self, _: &ShareSettings) -> Result<Box<dyn AudioCapture>, Error> {
         Ok(Box::new(ruda_capture::fake::FakeAudioCapture::new()))
+    }
+
+    fn app_audio_capture(
+        &mut self,
+        settings: &ShareSettings,
+        _: &std::collections::BTreeSet<AppKey>,
+    ) -> Result<Box<dyn AudioCapture>, Error> {
+        self.audio_capture(settings)
     }
 
     fn capture_with(&mut self, settings: &ShareSettings) -> Result<Self::Capture, Error> {
@@ -686,6 +716,8 @@ pub struct MediaEngine<B: Backend> {
     output: Option<AudioOutput>,
     /// When audio last arrived for each watched Share.
     audio_heard: BTreeMap<ShareId, Duration>,
+    /// Per-app mode: share only these apps' sound. `None` is all audio.
+    audio_apps: Option<std::collections::BTreeSet<AppKey>>,
 }
 
 /// Audio that arrived this recently is still flowing.
@@ -721,6 +753,7 @@ impl<B: Backend> MediaEngine<B> {
             mixer: Arc::new(Mutex::new(AudioMixer::new())),
             output: None,
             audio_heard: BTreeMap::new(),
+            audio_apps: None,
         }
     }
 
@@ -986,7 +1019,11 @@ impl<B: Backend> MediaEngine<B> {
         // leave it out: start playback first.
         self.ensure_output();
         let generation = handle.state().generation;
-        let started = self.backend.audio_capture(settings).and_then(|capture| {
+        let capture = match &self.audio_apps {
+            Some(apps) => self.backend.app_audio_capture(settings, apps),
+            None => self.backend.audio_capture(settings),
+        };
+        let started = capture.and_then(|capture| {
             AudioSend::new(
                 share_id,
                 generation,
@@ -1011,6 +1048,30 @@ impl<B: Backend> MediaEngine<B> {
                 self.events.push_back(MediaEvent::AudioStopped { share_id });
             }
         }
+    }
+
+    /// Picks the apps whose sound a Share carries: `Some` for per-app mode,
+    /// `None` for all audio. A live Share with audio taps again at once.
+    pub fn set_audio_apps(&mut self, apps: Option<std::collections::BTreeSet<AppKey>>) {
+        if apps == self.audio_apps {
+            return;
+        }
+        self.audio_apps = apps;
+        if let (Some(handle), Some((settings, _))) = (self.share(), self.live.clone())
+            && settings.audio
+        {
+            self.stop_audio();
+            self.audio_error = None;
+            handle.set_has_audio(false);
+            self.start_audio(handle.state().share_id, &settings, &handle);
+            self.events
+                .push_back(MediaEvent::ShareState(handle.state()));
+        }
+    }
+
+    /// The apps a Share's audio is limited to, if per-app.
+    pub fn audio_apps(&self) -> Option<&std::collections::BTreeSet<AppKey>> {
+        self.audio_apps.as_ref()
     }
 
     fn stop_audio(&mut self) {

@@ -80,7 +80,7 @@ fn address(selector: u32) -> AudioObjectPropertyAddress {
 ///
 /// # Safety
 /// `T` must be the plain-data type `selector` returns, valid when zeroed.
-unsafe fn property<T: Copy, Q>(
+pub(super) unsafe fn property<T: Copy, Q>(
     object: AudioObjectID,
     selector: u32,
     qualifier: Option<&Q>,
@@ -184,7 +184,8 @@ type IoBlock = RcBlock<
     ),
 >;
 
-/// A running tap of all system audio but Rudá's.
+/// A running tap of all system audio but Rudá's, or of some processes
+/// only.
 pub struct ProcessTap {
     tap: AudioObjectID,
     /// 0 until created.
@@ -222,12 +223,37 @@ impl ProcessTap {
             .map(NSNumber::new_u32)
             .into_iter()
             .collect();
-        // SAFETY: plain Core Audio and Objective-C calls on objects we hold.
-        let (tap, tap_uid) = unsafe {
-            let desc = CATapDescription::initStereoGlobalTapButExcludeProcesses(
+        // SAFETY: a plain initialiser on an array we hold.
+        let desc = unsafe {
+            CATapDescription::initStereoGlobalTapButExcludeProcesses(
                 CATapDescription::alloc(),
                 &NSArray::from_retained_slice(&excluded),
-            );
+            )
+        };
+        Self::with_description(desc)
+    }
+
+    /// Starts tapping only `processes`, HAL process objects: the checked
+    /// apps in per-app mode. System sounds are not in it.
+    pub fn include(processes: &[AudioObjectID]) -> Result<Self, Error> {
+        if !Self::available() {
+            return Err(Error::Backend("audio capture needs macOS 14.2".into()));
+        }
+        let included: Vec<Retained<NSNumber>> =
+            processes.iter().copied().map(NSNumber::new_u32).collect();
+        // SAFETY: a plain initialiser on an array we hold.
+        let desc = unsafe {
+            CATapDescription::initStereoMixdownOfProcesses(
+                CATapDescription::alloc(),
+                &NSArray::from_retained_slice(&included),
+            )
+        };
+        Self::with_description(desc)
+    }
+
+    fn with_description(desc: Retained<CATapDescription>) -> Result<Self, Error> {
+        // SAFETY: plain Core Audio and Objective-C calls on objects we hold.
+        let (tap, tap_uid) = unsafe {
             desc.setName(&NSString::from_str("Ruda audio"));
             desc.setPrivate(true);
             desc.setMuteBehavior(CATapMuteBehavior::Unmuted);

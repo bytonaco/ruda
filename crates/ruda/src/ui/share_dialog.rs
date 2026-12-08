@@ -9,6 +9,7 @@ use crate::source_picker::{self, GridItem};
 use crate::state::{Intent, STORE_HEVC_URL, SourceView};
 use crate::theme;
 use gpui::{AnyElement, Context, Stateful, div, prelude::*, px};
+use ruda_capture::audio_apps::App;
 use ruda_media::{CodecChoice, FPS_CHOICES, ResolutionCap, ShareSettings, Source, SourceKind};
 use ruda_proto::Preset;
 use std::time::Duration;
@@ -146,11 +147,119 @@ impl RudaApp {
         let settings = room.share_settings.unwrap_or_default();
         let viewers = room.members.len().saturating_sub(1);
         let hevc = room.hevc.clone();
-        let mut dialog = ShareDialog::new(settings, sharing, viewers).with_hevc(hevc);
+        let mut dialog = ShareDialog::new(settings, sharing, viewers)
+            .with_hevc(hevc)
+            .with_audio_apps(room.share_audio_apps.clone());
         dialog.set_current(room.share_source.clone().filter(|_| sharing));
+        let per_app = dialog.per_app();
         self.dialog = Some(dialog);
         self.preset_menu = false;
+        if per_app {
+            self.watch_audio_apps(cx);
+        }
         cx.notify();
+    }
+
+    /// Where the per-app list comes from; tests pretend a process table.
+    pub fn set_audio_app_lister(&mut self, lister: fn() -> Vec<App>) {
+        self.audio_app_lister = lister;
+    }
+
+    /// Refreshes the per-app list about once a second while the dialog is
+    /// open in per-app mode.
+    fn watch_audio_apps(&mut self, cx: &mut Context<Self>) {
+        if self.apps_task.is_some() {
+            return;
+        }
+        let lister = self.audio_app_lister;
+        self.apps_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let apps = cx
+                    .background_executor()
+                    .spawn(async move { lister() })
+                    .await;
+                let open = this
+                    .update(cx, |app, cx| {
+                        let open = app.dialog.as_ref().is_some_and(ShareDialog::per_app);
+                        if open {
+                            app.edit_dialog(cx, |d| d.refresh_apps(apps));
+                        } else {
+                            app.apps_task = None;
+                        }
+                        open
+                    })
+                    .unwrap_or(false);
+                if !open {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
+        }));
+    }
+
+    fn set_per_app(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.edit_dialog(cx, |d| d.set_per_app(on));
+        if on {
+            self.watch_audio_apps(cx);
+        }
+    }
+
+    /// The per-app audio switch and, when on, the list of apps.
+    fn per_app_rows(&self, dialog: &ShareDialog, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if !dialog.audio() {
+            return Vec::new();
+        }
+        let on = dialog.per_app();
+        let mut out = vec![
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(div().w(px(100.)).child(fl!("adv-per-app")))
+                .child(
+                    choice("adv-per-app", 0, if on { "✓" } else { "–" }, on)
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_per_app(!on, cx))),
+                )
+                .into_any_element(),
+        ];
+        if !on {
+            return out;
+        }
+        out.push(muted(fl!("adv-per-app-desc")).into_any_element());
+        let rows = dialog.app_rows();
+        if rows.is_empty() {
+            out.push(muted(fl!("audio-app-none")).into_any_element());
+        }
+        for (i, row) in rows.into_iter().enumerate() {
+            let key = row.key.clone();
+            let label = if row.running {
+                None
+            } else {
+                Some(fl!("audio-app-gone"))
+            };
+            out.push(
+                div()
+                    .id(("audio-app", i))
+                    .debug_selector(move || format!("audio-app-{i}"))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .cursor_pointer()
+                    .child(div().w(px(16.)).child(if row.checked { "✓" } else { "" }))
+                    .child(div().flex_1().child(row.name.clone()))
+                    .children(row.playing.then(|| {
+                        div()
+                            .debug_selector(move || format!("audio-app-playing-{i}"))
+                            .child(muted(fl!("audio-app-playing")))
+                    }))
+                    .children(label.map(muted))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.edit_dialog(cx, |d| d.toggle_app(&key))
+                    }))
+                    .into_any_element(),
+            );
+        }
+        out
     }
 
     /// The Source picked in the open Share dialog, if any.
@@ -685,6 +794,7 @@ impl RudaApp {
                     }),
                 ),
             ))
+            .children(self.per_app_rows(dialog, cx))
             .into_any_element()
     }
 }

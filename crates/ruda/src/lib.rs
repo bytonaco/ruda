@@ -1,5 +1,6 @@
 //! The Rudá app: GPUI UI wired to the Room driver and the iroh transport.
 
+pub mod audio_apps;
 pub mod avatar;
 pub mod diagnostics;
 pub mod fingerprint;

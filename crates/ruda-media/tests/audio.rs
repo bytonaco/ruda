@@ -1,10 +1,16 @@
 //! Share audio between two stepped engines: the Sharer's capture and Opus,
 //! datagrams over a pretend link, the Viewer's jitter buffer and mix.
 
+use ruda_capture::audio::AudioCapture;
+use ruda_capture::audio_apps::AppKey;
+use ruda_capture::fake::FakeAudioCapture;
+use ruda_media::Backend;
 use ruda_media::{
     FakeBackend, FakeFaults, MediaEngine, MediaEvent, ScriptedBackend, ShareSettings,
 };
 use ruda_proto::{DATAGRAM_AUDIO, EndpointId, Preset, ShareId, decode_audio};
+use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const SHARE: ShareId = ShareId(9);
@@ -226,4 +232,73 @@ fn audio_that_cannot_start_says_so_too() {
     sharer.start_share_with(SHARE, &settings(true)).unwrap();
     assert!(drain(&mut sharer).contains(&MediaEvent::AudioStopped { share_id: SHARE }));
     assert!(!sharer.share().unwrap().state().has_audio);
+}
+
+/// A backend that remembers which apps each audio capture was asked for:
+/// `None` for all audio.
+#[derive(Clone, Default)]
+struct AppsBackend(Arc<Mutex<Vec<Option<Vec<String>>>>>);
+
+impl Backend for AppsBackend {
+    type Capture = ruda_capture::fake::FakeCapture;
+    type Encoder = ruda_codec::fake::FakeEncoder;
+    type Decoder = ruda_codec::fake::FakeDecoder;
+
+    fn capture(&mut self, preset: Preset) -> Result<Self::Capture, ruda_media::Error> {
+        FakeBackend.capture(preset)
+    }
+
+    fn encoder(
+        &mut self,
+        preset: Preset,
+        size: (u32, u32),
+    ) -> Result<Self::Encoder, ruda_media::Error> {
+        FakeBackend.encoder(preset, size)
+    }
+
+    fn decoder(&mut self) -> Result<Self::Decoder, ruda_media::Error> {
+        FakeBackend.decoder()
+    }
+
+    fn audio_capture(
+        &mut self,
+        _: &ShareSettings,
+    ) -> Result<Box<dyn AudioCapture>, ruda_media::Error> {
+        self.0.lock().unwrap().push(None);
+        Ok(Box::new(FakeAudioCapture::new()))
+    }
+
+    fn app_audio_capture(
+        &mut self,
+        _: &ShareSettings,
+        apps: &BTreeSet<AppKey>,
+    ) -> Result<Box<dyn AudioCapture>, ruda_media::Error> {
+        let keys = apps.iter().map(|k| k.0.clone()).collect();
+        self.0.lock().unwrap().push(Some(keys));
+        Ok(Box::new(FakeAudioCapture::new()))
+    }
+}
+
+fn keys(names: &[&str]) -> BTreeSet<AppKey> {
+    names.iter().map(|n| AppKey((*n).into())).collect()
+}
+
+#[test]
+fn per_app_audio_captures_the_checked_apps_and_follows_changes_mid_share() {
+    let backend = AppsBackend::default();
+    let mut sharer = MediaEngine::new(backend.clone());
+    sharer.set_audio_apps(Some(keys(&["discord"])));
+    sharer.start_share_with(SHARE, &settings(true)).unwrap();
+    assert!(sharer.share().unwrap().state().has_audio);
+    // Checking another app while sharing taps again; the same set does not.
+    sharer.set_audio_apps(Some(keys(&["discord", "spotify"])));
+    sharer.set_audio_apps(Some(keys(&["discord", "spotify"])));
+    // Back to all audio.
+    sharer.set_audio_apps(None);
+    let owned = |v: &[&str]| Some(v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
+    assert_eq!(
+        *backend.0.lock().unwrap(),
+        [owned(&["discord"]), owned(&["discord", "spotify"]), None]
+    );
+    assert!(sharer.share().unwrap().state().has_audio);
 }

@@ -5,6 +5,7 @@
 //! an app filter.
 
 pub mod audio;
+pub mod audio_apps;
 #[doc(hidden)]
 pub mod cf;
 mod filters;

@@ -19,8 +19,10 @@ use windows::Win32::Media::Audio::{
     AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK, AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS,
     ActivateAudioInterfaceAsync, IActivateAudioInterfaceAsyncOperation,
     IActivateAudioInterfaceCompletionHandler, IActivateAudioInterfaceCompletionHandler_Impl,
-    IAudioCaptureClient, IAudioClient, PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
-    VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK, WAVEFORMATEX,
+    IAudioCaptureClient, IAudioClient, PROCESS_LOOPBACK_MODE,
+    PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+    PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+    WAVEFORMATEX,
 };
 use windows::Win32::System::Com::StructuredStorage::{
     PROPVARIANT, PROPVARIANT_0, PROPVARIANT_0_0, PROPVARIANT_0_0_0,
@@ -61,14 +63,15 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for Completion_Impl {
 
 impl IAgileObject_Impl for Completion_Impl {}
 
-/// The loopback `IAudioClient` for every process but `pid`'s tree.
-fn activate(pid: u32) -> Result<IAudioClient, Error> {
+/// The loopback `IAudioClient` for `pid`'s tree, or for every process but
+/// that tree.
+fn activate(pid: u32, mode: PROCESS_LOOPBACK_MODE) -> Result<IAudioClient, Error> {
     let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
         ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
         Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
             ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
                 TargetProcessId: pid,
-                ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+                ProcessLoopbackMode: mode,
             },
         },
     };
@@ -150,7 +153,8 @@ fn qpc_now_hns() -> u64 {
     (count as u128 * 10_000_000 / freq.max(1) as u128) as u64
 }
 
-/// A running loopback of all system audio but Rudá's.
+/// A running loopback of all system audio but Rudá's, or of one app's
+/// process tree.
 pub struct ProcessLoopback {
     client: IAudioClient,
     capture: IAudioCaptureClient,
@@ -166,17 +170,34 @@ impl ProcessLoopback {
     /// Whether this Windows can loop back a process tree (build 20348+).
     /// Probed by trying: there is no cheaper reliable test.
     pub fn available() -> bool {
-        com_init().is_ok() && activate(std::process::id()).is_ok()
+        com_init().is_ok()
+            && activate(
+                std::process::id(),
+                PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+            )
+            .is_ok()
     }
 
     /// Starts capturing every process but this one's tree.
     pub fn start() -> Result<Self, Error> {
+        Self::open(
+            std::process::id(),
+            PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
+        )
+    }
+
+    /// Starts capturing `root` and every process it started: one checked
+    /// app in per-app mode. System sounds are not in it.
+    pub fn include_tree(root: u32) -> Result<Self, Error> {
+        Self::open(root, PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE)
+    }
+
+    fn open(pid: u32, mode: PROCESS_LOOPBACK_MODE) -> Result<Self, Error> {
         com_init()?;
-        let pid = std::process::id();
         let mut last = None;
         for format in [SampleFormat::F32, SampleFormat::I16] {
             // A client can be initialised once, so each try gets its own.
-            let client = activate(pid)?;
+            let client = activate(pid, mode)?;
             let wave = wave_format(format);
             // SAFETY: `wave` is a valid format that outlives the call.
             let init = unsafe {
