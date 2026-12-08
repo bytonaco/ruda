@@ -75,6 +75,18 @@ impl ShareHandle {
         self.lock().state
     }
 
+    /// Marks this handle's Share as the next generation of one that ran
+    /// before: a Change Source starts a new capture and encode under the
+    /// same Share, and frames of older generations are dropped.
+    pub(crate) fn set_generation(&self, generation: u32) {
+        self.lock().state.generation = generation;
+    }
+
+    /// Ids of the Viewers being fed.
+    pub(crate) fn viewer_ids(&self) -> Vec<EndpointId> {
+        self.lock().viewers.keys().copied().collect()
+    }
+
     /// Starts feeding `viewer` and asks for an IDR so it can decode.
     pub fn add_viewer(&self, viewer: EndpointId) -> ViewerSlot {
         let mut f = self.lock();

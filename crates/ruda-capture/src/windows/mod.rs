@@ -7,11 +7,13 @@
 //! (Windows 11); elsewhere Windows draws its yellow border.
 
 mod d3d;
+mod picking;
 
 pub use d3d::{Converter, CpuImage, Device, Direction, Readback, Texture};
+pub use picking::{Thumbnail, list_sources, thumbnail};
 
 use crate::pace::Pacer;
-use crate::{Capture, Error, GpuFrame};
+use crate::{Capture, Error, GpuFrame, Source, SourceKind};
 use d3d::backend;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -224,6 +226,11 @@ unsafe impl Send for ScreenCapture {}
 impl ScreenCapture {
     /// Why capture cannot run now, if it cannot.
     pub fn probe() -> Result<(), Error> {
+        Self::probe_source(None)
+    }
+
+    /// Like [`probe`](Self::probe), for capturing `source`.
+    pub fn probe_source(source: Option<&Source>) -> Result<(), Error> {
         com_init()?;
         if !GraphicsCaptureSession::IsSupported().unwrap_or(false) {
             return Err(Error::Backend(
@@ -231,13 +238,18 @@ impl ScreenCapture {
             ));
         }
         Device::shared()?;
-        primary_item().map(drop)
+        item_for(source).map(drop)
     }
 
     /// The primary monitor's size in pixels.
     pub fn main_display_size() -> Result<(u32, u32), Error> {
+        Self::source_size(None)
+    }
+
+    /// Native size of `source` in pixels (the primary monitor for `None`).
+    pub fn source_size(source: Option<&Source>) -> Result<(u32, u32), Error> {
         com_init()?;
-        let size = primary_item()?
+        let size = item_for(source)?
             .Size()
             .map_err(|e| backend("capture item size", e))?;
         Ok((size.Width as u32, size.Height as u32))
@@ -252,11 +264,23 @@ impl ScreenCapture {
     /// Like [`start`](Self::start), drawing the mouse cursor only if
     /// `cursor`.
     pub fn start_with(width: u32, height: u32, fps: u32, cursor: bool) -> Result<Self, Error> {
-        Self::probe()?;
+        Self::start_source(None, width, height, fps, cursor)
+    }
+
+    /// Captures `source` (the primary monitor for `None`) scaled to `width`
+    /// x `height` at up to `fps`.
+    pub fn start_source(
+        source: Option<&Source>,
+        width: u32,
+        height: u32,
+        fps: u32,
+        cursor: bool,
+    ) -> Result<Self, Error> {
+        Self::probe_source(source)?;
         exclude_own_windows();
         request_borderless();
         let device = Device::shared()?;
-        let item = primary_item()?;
+        let item = item_for(source)?;
         let fail = |what: &'static str| move |e| backend(what, e);
         let dxgi: IDXGIDevice = device.device.cast().map_err(fail("IDXGIDevice"))?;
         // SAFETY: a valid DXGI device.
@@ -308,7 +332,7 @@ impl ScreenCapture {
         .map_err(fail("FrameArrived"))?;
         let closed = latest.clone();
         item.Closed(&TypedEventHandler::new(move |_, _| {
-            lock(&closed).error = Some("the monitor went away".into());
+            lock(&closed).error = Some("the Source went away".into());
             Ok(())
         }))
         .map_err(fail("Closed"))?;
@@ -364,12 +388,36 @@ fn primary_monitor() -> HMONITOR {
     unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) }
 }
 
-fn primary_item() -> Result<GraphicsCaptureItem, Error> {
+/// The capture item of `source`: a monitor or a window, the primary
+/// monitor for `None`.
+fn item_for(source: Option<&Source>) -> Result<GraphicsCaptureItem, Error> {
     let interop = windows::core::factory::<GraphicsCaptureItem, IGraphicsCaptureItemInterop>()
         .map_err(|e| backend("capture item factory", e))?;
-    // SAFETY: a valid monitor handle.
-    unsafe { interop.CreateForMonitor(primary_monitor()) }
-        .map_err(|e| backend("CreateForMonitor", e))
+    match source {
+        Some(Source {
+            kind: SourceKind::Window,
+            id,
+            ..
+        }) => {
+            // SAFETY: a stale handle is an error, not UB.
+            unsafe { interop.CreateForWindow(HWND(*id as isize as *mut _)) }
+                .map_err(|e| backend("CreateForWindow", e))
+        }
+        Some(Source {
+            kind: SourceKind::Display,
+            id,
+            ..
+        }) => {
+            // SAFETY: as above.
+            unsafe { interop.CreateForMonitor(HMONITOR(*id as isize as *mut _)) }
+                .map_err(|e| backend("CreateForMonitor", e))
+        }
+        None => {
+            // SAFETY: a valid monitor handle.
+            unsafe { interop.CreateForMonitor(primary_monitor()) }
+                .map_err(|e| backend("CreateForMonitor", e))
+        }
+    }
 }
 
 /// Asks once for borderless capture. Unpackaged apps get it with no

@@ -28,9 +28,14 @@ index.
 | 7     | `KeyframeRequest`| Viewer to Sharer           |
 | 8     | `Incompatible`   | acceptor to dialer         |
 | 9     | `Profile`        | either side, any link      |
+| 10    | `ShareSource`    | Sharer to every Member     |
+
+`ShareSource { share_id, generation, kind: Display | Window, name }` follows
+the `ShareState` of the same generation, on start and on every Change Source.
+A Member shows it as the Sharer's Source; the name is cut to 64 graphemes.
 
 Enum members that are indexed too (`HelloKind`, `ShareStatus`, `Codec`,
-`Preset`, `KeyframeReason`, `PauseReason`) follow the same rule: an index is
+`Preset`, `KeyframeReason`, `PauseReason`, `SourceKind`) follow the same rule: an index is
 never reused or renumbered.
 
 ## Invite offers

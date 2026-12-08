@@ -21,8 +21,8 @@ pub use close::CloseCode;
 pub use compat::{Compat, negotiate, update_notice};
 pub use control::{
     Admitted, Caps, Codec, ControlMessage, Hello, HelloKind, Incompatible, KeyframeReason, PROTO,
-    PauseReason, Preset, Profile, ProtoVersion, Roster, RosterEntry, ShareState, ShareStatus,
-    Welcome,
+    PauseReason, Preset, Profile, ProtoVersion, Roster, RosterEntry, ShareSource, ShareState,
+    ShareStatus, SourceKind, Welcome,
 };
 pub use datagram::{
     DATAGRAM_AUDIO, DATAGRAM_FEEDBACK, DATAGRAM_PING, DATAGRAM_PONG, Feedback, FrameReport,
@@ -39,7 +39,9 @@ pub use media::{
     FrameFlags, MediaError, STREAM_AVATAR, STREAM_VIDEO_FRAME, VIDEO_HEADER_LEN, VideoFrameHeader,
     decode_video_frame, encode_video_frame,
 };
-pub use name::{MAX_NAME_GRAPHEMES, initials, normalize_name};
+pub use name::{
+    MAX_NAME_GRAPHEMES, MAX_SOURCE_NAME_GRAPHEMES, initials, normalize_name, normalize_source_name,
+};
 pub use ping::{
     Datagram, clock_offset_us, decode_datagram, encode_ping, encode_pong, round_trip_us,
 };

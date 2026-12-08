@@ -187,6 +187,10 @@ pub enum ControlMessage {
     /// The avatar follows on its own uni stream.
     #[n(9)]
     Profile(#[n(0)] Profile),
+    /// What a Sharer's Share captures, sent to every Member right after the
+    /// `ShareState` of the same generation.
+    #[n(10)]
+    ShareSource(#[n(0)] ShareSource),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
@@ -266,4 +270,29 @@ pub struct ShareState {
     pub fps: u32,
     #[n(8)]
     pub has_audio: bool,
+}
+
+/// What a Source is: a whole Display or one window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(index_only)]
+pub enum SourceKind {
+    #[n(0)]
+    Display,
+    #[n(1)]
+    Window,
+}
+
+/// The Source of a Share, as Members show it. The name is the window title
+/// or Display name; receivers normalise it again.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct ShareSource {
+    #[n(0)]
+    pub share_id: ShareId,
+    /// The `ShareState` generation this Source goes with.
+    #[n(1)]
+    pub generation: u32,
+    #[n(2)]
+    pub kind: SourceKind,
+    #[n(3)]
+    pub name: String,
 }

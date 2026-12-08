@@ -11,7 +11,7 @@ use crate::RateController;
 use crate::share::{Clock, Notify, Share, ShareHandle, ShareThreads};
 use crate::viewer::{Outgoing, ReceiverThread, ShareReceiver, ViewerSender, Wake};
 use crate::{Error, ShareSettings, Slot, StallWatch, Tile};
-use ruda_capture::{Capture, GpuFrame};
+use ruda_capture::{Capture, GpuFrame, Source, SourceKind};
 use ruda_codec::{Decoder, Encoder};
 use ruda_proto::{
     DATAGRAM_FEEDBACK, EndpointId, Feedback, FrameReport, KeyframeReason, Preset, ShareId,
@@ -36,6 +36,17 @@ pub trait Backend {
     /// fps or cursor choices override it; the default knows presets only.
     fn capture_with(&mut self, settings: &ShareSettings) -> Result<Self::Capture, Error> {
         self.capture(settings.preset())
+    }
+
+    /// Capture of `source`, the main Display for `None`, with a Sharer's
+    /// own settings. Backends that can capture a chosen Source override it.
+    fn capture_source(
+        &mut self,
+        settings: &ShareSettings,
+        source: Option<&Source>,
+    ) -> Result<Self::Capture, Error> {
+        let _ = source;
+        self.capture_with(settings)
     }
 
     /// An encoder for a Sharer's own settings, see
@@ -89,6 +100,17 @@ impl Backend for FakeBackend {
         Ok(ruda_codec::fake::FakeEncoder::new(
             settings.encode_config(size),
         ))
+    }
+
+    fn capture_source(
+        &mut self,
+        settings: &ShareSettings,
+        source: Option<&Source>,
+    ) -> Result<Self::Capture, Error> {
+        Ok(match source {
+            Some(source) => ruda_capture::fake::FakeCapture::of(source, settings.fps),
+            None => ruda_capture::fake::FakeCapture::new(settings.fps),
+        })
     }
 }
 
@@ -165,6 +187,13 @@ struct Report {
 pub enum MediaEvent {
     /// The local Share changed; the Room sends it to every Member.
     ShareState(ShareState),
+    /// What the local Share captures: sent after every start and Change
+    /// Source, once the `ShareState` of that generation.
+    ShareSource {
+        share_id: ShareId,
+        generation: u32,
+        source: Source,
+    },
     /// A watched Share needs an IDR from its Sharer.
     KeyframeNeeded {
         share_id: ShareId,
@@ -226,6 +255,8 @@ pub struct MediaEngine<B: Backend> {
     stalls: BTreeMap<ShareId, StallWatch>,
     /// Bitrate policy of the local Share.
     rate: Option<RateController>,
+    /// Settings and Source of the local Share, kept for a Change Source.
+    live: Option<(ShareSettings, Source)>,
     /// Feedback owed to the Sharer of each watched Share.
     reports: BTreeMap<ShareId, Report>,
     /// Slot waits of Shares and decodes already gone.
@@ -243,6 +274,7 @@ impl<B: Backend> MediaEngine<B> {
             receivers: BTreeMap::new(),
             stalls: BTreeMap::new(),
             rate: None,
+            live: None,
             reports: BTreeMap::new(),
             past_wait: Duration::ZERO,
             events: VecDeque::new(),
@@ -296,22 +328,52 @@ impl<B: Backend> MediaEngine<B> {
         self.start_share_with(share_id, &ShareSettings::from_preset(preset))
     }
 
-    /// Starts the local Share with a Sharer's own settings.
+    /// Starts the local Share with a Sharer's own settings, on the main
+    /// Display.
     pub fn start_share_with(
         &mut self,
         share_id: ShareId,
         settings: &ShareSettings,
     ) -> Result<(), Error> {
+        self.start_share_from(share_id, settings, None)
+    }
+
+    /// Starts the local Share capturing `source`, the main Display for
+    /// `None`.
+    pub fn start_share_from(
+        &mut self,
+        share_id: ShareId,
+        settings: &ShareSettings,
+        source: Option<&Source>,
+    ) -> Result<(), Error> {
         if self.share.is_some() {
             return Err(Error::AlreadySharing);
         }
-        let capture = self.backend.capture_with(settings)?;
+        let capture = self.backend.capture_source(settings, source)?;
         let encoder = self.backend.encoder_with(settings, capture.size())?;
+        let known = source.cloned().unwrap_or_else(|| Source {
+            kind: SourceKind::Display,
+            id: 0,
+            name: "Display 1".into(),
+            app: None,
+            size: capture.size(),
+        });
         let share = Share::with_settings(share_id, settings, capture, encoder);
         self.rate = Some(RateController::for_settings(settings));
-        self.events
-            .push_back(MediaEvent::ShareState(share.handle().state()));
-        self.share = Some(match &self.threads {
+        let state = share.handle().state();
+        self.events.push_back(MediaEvent::ShareState(state));
+        self.events.push_back(MediaEvent::ShareSource {
+            share_id,
+            generation: state.generation,
+            source: known.clone(),
+        });
+        self.live = Some((*settings, known));
+        self.share = Some(self.run(share));
+        Ok(())
+    }
+
+    fn run(&self, share: OwnShare<B>) -> Own<B> {
+        match &self.threads {
             None => Own::Stepped(share),
             Some(threads) => {
                 if let Some(notify) = &threads.on_encoded {
@@ -319,8 +381,52 @@ impl<B: Backend> MediaEngine<B> {
                 }
                 Own::Running(share.spawn(threads.clock.clone()))
             }
+        }
+    }
+
+    /// Change Source: captures `source` from now on, as the same Share. The
+    /// generation goes up and an IDR is forced, so Viewers drop what the old
+    /// Source sent and carry on with one continuous Share. On failure the
+    /// old Source keeps running.
+    pub fn change_source(&mut self, share_id: ShareId, source: &Source) -> Result<(), Error> {
+        let Some(old) = self.own(share_id) else {
+            return Ok(());
+        };
+        let Some((settings, _)) = self.live.clone() else {
+            return Ok(());
+        };
+        let capture = self.backend.capture_source(&settings, Some(source))?;
+        let encoder = self.backend.encoder_with(&settings, capture.size())?;
+        let generation = old.state().generation + 1;
+        let share = Share::with_settings(share_id, &settings, capture, encoder);
+        let handle = share.handle();
+        handle.set_generation(generation);
+        handle.set_bitrate(old.bitrate());
+        // The Viewers move to the new pipeline; each gets an IDR first.
+        for viewer in old.viewer_ids() {
+            let slot = handle.add_viewer(viewer);
+            self.senders
+                .insert(viewer, ViewerSender::new(&handle, slot));
+        }
+        self.past_wait = self.past_wait.max(old.max_slot_wait());
+        let own = self.run(share);
+        if let Some(Own::Running(threads)) = self.share.replace(own) {
+            threads.stop();
+        }
+        let state = handle.state();
+        self.live = Some((settings, source.clone()));
+        self.events.push_back(MediaEvent::ShareState(state));
+        self.events.push_back(MediaEvent::ShareSource {
+            share_id,
+            generation,
+            source: source.clone(),
         });
         Ok(())
+    }
+
+    /// What the local Share captures, if it is sharing.
+    pub fn source(&self) -> Option<&Source> {
+        self.live.as_ref().map(|(_, source)| source)
     }
 
     pub fn stop_share(&mut self, share_id: ShareId) {
@@ -333,6 +439,7 @@ impl<B: Backend> MediaEngine<B> {
         }
         self.senders.clear();
         self.rate = None;
+        self.live = None;
         let mut state = handle.state();
         state.state = ShareStatus::Ended;
         self.events.push_back(MediaEvent::ShareState(state));

@@ -1,6 +1,6 @@
 //! Fake capture: a frame every interval of the pipeline clock, no pixels.
 
-use crate::{Capture, Error, GpuFrame};
+use crate::{Capture, Error, GpuFrame, Source};
 use std::time::Duration;
 
 pub struct FakeCapture {
@@ -17,6 +17,14 @@ impl FakeCapture {
             next_due: Duration::ZERO,
             next_id: 0,
             size: (2560, 1440),
+        }
+    }
+
+    /// Captures `source`: the frames have its size.
+    pub fn of(source: &Source, fps: u32) -> Self {
+        FakeCapture {
+            size: source.size,
+            ..Self::new(fps)
         }
     }
 }
