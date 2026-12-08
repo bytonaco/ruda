@@ -162,6 +162,9 @@ Room Owner's link once it is admitted, and the Room Owner does the same for
 each Member. The avatar goes on its own uni stream (type 1): the type varint,
 then one JPEG, 256x256 at most, no more than 64 KiB in all. The sender
 centre-crops and resizes to 256x256, q80, with no animation or transparency.
+A Peer with no avatar sends the type varint alone instead; the receiver then
+drops any avatar it holds for that Peer, saved ones included. Receivers that
+predate this drop it as an invalid JPEG.
 
 A receiver applies `normalize_name` to every name (strip control, newline and
 bidi characters, NFC, trim, cut to 32 grapheme clusters) and truncates rather

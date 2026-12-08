@@ -136,6 +136,15 @@ impl KnownPeers {
         }
     }
 
+    /// The Peer removed its avatar: drop the saved one.
+    pub fn clear_avatar(&mut self, id: &EndpointId) {
+        if let Some(peer) = self.peers.get_mut(id)
+            && peer.avatar.take().is_some()
+        {
+            self.persist(id);
+        }
+    }
+
     /// Sets or, for blank text, clears the Nickname. `false` if `id` is not
     /// a Known Peer.
     pub fn set_nickname(&mut self, id: EndpointId, nickname: &str) -> bool {

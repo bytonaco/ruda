@@ -275,3 +275,25 @@ fn the_snapshot_knows_the_local_peer() {
     w.meet();
     assert_eq!(w.ana.snapshot().local, Some(ANA));
 }
+
+#[test]
+fn a_cleared_avatar_is_gone_for_the_room_and_the_record() {
+    let mut w = World::new();
+    w.profile("Ana", "Bia");
+    w.meet();
+    assert!(w.ana.snapshot().avatars.contains_key(&BIA));
+    w.bia.handle(
+        w.now(),
+        Intent::SetProfile {
+            name: "Bia".into(),
+            avatar: None,
+        },
+    );
+    w.run(200);
+    assert!(!w.ana.snapshot().avatars.contains_key(&BIA));
+    // Still gone once the Room is over.
+    w.bia.handle(w.now(), Intent::Leave);
+    w.ana.handle(w.now(), Intent::Leave);
+    w.run(100);
+    assert!(!w.ana.snapshot().avatars.contains_key(&BIA));
+}

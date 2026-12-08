@@ -32,6 +32,19 @@ pub fn encode_avatar_stream(jpeg: &[u8]) -> Result<Vec<u8>, AvatarError> {
     Ok(out)
 }
 
+/// The avatar stream that says the sender has no avatar any more: the type
+/// varint alone. Older receivers drop it as an invalid JPEG.
+pub fn encode_avatar_clear() -> Vec<u8> {
+    let mut out = Vec::with_capacity(1);
+    varint::write(STREAM_AVATAR, &mut out);
+    out
+}
+
+/// Whether `bytes` is the stream [`encode_avatar_clear`] makes.
+pub fn is_avatar_clear(bytes: &[u8]) -> bool {
+    varint::read(bytes).is_some_and(|(kind, used)| kind == STREAM_AVATAR && used == bytes.len())
+}
+
 /// The JPEG inside an avatar stream, once it passes the limits.
 pub fn decode_avatar_stream(bytes: &[u8]) -> Result<&[u8], AvatarError> {
     let (kind, used) = varint::read(bytes).ok_or(AvatarError::NotAvatar)?;

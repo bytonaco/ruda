@@ -15,7 +15,8 @@ mod ping;
 pub mod varint;
 
 pub use avatar::{
-    AVATAR_SIZE, AvatarError, MAX_AVATAR_JPEG, decode_avatar_stream, encode_avatar_stream,
+    AVATAR_SIZE, AvatarError, MAX_AVATAR_JPEG, decode_avatar_stream, encode_avatar_clear,
+    encode_avatar_stream, is_avatar_clear,
 };
 pub use close::CloseCode;
 pub use compat::{Compat, negotiate, update_notice};

@@ -18,8 +18,9 @@ use ruda_media::{
 use ruda_proto::{
     Caps, CloseCode, Codec, Compat, ControlMessage, Datagram, EndpointId, FrameDecoder, Hello,
     HelloKind, Incompatible, Invite, InviteToken, PROTO, Profile, RoomId, STREAM_AVATAR, ShareId,
-    ShareState, ShareStatus, Welcome, decode_datagram, encode_avatar_stream, encode_frame,
-    encode_ping, encode_pong, negotiate, normalize_name, normalize_source_name, update_notice,
+    ShareState, ShareStatus, Welcome, decode_datagram, encode_avatar_clear, encode_avatar_stream,
+    encode_frame, encode_ping, encode_pong, is_avatar_clear, negotiate, normalize_name,
+    normalize_source_name, update_notice,
 };
 use ruda_room::{
     ADMISSION_TIMEOUT, Command, JoinEnd, JoinEvent, JoinState, Joiner, MediaCommand, Member,
@@ -975,11 +976,15 @@ impl<T: Transport, B: Backend> Session<T, B> {
         self.lingering.push((conn, now + OFFER_TIMEOUT));
     }
 
-    /// Sends our avatar to `to`, if we have one.
+    /// Sends our avatar to `to`, or, without one, the stream that says so:
+    /// a cleared avatar must not linger on the other side.
     fn send_avatar(&mut self, to: EndpointId) {
-        let Some(jpeg) = &self.avatar else { return };
-        let Ok(stream) = encode_avatar_stream(jpeg) else {
-            return;
+        let stream = match &self.avatar {
+            Some(jpeg) => match encode_avatar_stream(jpeg) {
+                Ok(stream) => stream,
+                Err(_) => return,
+            },
+            None => encode_avatar_clear(),
         };
         if let Some((conn, _)) = self.links.get_mut(&to) {
             let _ = conn.send_frame(stream, Priority::Base, AVATAR_DEADLINE);
@@ -1211,8 +1216,11 @@ impl<T: Transport, B: Backend> Session<T, B> {
         for (id, (conn, _)) in self.links.iter_mut() {
             while let Some(bytes) = conn.recv_frame() {
                 if bytes.first() == Some(&(STREAM_AVATAR as u8)) {
+                    if is_avatar_clear(&bytes) {
+                        self.avatars.remove(id);
+                        self.known.clear_avatar(id);
                     // Invalid or oversize avatars are dropped without a word.
-                    if let Some(jpeg) = avatar::accept_stream(&bytes) {
+                    } else if let Some(jpeg) = avatar::accept_stream(&bytes) {
                         self.avatars.insert(*id, jpeg);
                     }
                 } else {
