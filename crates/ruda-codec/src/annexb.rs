@@ -124,7 +124,7 @@ fn parameter_sets<'a>(nals: impl Iterator<Item = &'a [u8]>) -> ParameterSets {
 
 /// The non-empty NAL units of an Annex B stream, without start codes or
 /// trailing zero bytes.
-fn nals(b: &[u8]) -> impl Iterator<Item = &[u8]> {
+pub(crate) fn nals(b: &[u8]) -> impl Iterator<Item = &[u8]> {
     let mut starts = Vec::new();
     let mut i = 0;
     while i + 3 <= b.len() {

@@ -7,6 +7,7 @@ pub mod annexb;
 pub mod avcc;
 #[cfg(feature = "fake")]
 pub mod fake;
+pub mod hevc;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod present;
@@ -29,6 +30,14 @@ pub enum Error {
     /// The encoder skipped this frame; the next one goes on.
     #[error("frame dropped by the encoder")]
     FrameDropped,
+}
+
+/// The video codecs of a Share's encoder and decoder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    H264,
+    Hevc,
 }
 
 /// What an encoder is opened with.
