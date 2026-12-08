@@ -11,7 +11,7 @@
 use crate::{
     CloseReason, Connection, Error, FrameId, IDLE_TIMEOUT, Path, PeerId, Priority, Stats, Transport,
 };
-use ruda_proto::CloseCode;
+use ruda_proto::{CloseCode, RecvLimits, Verdict};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
@@ -87,6 +87,8 @@ struct Inbound {
     frames: VecDeque<Vec<u8>>,
     datagrams: VecDeque<Vec<u8>>,
     closed: Option<CloseReason>,
+    /// The same receive limits the iroh transport applies.
+    limits: RecvLimits,
 }
 
 /// `ends[0]` dialed `ends[1]`. `out[s]` is what side `s` sends.
@@ -452,9 +454,21 @@ impl Connection for MemConnection {
     }
 
     fn recv_frame(&mut self) -> Option<Vec<u8>> {
-        self.net.0.borrow_mut().conns[self.key].inb[self.side]
-            .frames
-            .pop_front()
+        loop {
+            let verdict = {
+                let mut net = self.net.0.borrow_mut();
+                let inb = &mut net.conns[self.key].inb[self.side];
+                let bytes = inb.frames.pop_front()?;
+                match inb.limits.check_stream(&bytes) {
+                    Verdict::Accept => return Some(bytes),
+                    verdict => verdict,
+                }
+            };
+            if let Verdict::Close(code) = verdict {
+                self.close(code);
+                return None;
+            }
+        }
     }
 
     fn send_datagram(&mut self, bytes: Vec<u8>) -> Result<(), Error> {
@@ -472,9 +486,21 @@ impl Connection for MemConnection {
     }
 
     fn recv_datagram(&mut self) -> Option<Vec<u8>> {
-        self.net.0.borrow_mut().conns[self.key].inb[self.side]
-            .datagrams
-            .pop_front()
+        loop {
+            let verdict = {
+                let mut net = self.net.0.borrow_mut();
+                let inb = &mut net.conns[self.key].inb[self.side];
+                let bytes = inb.datagrams.pop_front()?;
+                match inb.limits.check_datagram(bytes.len()) {
+                    Verdict::Accept => return Some(bytes),
+                    verdict => verdict,
+                }
+            };
+            if let Verdict::Close(code) = verdict {
+                self.close(code);
+                return None;
+            }
+        }
     }
 
     fn stats(&self) -> Stats {

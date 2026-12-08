@@ -234,3 +234,53 @@ fn keep_alive_and_idle_timeout_follow_the_failure_decision() {
     assert_eq!(KEEP_ALIVE, Duration::from_secs(2));
     assert_eq!(IDLE_TIMEOUT, Duration::from_secs(10));
 }
+
+fn avatar(len: usize) -> Vec<u8> {
+    let mut bytes = vec![0; len];
+    bytes[0] = ruda_proto::STREAM_AVATAR as u8;
+    bytes
+}
+
+#[test]
+fn oversize_items_are_dropped_like_over_iroh() {
+    let (net, mut ca, mut cb) = pair(link(5));
+    ca.send_frame(avatar(ruda_proto::MAX_AVATAR + 1), Priority::Base, ms(100))
+        .unwrap();
+    ca.send_frame(avatar(ruda_proto::MAX_AVATAR), Priority::Base, ms(100))
+        .unwrap();
+    ca.send_datagram(vec![0; ruda_proto::MAX_DATAGRAM + 1])
+        .unwrap();
+    ca.send_datagram(vec![0; ruda_proto::MAX_DATAGRAM]).unwrap();
+    net.advance_to(net.now() + ms(50));
+    assert_eq!(
+        cb.recv_frame().map(|f| f.len()),
+        Some(ruda_proto::MAX_AVATAR)
+    );
+    assert_eq!(cb.recv_frame(), None);
+    assert_eq!(
+        cb.recv_datagram().map(|d| d.len()),
+        Some(ruda_proto::MAX_DATAGRAM)
+    );
+    assert_eq!(cb.recv_datagram(), None);
+    assert_eq!(cb.close_reason(), None);
+}
+
+#[test]
+fn repeated_breaches_close_with_internal_error() {
+    let (net, mut ca, mut cb) = pair(link(5));
+    for _ in 0..ruda_proto::CLOSE_AFTER_BREACHES {
+        ca.send_datagram(vec![0; ruda_proto::MAX_DATAGRAM + 1])
+            .unwrap();
+    }
+    net.advance_to(net.now() + ms(10));
+    while cb.recv_datagram().is_some() {}
+    assert_eq!(
+        cb.close_reason(),
+        Some(CloseReason::Closed(CloseCode::InternalError))
+    );
+    net.advance_to(net.now() + ms(10));
+    assert_eq!(
+        ca.close_reason(),
+        Some(CloseReason::Closed(CloseCode::InternalError))
+    );
+}
