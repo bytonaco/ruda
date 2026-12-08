@@ -15,6 +15,7 @@ mod native;
 #[path = "native_windows.rs"]
 mod native;
 mod rate;
+mod settings;
 mod share;
 mod slot;
 mod stall;
@@ -34,6 +35,10 @@ pub use layers::{
 pub use native::NativeBackend;
 pub use rate::{RateController, preset_floor};
 pub use ruda_capture::GpuFrame;
+pub use settings::{
+    FPS_CHOICES, MAX_BITRATE, MIN_BITRATE, ResolutionCap, ShareSettings, audio_bitrate,
+    clamp_bitrate,
+};
 pub use share::{
     Clock, Notify, Share, ShareHandle, ShareThreads, ViewerSlot, encode_config, preset_bitrate,
     preset_fps,

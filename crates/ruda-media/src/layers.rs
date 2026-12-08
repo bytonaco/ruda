@@ -9,7 +9,7 @@
 //! decision comes from measured delay and capacity; the path kind (direct
 //! or relayed) is never an input.
 
-use crate::{preset_floor, preset_fps};
+use crate::ShareSettings;
 use ruda_proto::{Delivery, EndpointId, Preset};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -117,14 +117,21 @@ impl ViewerLayers {
 pub struct LayerSelector {
     preset: Preset,
     floor: u32,
+    fps: u32,
     viewers: BTreeMap<EndpointId, ViewerLayers>,
 }
 
 impl LayerSelector {
     pub fn for_preset(preset: Preset) -> Self {
+        Self::for_settings(&ShareSettings::from_preset(preset))
+    }
+
+    /// The floor and frame rate of a Sharer's own settings.
+    pub fn for_settings(settings: &ShareSettings) -> Self {
         LayerSelector {
-            preset,
-            floor: preset_floor(preset),
+            preset: settings.preset(),
+            floor: settings.floor_bitrate(),
+            fps: settings.fps.max(1),
             viewers: BTreeMap::new(),
         }
     }
@@ -222,7 +229,7 @@ impl LayerSelector {
     /// Whether a probe should go to `viewer` now: only a paused Viewer is
     /// probed, in bursts at the base layer's frame rate.
     pub fn probe_due(&mut self, viewer: EndpointId, now: Duration) -> bool {
-        let spacing = Duration::from_secs(2) / preset_fps(self.preset);
+        let spacing = Duration::from_secs(2) / self.fps;
         let Some(v) = self.viewers.get_mut(&viewer) else {
             return false;
         };
@@ -241,7 +248,7 @@ impl LayerSelector {
 
     /// Bytes in one probe: a base-layer frame at the floor.
     pub fn probe_bytes(&self) -> usize {
-        let fps = u64::from(preset_fps(self.preset));
+        let fps = u64::from(self.fps);
         (u64::from(self.floor) / 8 * 12 / 10 / fps) as usize
     }
 

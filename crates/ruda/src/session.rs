@@ -10,11 +10,13 @@ use crate::state::{
     Intent, InviteOfferView, InviteState, JoinOutcome, JoinRequest, Joining, KnownPeerView,
     MemberLink, PeerDiag, Phase, RoomView, ShareProblem, ShareView, Snapshot,
 };
-use ruda_media::{Backend, GpuFrame, MediaEngine, MediaEvent, NoMedia, SEND_DEADLINE, Slot};
+use ruda_media::{
+    Backend, GpuFrame, MediaEngine, MediaEvent, NoMedia, SEND_DEADLINE, ShareSettings, Slot,
+};
 use ruda_proto::{
     Caps, CloseCode, Codec, Compat, ControlMessage, Datagram, EndpointId, FrameDecoder, Hello,
-    HelloKind, Incompatible, Invite, InviteToken, PROTO, Preset, Profile, RoomId, STREAM_AVATAR,
-    ShareId, ShareState, ShareStatus, Welcome, decode_datagram, encode_avatar_stream, encode_frame,
+    HelloKind, Incompatible, Invite, InviteToken, PROTO, Profile, RoomId, STREAM_AVATAR, ShareId,
+    ShareState, ShareStatus, Welcome, decode_datagram, encode_avatar_stream, encode_frame,
     encode_ping, encode_pong, negotiate, normalize_name, update_notice,
 };
 use ruda_room::{
@@ -80,6 +82,10 @@ struct Media<B: Backend> {
     /// Shares the engine decodes.
     watched: BTreeSet<ShareId>,
     error: Option<ShareProblem>,
+    /// Settings of the Share being started or live.
+    settings: ShareSettings,
+    /// When it was started.
+    started: Option<Duration>,
 }
 
 pub struct Session<T: Transport, B: Backend = NoMedia> {
@@ -157,6 +163,8 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 now: Duration::ZERO,
                 watched: BTreeSet::new(),
                 error: None,
+                settings: ShareSettings::default(),
+                started: None,
             },
         }
     }
@@ -246,6 +254,8 @@ impl<T: Transport, B: Backend> Session<T, B> {
         view.local = Some(self.transport.local_id());
         view.sharing = self.media.engine.share().is_some();
         view.share_error = self.media.error.clone();
+        view.share_settings = view.sharing.then_some(self.media.settings);
+        view.share_started = self.media.started.filter(|_| view.sharing);
         view.invites = self.invites.iter().map(|(id, st)| (*id, *st)).collect();
         if let Some(shares) = &self.media.shares {
             view.shares = shares
@@ -501,12 +511,21 @@ impl<T: Transport, B: Backend> Session<T, B> {
                     self.handle(now, Intent::Join { invite, name });
                 }
             }
-            Intent::ShareScreen => {
+            Intent::ShareScreen => self.handle(now, Intent::StartShare(ShareSettings::default())),
+            Intent::ApplyShare(settings) => {
+                // Resolution and fps never change mid-Share: restart it.
+                self.share_event(ShareEvent::Stop);
+                self.flush();
+                self.handle(now, Intent::StartShare(settings));
+            }
+            Intent::StartShare(settings) => {
+                self.media.settings = settings;
+                self.media.started = Some(now);
                 self.sync_members();
                 let bytes = (self.entropy)();
                 let share_id = ShareId(u64::from_le_bytes(bytes[..8].try_into().expect("8")));
                 if let Some(shares) = &mut self.media.shares
-                    && shares.start_share(share_id, Preset::Balanced).is_ok()
+                    && shares.start_share(share_id, settings.preset()).is_ok()
                 {
                     self.media.error = None;
                 }
@@ -795,7 +814,9 @@ impl<T: Transport, B: Backend> Session<T, B> {
         let engine = &mut self.media.engine;
         match cmd {
             MediaCommand::StartShare { share_id, preset } => {
-                if let Err(e) = engine.start_share(share_id, preset) {
+                let settings = self.media.settings;
+                debug_assert_eq!(settings.preset(), preset);
+                if let Err(e) = engine.start_share_with(share_id, &settings) {
                     self.media.error = Some(problem(&e));
                     // Let the Room's Shares forget the Share that never ran.
                     self.share_event(ShareEvent::MediaState(ShareState {

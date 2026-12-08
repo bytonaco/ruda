@@ -119,3 +119,33 @@ fn without_hardware_video_a_share_shows_why() {
     assert_eq!(ana.share_error, Some(ShareProblem::NoHardware));
     assert!(view(&w.bia).shares.is_empty());
 }
+
+#[test]
+fn custom_settings_start_a_custom_share_and_apply_restarts_it() {
+    use ruda_media::{ResolutionCap, ShareSettings};
+    use ruda_proto::Preset;
+    let mut w = room(|| FakeBackend);
+    let mut custom = ShareSettings::default();
+    custom.cap = ResolutionCap::P720;
+    w.ana.handle(w.now(), Intent::StartShare(custom));
+    w.run(100);
+    let ana = view(&w.ana);
+    assert!(ana.sharing);
+    assert_eq!(ana.share_settings, Some(custom));
+    assert!(ana.share_started.is_some());
+    let first = view(&w.bia).shares[0].share_id;
+
+    let smooth = ShareSettings::from_preset(Preset::Smooth);
+    w.ana.handle(w.now(), Intent::ApplyShare(smooth));
+    w.run(100);
+    let ana = view(&w.ana);
+    assert!(ana.sharing);
+    assert_eq!(ana.share_settings.unwrap().preset(), Preset::Smooth);
+    let shares = view(&w.bia).shares;
+    assert_eq!(shares.len(), 1);
+    assert_ne!(shares[0].share_id, first);
+
+    w.ana.handle(w.now(), Intent::StopSharing);
+    w.run(100);
+    assert_eq!(view(&w.ana).share_started, None);
+}

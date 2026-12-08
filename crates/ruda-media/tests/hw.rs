@@ -13,7 +13,25 @@ const SHARE: ShareId = ShareId(1);
 
 #[test]
 #[ignore = "hw: needs Screen Recording permission and hardware H.264"]
-fn main_display_reaches_a_viewer_as_420f_at_the_preset_size() {
+fn main_display_reaches_a_viewer_as_420f_at_the_smooth_size() {
+    round_trip(Preset::Smooth);
+}
+
+#[test]
+#[ignore = "hw: needs Screen Recording permission and hardware H.264"]
+fn main_display_reaches_a_viewer_as_420f_at_the_balanced_size() {
+    round_trip(Preset::Balanced);
+}
+
+#[test]
+#[ignore = "hw: needs Screen Recording permission and hardware H.264"]
+fn main_display_reaches_a_viewer_as_420f_at_the_light_size() {
+    round_trip(Preset::Light);
+}
+
+/// Encode and decode round trip of `preset`: the Share has the preset's
+/// size, and a Viewer shows its frames.
+fn round_trip(preset: Preset) {
     if let Err(e) = ScreenCapture::probe() {
         eprintln!("skipped: {e}");
         return;
@@ -29,13 +47,17 @@ fn main_display_reaches_a_viewer_as_420f_at_the_preset_size() {
             let _ = woke_tx.send(());
         }),
     );
-    if let Err(e) = sharer.start_share(SHARE, Preset::Balanced) {
+    if let Err(e) = sharer.start_share(SHARE, preset) {
         assert!(e.is_no_hardware(), "{e}");
         eprintln!("skipped: {e}");
         return;
     }
     let state = sharer.share().unwrap().state();
-    assert!(state.width.max(state.height) <= 2560 && state.width.min(state.height) <= 1440);
+    let source = ScreenCapture::main_display_size().unwrap();
+    let want = ruda_media::encode_config(preset, source);
+    assert_eq!((state.width, state.height), (want.width, want.height));
+    assert_eq!(state.fps, want.fps);
+    assert_eq!(state.preset, preset);
     sharer.add_viewer(SHARE, EndpointId([2; 32]));
     viewer.watch(SHARE).unwrap();
     let display = viewer.display(SHARE).unwrap();

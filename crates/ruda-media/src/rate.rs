@@ -307,6 +307,12 @@ impl RateController {
         Self::new(crate::preset_bitrate(preset), preset_floor(preset))
     }
 
+    /// Rate control for a Share's settings: a Custom floor is 35% of the
+    /// target.
+    pub fn for_settings(settings: &crate::ShareSettings) -> Self {
+        Self::new(settings.target_bitrate(), settings.floor_bitrate())
+    }
+
     pub fn target(&self) -> u32 {
         self.target
     }

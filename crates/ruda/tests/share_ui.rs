@@ -38,6 +38,8 @@ fn room(sharing: bool, watching: bool, error: Option<ShareProblem>) -> RoomView 
             delivery: Delivery::Full,
         }],
         share_error: error,
+        share_settings: sharing.then(ruda_media::ShareSettings::default),
+        share_started: sharing.then_some(Duration::ZERO),
         ..Default::default()
     }
 }
@@ -90,11 +92,17 @@ fn share_screen_and_stop_sharing_from_the_bottom_bar(cx: &mut TestAppContext) {
         h.bar(),
         Some(BottomBar {
             sharing: false,
-            error: None
+            error: None,
+            preset: None,
+            timer: None,
         })
     );
     h.click("share-screen");
-    assert_eq!(h.sent(), [Intent::ShareScreen]);
+    h.click("share-confirm");
+    assert_eq!(
+        h.sent(),
+        [Intent::StartShare(ruda_media::ShareSettings::default())]
+    );
 
     let mut h = open(cx, room(true, false, None));
     assert!(h.bar().unwrap().sharing);
