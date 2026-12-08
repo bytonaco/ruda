@@ -149,3 +149,48 @@ fn custom_settings_start_a_custom_share_and_apply_restarts_it() {
     w.run(100);
     assert_eq!(view(&w.ana).share_started, None);
 }
+
+#[test]
+fn a_lost_audio_loopback_raises_the_toast_and_the_share_goes_on() {
+    use ruda_media::{FakeFaults, ScriptedBackend, ShareSettings};
+    let faults = FakeFaults::new();
+    let mut w = room(|| ScriptedBackend::new(faults.clone()));
+    let mut settings = ShareSettings::default();
+    settings.audio = true;
+    w.ana.handle(w.now(), Intent::StartShare(settings));
+    w.run(100);
+    assert!(view(&w.ana).sharing);
+    assert!(!view(&w.ana).audio_stopped);
+
+    faults.fail_audio();
+    w.run(100);
+    let ana = view(&w.ana);
+    assert!(ana.audio_stopped, "no toast");
+    // Video carries on: the Share is live, and Members still see it.
+    assert!(ana.sharing);
+    assert_eq!(view(&w.bia).shares.len(), 1);
+    assert!(
+        !view(&w.bia)
+            .audio_shares
+            .contains(&view(&w.bia).shares[0].share_id)
+    );
+
+    w.ana.handle(w.now(), Intent::DismissAudioStopped);
+    assert!(!view(&w.ana).audio_stopped);
+}
+
+#[test]
+fn a_new_share_clears_the_toast() {
+    use ruda_media::{FakeFaults, ScriptedBackend, ShareSettings};
+    let faults = FakeFaults::new();
+    let mut w = room(|| ScriptedBackend::new(faults.clone()));
+    faults.fail_audio();
+    let mut settings = ShareSettings::default();
+    settings.audio = true;
+    w.ana.handle(w.now(), Intent::StartShare(settings));
+    w.run(100);
+    assert!(view(&w.ana).audio_stopped, "audio could not start");
+    w.ana.handle(w.now(), Intent::StopSharing);
+    w.run(50);
+    assert!(!view(&w.ana).audio_stopped);
+}

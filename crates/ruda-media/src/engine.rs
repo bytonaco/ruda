@@ -11,7 +11,9 @@ use crate::audio_out::{AudioOutput, SharedMixer};
 use crate::audio_send::{AudioOutbox, AudioSend, AudioThread};
 use crate::share::{Clock, Factory, Notify, Share, ShareHandle, ShareThreads};
 use crate::viewer::{Outgoing, ReceiveOutcome, ReceiverThread, ShareReceiver, ViewerSender, Wake};
-use crate::{AudioMixer, Error, ShareSettings, Slot, StallRecovery, StallWatch, Tile, audio_bitrate};
+use crate::{
+    AudioMixer, Error, ShareSettings, Slot, StallRecovery, StallWatch, Tile, audio_bitrate,
+};
 use crate::{LayerSelector, PathSample, RateController, SharerHint};
 use ruda_capture::audio::AudioCapture;
 #[cfg(feature = "fake")]
@@ -149,7 +151,12 @@ impl Backend for ScriptedBackend {
     }
 
     fn audio_capture(&mut self, _: &ShareSettings) -> Result<Box<dyn AudioCapture>, Error> {
-        Ok(Box::new(ruda_capture::fake::FakeAudioCapture::new()))
+        if self.faults.audio_fails() {
+            return Err(ruda_capture::Error::Backend("fake audio loopback lost".into()).into());
+        }
+        Ok(Box::new(ruda_capture::fake::FakeAudioCapture::with_faults(
+            self.faults.clone(),
+        )))
     }
 
     fn capture_with(&mut self, settings: &ShareSettings) -> Result<Self::Capture, Error> {
@@ -377,6 +384,9 @@ pub enum MediaEvent {
     /// failing past the recovery budget. The Room is told it ended in a
     /// `ShareState` event too.
     ShareFailed { share_id: ShareId, reason: String },
+    /// The local Share's audio stopped or never started (the loopback
+    /// failed): the Sharer sees an "Audio stopped" toast. Video goes on.
+    AudioStopped { share_id: ShareId },
     /// A watched Share lost a base frame: ask its Sharer for an LTR-P
     /// frame (`LtrRecovery`).
     LtrRecovery {
@@ -587,6 +597,9 @@ impl<B: Backend> MediaEngine<B> {
                 handle.set_has_audio(false);
                 self.events
                     .push_back(MediaEvent::ShareState(handle.state()));
+                self.events.push_back(MediaEvent::AudioStopped {
+                    share_id: handle.state().share_id,
+                });
             }
         }
         for (share_id, decode) in &self.receivers {
@@ -782,7 +795,10 @@ impl<B: Backend> MediaEngine<B> {
                 });
                 handle.set_has_audio(true);
             }
-            Err(e) => self.audio_error = Some(e.to_string()),
+            Err(e) => {
+                self.audio_error = Some(e.to_string());
+                self.events.push_back(MediaEvent::AudioStopped { share_id });
+            }
         }
     }
 

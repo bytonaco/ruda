@@ -89,6 +89,8 @@ struct Media<B: Backend> {
     /// Shares the engine decodes.
     watched: BTreeSet<ShareId>,
     error: Option<ShareProblem>,
+    /// The local Share's audio stopped: the "Audio stopped" toast.
+    audio_stopped: bool,
     /// Settings of the Share being started or live.
     settings: ShareSettings,
     /// When it was started.
@@ -175,6 +177,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 now: Duration::ZERO,
                 watched: BTreeSet::new(),
                 error: None,
+                audio_stopped: false,
                 settings: ShareSettings::default(),
                 started: None,
                 source: None,
@@ -301,6 +304,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
         view.local = Some(self.transport.local_id());
         view.sharing = self.media.engine.share().is_some();
         view.share_error = self.media.error.clone();
+        view.audio_stopped = self.media.audio_stopped && view.sharing;
         view.share_settings = view.sharing.then_some(self.media.settings);
         view.share_started = self.media.started.filter(|_| view.sharing);
         view.share_source = self
@@ -621,6 +625,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 }
             }
             Intent::StartShare(settings) => {
+                self.media.audio_stopped = false;
                 self.media.settings = settings;
                 self.media.started = Some(now);
                 self.sync_members();
@@ -633,6 +638,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 }
             }
             Intent::StopSharing => {
+                self.media.audio_stopped = false;
                 self.media.source = None;
                 self.share_event(ShareEvent::Stop);
             }
@@ -653,6 +659,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
             Intent::MuteShare(share_id, muted) => {
                 self.media.engine.set_audio_muted(share_id, muted);
             }
+            Intent::DismissAudioStopped => self.media.audio_stopped = false,
         }
         self.flush();
     }
@@ -921,6 +928,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
         self.media.members.clear();
         self.media.linked.clear();
         self.media.error = None;
+        self.media.audio_stopped = false;
     }
 
     /// Carries out one media command from the Room's Shares.
@@ -1001,6 +1009,10 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 }
                 // Read from the engine when the snapshot is taken.
                 MediaEvent::SharerHint(_) => continue,
+                MediaEvent::AudioStopped { .. } => {
+                    self.media.audio_stopped = true;
+                    continue;
+                }
                 MediaEvent::ShareFailed { reason, .. } => {
                     self.media.error = Some(ShareProblem::EncoderFailed(reason));
                     continue;

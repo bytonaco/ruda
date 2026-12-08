@@ -82,3 +82,25 @@ fn audio_survives_a_lossy_link_with_fec_and_concealment() {
         assert!(sim.audio_steps(m[0], share) > 400);
     });
 }
+
+#[test]
+fn a_lost_loopback_drops_audio_for_everyone_and_video_goes_on() {
+    check("a_lost_loopback_drops_audio_for_everyone", |sim| {
+        let (owner, m) = room(sim, 2);
+        sim.set_share_audio(owner, true);
+        let share = sim.start_share(owner).unwrap();
+        assert!(sim.run_until(SECOND, |s| m.iter().all(|&p| s.shares_seen(p).len() == 1)));
+        sim.watch(m[0], share);
+        sim.run_for(2 * SECOND);
+        let (audio, video) = (sim.audio_steps(m[0], share), sim.frames_received(m[0]));
+        assert!(audio > 0 && video > 0);
+
+        sim.fail_audio(owner);
+        assert!(sim.run_until(2 * SECOND, |s| !s.shares_seen(m[1])[0].1.has_audio));
+        // The Share lives, frames still arrive.
+        assert!(sim.sharing(owner));
+        let video_then = sim.frames_received(m[0]);
+        sim.run_for(2 * SECOND);
+        assert!(sim.frames_received(m[0]) > video_then + 30);
+    });
+}

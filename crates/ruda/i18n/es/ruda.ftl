@@ -253,3 +253,4 @@ settings-relays-placeholder = https://relay.example
 settings-relays-invalid = No es una URL de Relé válida: { $url }
 settings-portmapper = Mapeo de puertos (UPnP, NAT-PMP)
 settings-restart-note = Se aplica al reiniciar Rudá.
+audio-stopped = El audio se detuvo

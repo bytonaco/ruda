@@ -6507,6 +6507,7 @@ dependencies = [
  "ruda-capture",
  "thiserror 2.0.21",
  "windows 0.62.2",
+ "windows-core 0.62.2",
 ]
 
 [[package]]

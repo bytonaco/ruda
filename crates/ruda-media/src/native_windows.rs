@@ -66,6 +66,15 @@ impl Backend for NativeBackend {
         Ok(MfEncoder::new(config)?)
     }
 
+    fn audio_capture(
+        &mut self,
+        _: &ShareSettings,
+    ) -> Result<Box<dyn ruda_capture::audio::AudioCapture>, Error> {
+        Ok(Box::new(
+            ruda_capture::windows::audio::ProcessLoopback::start()?,
+        ))
+    }
+
     fn decoder(&mut self) -> Result<MfDecoder, Error> {
         Ok(MfDecoder::new()?)
     }

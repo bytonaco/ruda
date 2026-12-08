@@ -36,6 +36,8 @@ dispatch2 = "0.3"
 objc2-core-audio = "=0.3.2"
 objc2-core-audio-types = "=0.3.2"
 # Windows APIs, on the version GPUI uses so D3D11 handles can be shared.
+# The crate behind `windows::core`; its `implement` macro names it directly.
+windows-core = "0.62"
 windows = { version = "0.62", features = [
     "Foundation",
     "Graphics_Capture",
@@ -49,10 +51,13 @@ windows = { version = "0.62", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
     "Win32_Media_MediaFoundation",
     "Win32_Storage_Xps",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_Ole",
+    "Win32_System_Performance",
     "Win32_System_Variant",
     "Win32_System_WinRT",
     "Win32_System_WinRT_Direct3D11",

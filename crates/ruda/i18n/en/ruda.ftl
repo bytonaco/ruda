@@ -255,3 +255,4 @@ settings-relays-placeholder = https://relay.example
 settings-relays-invalid = Not a valid Relay URL: { $url }
 settings-portmapper = Port mapping (UPnP, NAT-PMP)
 settings-restart-note = Applies after you restart Rudá.
+audio-stopped = Audio stopped
