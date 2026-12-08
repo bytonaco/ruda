@@ -1,9 +1,10 @@
 //! The Share dialog's view-model: tabs, the Quality Preset and advanced
 //! settings, and the upload estimate. No GPUI here.
 
-use crate::state::Intent;
+use crate::state::{HevcView, Intent};
 use ruda_media::{
-    MAX_BITRATE, MIN_BITRATE, ResolutionCap, ShareSettings, audio_bitrate, clamp_bitrate,
+    CodecChoice, MAX_BITRATE, MIN_BITRATE, ResolutionCap, ShareSettings, audio_bitrate,
+    clamp_bitrate,
 };
 use ruda_proto::Preset;
 use std::time::Duration;
@@ -35,6 +36,7 @@ pub struct ShareDialog {
     /// Members who may watch: the upload estimate multiplies by them.
     viewers: usize,
     audio: bool,
+    hevc: HevcView,
 }
 
 impl ShareDialog {
@@ -45,6 +47,31 @@ impl ShareDialog {
             sharing,
             viewers,
             audio: false,
+            hevc: HevcView::default(),
+        }
+    }
+
+    /// Whether HEVC can be picked, from the Room as it is now.
+    pub fn with_hevc(mut self, hevc: HevcView) -> Self {
+        self.hevc = hevc;
+        // A live Share on HEVC keeps its choice shown even if a Member
+        // has since made it unavailable: Apply then falls back to H.264.
+        self
+    }
+
+    pub fn hevc(&self) -> &HevcView {
+        &self.hevc
+    }
+
+    /// Whether the HEVC choice can be picked.
+    pub fn hevc_enabled(&self) -> bool {
+        self.hevc.available
+    }
+
+    /// Picks the Codec. HEVC is refused while it is unavailable.
+    pub fn set_codec(&mut self, codec: CodecChoice) {
+        if codec != CodecChoice::Hevc || self.hevc.available {
+            self.settings.codec = codec;
         }
     }
 

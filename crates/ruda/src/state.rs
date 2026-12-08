@@ -222,9 +222,28 @@ pub struct RoomView {
     pub share_started: Option<Duration>,
     /// Advice about this Peer's own Share's Viewers.
     pub hint: ruda_media::SharerHint,
+    /// Whether the Share dialog may offer HEVC, and why not.
+    pub hevc: HevcView,
     /// Invites offered to Known Peers from this Room, by Peer.
     pub invites: Vec<(EndpointId, InviteState)>,
 }
+
+/// Whether HEVC can be the Codec of this Peer's next Share.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HevcView {
+    /// Every Member decodes it and this device encodes it.
+    pub available: bool,
+    /// This device has no hardware HEVC encode.
+    pub encoder_missing: bool,
+    /// Members whose caps lack hardware HEVC decode, or are not known yet.
+    pub blockers: Vec<String>,
+    /// Windows: the GPU could decode HEVC but the Store "HEVC Video
+    /// Extensions" are missing; the tooltip links `STORE_HEVC_URL`.
+    pub store_extension_missing: bool,
+}
+
+/// The Store listing of the "HEVC Video Extensions".
+pub const STORE_HEVC_URL: &str = "https://apps.microsoft.com/detail/9NMZLZ57R3T7";
 
 /// A Members sidebar row's link state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -252,6 +271,11 @@ pub struct ShareView {
     /// How much of it our path gets, as its Sharer says: a "weak
     /// connection" badge, or a paused tile.
     pub delivery: ruda_proto::Delivery,
+    /// What the Sharer encodes it with now.
+    pub codec: ruda_proto::Codec,
+    /// Its codec is one this build does not know: the tile says "can't
+    /// play this Share".
+    pub unsupported: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

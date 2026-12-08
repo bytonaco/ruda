@@ -146,6 +146,9 @@ pub struct WatchToggle {
     pub share_id: ShareId,
     /// Shows "Watching"; a click stops watching.
     pub watching: bool,
+    /// Its codec is unknown here: the row says "Can't play this Share"
+    /// instead of offering Watch.
+    pub unsupported: bool,
 }
 
 /// The Room's bottom bar: Share screen or Stop sharing, and why the last
@@ -647,6 +650,7 @@ impl RudaApp {
                     watch: share.map(|s| WatchToggle {
                         share_id: s.share_id,
                         watching: s.watching,
+                        unsupported: s.unsupported,
                     }),
                 }
             })
@@ -1358,7 +1362,13 @@ impl RudaApp {
                                     })),
                             )
                         })
-                        .when_some(row.watch, |d, toggle| {
+                        .when(row.watch.is_some_and(|t| t.unsupported), |d| {
+                            d.child(
+                                muted(fl!("member-cant-play"))
+                                    .debug_selector(move || format!("cant-play-{i}")),
+                            )
+                        })
+                        .when_some(row.watch.filter(|t| !t.unsupported), |d, toggle| {
                             let (label, kind, intent) = if toggle.watching {
                                 (
                                     fl!("member-watching"),
