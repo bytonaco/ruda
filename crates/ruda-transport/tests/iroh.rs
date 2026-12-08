@@ -345,6 +345,28 @@ async fn speaks_only_the_ruda_alpn() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_peer_gets_at_most_32_uni_streams_open_at_once() {
+    let relay = relay().await;
+    let mut b = transport(&relay).await;
+    let a = builder(&relay).bind().await.unwrap();
+    let to = ruda_transport::iroh::endpoint_id(b.local_id()).unwrap();
+    let addr = iroh::EndpointAddr::new(to).with_relay_url(relay.url.clone());
+    let conn = a.connect(addr, ALPN).await.unwrap();
+    let _held = wait("accept", || b.accept()).await;
+    // Unfinished streams stay open; QUIC itself holds back the 33rd.
+    let mut open = Vec::new();
+    while let Ok(s) = tokio::time::timeout(Duration::from_millis(500), conn.open_uni()).await {
+        let mut s = s.unwrap();
+        s.write_all(&[1]).await.unwrap();
+        open.push(s);
+        if open.len() > 64 {
+            break;
+        }
+    }
+    assert_eq!(open.len(), ruda_proto::MAX_INCOMING_UNI_STREAMS);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn connections_use_bbrv3_congestion_control() {
     let relay = relay().await;
     let mut b = transport(&relay).await;

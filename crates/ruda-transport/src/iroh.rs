@@ -15,7 +15,7 @@ use ::iroh::endpoint::{
     RecvStream, SendStream, VarInt, presets,
 };
 use ::iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, TransportAddr};
-use ruda_proto::{CloseCode, MAX_VIDEO_FRAME, RecvLimits, Verdict};
+use ruda_proto::{CloseCode, MAX_INCOMING_UNI_STREAMS, MAX_VIDEO_FRAME, RecvLimits, Verdict};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -97,10 +97,16 @@ impl Settings {
 
 /// QUIC settings of every Rudá connection: BBRv3 congestion control
 /// instead of the default Cubic, under media's own delay-based rate
-/// control.
+/// control; at most [`MAX_INCOMING_UNI_STREAMS`] uni streams a Peer may
+/// have open at once; keep-alive and idle timeout.
 pub fn quic_config() -> ::iroh::endpoint::QuicTransportConfig {
-    ::iroh::endpoint::QuicTransportConfig::builder()
+    QuicTransportConfig::builder()
         .congestion_controller_factory(Arc::new(noq_proto::congestion::Bbr3Config::default()))
+        .max_concurrent_uni_streams(VarInt::from_u32(MAX_INCOMING_UNI_STREAMS as u32))
+        .keep_alive_interval(crate::KEEP_ALIVE)
+        .max_idle_timeout(Some(
+            IdleTimeout::try_from(crate::IDLE_TIMEOUT).expect("10 s fits a QUIC varint"),
+        ))
         .build()
 }
 
@@ -110,14 +116,7 @@ pub fn endpoint_builder(
     identity: &DeviceIdentity,
     settings: &Settings,
 ) -> ::iroh::endpoint::Builder {
-    let quic = QuicTransportConfig::builder()
-        .keep_alive_interval(crate::KEEP_ALIVE)
-        .max_idle_timeout(Some(
-            IdleTimeout::try_from(crate::IDLE_TIMEOUT).expect("10 s fits a QUIC varint"),
-        ))
-        .build();
     Endpoint::builder(presets::N0)
-        .transport_config(quic)
         .secret_key(identity.secret_key().clone())
         .alpns(vec![ALPN.to_vec()])
         .addr_filter(AddrFilter::relay_only())
