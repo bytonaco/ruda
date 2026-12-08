@@ -64,6 +64,13 @@ pub trait Encoder: Send {
         let _ = bps;
         Ok(())
     }
+
+    /// Temporal layers in the output: 2 puts every other frame on an
+    /// enhancement layer nothing refers to; 1 puts every frame on the base
+    /// layer, leaving deadline drops as the only relief.
+    fn temporal_layers(&self) -> u8 {
+        1
+    }
 }
 
 pub trait Decoder: Send {

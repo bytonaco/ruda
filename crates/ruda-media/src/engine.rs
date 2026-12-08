@@ -7,15 +7,15 @@
 //! how the deterministic simulation drives it. [`MediaEngine::threaded`]
 //! is the app's: capture, encode and each decode get their own threads.
 
-use crate::RateController;
 use crate::share::{Clock, Notify, Share, ShareHandle, ShareThreads};
 use crate::viewer::{Outgoing, ReceiverThread, ShareReceiver, ViewerSender, Wake};
 use crate::{Error, ShareSettings, Slot, StallWatch, Tile};
+use crate::{LayerSelector, PathSample, RateController, SharerHint};
 use ruda_capture::{Capture, GpuFrame};
 use ruda_codec::{Decoder, Encoder};
 use ruda_proto::{
-    DATAGRAM_FEEDBACK, EndpointId, Feedback, FrameReport, KeyframeReason, Preset, ShareId,
-    ShareState, ShareStatus, decode_feedback, decode_video_frame, encode_feedback,
+    DATAGRAM_FEEDBACK, Delivery, EndpointId, Feedback, FrameReport, KeyframeReason, Preset,
+    ShareId, ShareState, ShareStatus, decode_feedback, decode_video_frame, encode_feedback,
 };
 use ruda_transport::Stats;
 use std::collections::{BTreeMap, VecDeque};
@@ -170,7 +170,19 @@ pub enum MediaEvent {
         share_id: ShareId,
         reason: KeyframeReason,
     },
+    /// The layer policy changed what one Viewer of the local Share gets;
+    /// the Room tells that Viewer.
+    Delivery {
+        share_id: ShareId,
+        viewer: EndpointId,
+        delivery: Delivery,
+    },
+    /// Advice for the Sharer changed. Media never changes the preset.
+    SharerHint(SharerHint),
 }
+
+/// Probe frame ids: apart from every id the encoder gives out.
+const PROBE_IDS: u64 = 1 << 63;
 
 type OwnShare<B> = Share<<B as Backend>::Capture, <B as Backend>::Encoder>;
 
@@ -226,6 +238,12 @@ pub struct MediaEngine<B: Backend> {
     stalls: BTreeMap<ShareId, StallWatch>,
     /// Bitrate policy of the local Share.
     rate: Option<RateController>,
+    /// Layer and pause policy of the local Share's Viewers.
+    layers: Option<LayerSelector>,
+    /// Frames reset on deadline so far, by Peer.
+    resets: BTreeMap<EndpointId, u64>,
+    hint: SharerHint,
+    next_probe: u64,
     /// Feedback owed to the Sharer of each watched Share.
     reports: BTreeMap<ShareId, Report>,
     /// Slot waits of Shares and decodes already gone.
@@ -243,6 +261,10 @@ impl<B: Backend> MediaEngine<B> {
             receivers: BTreeMap::new(),
             stalls: BTreeMap::new(),
             rate: None,
+            layers: None,
+            resets: BTreeMap::new(),
+            hint: SharerHint::default(),
+            next_probe: PROBE_IDS,
             reports: BTreeMap::new(),
             past_wait: Duration::ZERO,
             events: VecDeque::new(),
@@ -309,6 +331,7 @@ impl<B: Backend> MediaEngine<B> {
         let encoder = self.backend.encoder_with(settings, capture.size())?;
         let share = Share::with_settings(share_id, settings, capture, encoder);
         self.rate = Some(RateController::for_settings(settings));
+        self.layers = Some(LayerSelector::for_settings(settings));
         self.events
             .push_back(MediaEvent::ShareState(share.handle().state()));
         self.share = Some(match &self.threads {
@@ -333,6 +356,8 @@ impl<B: Backend> MediaEngine<B> {
         }
         self.senders.clear();
         self.rate = None;
+        self.layers = None;
+        self.set_hint(SharerHint::default());
         let mut state = handle.state();
         state.state = ShareStatus::Ended;
         self.events.push_back(MediaEvent::ShareState(state));
@@ -346,6 +371,9 @@ impl<B: Backend> MediaEngine<B> {
             if let Some(rate) = &mut self.rate {
                 rate.add_viewer(viewer);
             }
+            if let Some(layers) = &mut self.layers {
+                layers.add_viewer(viewer);
+            }
             self.apply_rate();
         }
     }
@@ -356,6 +384,11 @@ impl<B: Backend> MediaEngine<B> {
             self.senders.remove(&viewer);
             if let Some(rate) = &mut self.rate {
                 rate.remove_viewer(viewer);
+            }
+            if let Some(layers) = &mut self.layers {
+                layers.remove_viewer(viewer);
+                let hint = layers.hint();
+                self.set_hint(hint);
             }
             self.apply_rate();
         }
@@ -376,13 +409,24 @@ impl<B: Backend> MediaEngine<B> {
         }
     }
 
-    /// The next frame for each Viewer, ready for its connection.
+    /// The next frame for each Viewer, ready for its connection: the
+    /// layers the layer policy allows it, or a probe while it is paused.
     pub fn outgoing(&mut self, now: Duration) -> Vec<(EndpointId, Outgoing)> {
-        let out: Vec<_> = self
+        self.select_layers(now);
+        let mut out: Vec<_> = self
             .senders
             .iter_mut()
             .filter_map(|(id, s)| s.poll(now).map(|out| (*id, out)))
             .collect();
+        if let Some(layers) = &mut self.layers {
+            let bytes = layers.probe_bytes();
+            for (id, sender) in &self.senders {
+                if layers.probe_due(*id, now) {
+                    out.push((*id, sender.probe(now, self.next_probe, bytes)));
+                    self.next_probe += 1;
+                }
+            }
+        }
         if let Some(rate) = &mut self.rate {
             for (viewer, o) in &out {
                 rate.on_sent(*viewer, o.frame_id, o.bytes.len(), now);
@@ -412,9 +456,63 @@ impl<B: Backend> MediaEngine<B> {
         self.apply_rate();
     }
 
+    /// Runs the layer policy on what was measured of each Viewer's path.
+    fn select_layers(&mut self, now: Duration) {
+        let Some(handle) = self.share() else { return };
+        let (Some(layers), Some(rate)) = (&mut self.layers, &mut self.rate) else {
+            return;
+        };
+        let share_id = handle.state().share_id;
+        let mut events = Vec::new();
+        for (viewer, sender) in &mut self.senders {
+            let sample = PathSample {
+                estimate: rate.estimate(*viewer).unwrap_or(0),
+                queue_delay: rate.queue_delay(*viewer, now).unwrap_or_default(),
+                resets: self.resets.get(viewer).copied().unwrap_or(0),
+            };
+            let before = layers.delivery(*viewer);
+            let Some(delivery) = layers.update(*viewer, now, sample) else {
+                continue;
+            };
+            sender.set_delivery(delivery);
+            rate.set_paused(*viewer, delivery == Delivery::Paused);
+            if before == Some(Delivery::Paused) {
+                // Resubscribed: it needs an IDR to decode again.
+                handle.request_keyframe();
+            }
+            events.push(MediaEvent::Delivery {
+                share_id,
+                viewer: *viewer,
+                delivery,
+            });
+        }
+        let hint = layers.hint();
+        self.events.extend(events);
+        self.set_hint(hint);
+        self.apply_rate();
+    }
+
+    fn set_hint(&mut self, hint: SharerHint) {
+        if hint != self.hint {
+            self.hint = hint;
+            self.events.push_back(MediaEvent::SharerHint(hint));
+        }
+    }
+
+    /// Advice for the Sharer of the local Share.
+    pub fn hint(&self) -> SharerHint {
+        self.hint
+    }
+
+    /// The local Share's layer policy, if it is sharing.
+    pub fn layers(&self) -> Option<&LayerSelector> {
+        self.layers.as_ref()
+    }
+
     /// The connection stats of the link to `peer`; they matter when it
     /// watches the local Share.
     pub fn link_stats(&mut self, now: Duration, peer: EndpointId, stats: Stats) {
+        self.resets.insert(peer, stats.resets);
         if let Some(rate) = &mut self.rate {
             rate.on_stats(peer, now, &stats);
         }
@@ -505,6 +603,10 @@ impl<B: Backend> MediaEngine<B> {
                 first_recv_us: at,
                 last_recv_us: at,
             });
+        }
+        // A probe only measures the path: reported, never decoded.
+        if header.is_probe() {
+            return;
         }
         match self.receivers.get_mut(&header.share_id) {
             Some(Decode::Inline(receiver)) => {

@@ -40,7 +40,7 @@ use gpui::{
     Window, WindowBounds, WindowHandle, WindowOptions, div, img, prelude::*, px, rgb, size,
 };
 use ruda_media::ShareSettings;
-use ruda_proto::{EndpointId, Invite, Preset, ShareId, initials, normalize_name};
+use ruda_proto::{Delivery, EndpointId, Invite, Preset, ShareId, initials, normalize_name};
 use ruda_room::MAX_MEMBERS;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -170,6 +170,8 @@ pub struct Tile {
     pub has_frame: bool,
     /// Frozen on the last frame, or dimmed and reconnecting.
     pub stall: ruda_media::Tile,
+    /// How much of the Share our path gets.
+    pub delivery: Delivery,
 }
 
 /// `m:ss` left, rounded up so it reads 0:00 only once time is up.
@@ -681,14 +683,41 @@ impl RudaApp {
                 name: s.name.clone(),
                 has_frame: video.frame(s.share_id).is_some(),
                 stall: s.stall,
+                delivery: s.delivery,
             })
             .collect()
     }
 
-    /// The note over tile `i`: "Reconnecting…" once it has dimmed.
+    /// The note over tile `i`: "Reconnecting…" once it has dimmed, or
+    /// "Connection too slow for this Share" while its Sharer has paused
+    /// our path.
     pub fn tile_note(&self, i: usize, cx: &App) -> Option<String> {
         let tile = self.tiles(cx).into_iter().nth(i)?;
-        tile.stall.dimmed().then(|| fl!("tile-reconnecting"))
+        tile_note(&tile)
+    }
+
+    /// The badge on tile `i`: "weak connection" on base layer only.
+    pub fn tile_badge(&self, i: usize, cx: &App) -> Option<String> {
+        let tile = self.tiles(cx).into_iter().nth(i)?;
+        tile_badge(tile.delivery)
+    }
+
+    /// Non-blocking advice for the Sharer: "N Viewer can't keep up ·
+    /// Switch to Light", "upload limited". Rudá never changes the preset.
+    pub fn share_hint(&self, cx: &App) -> Option<String> {
+        let room = self.room(cx)?;
+        let hint = room.hint;
+        let mut parts = Vec::new();
+        if hint.cant_keep_up > 0 {
+            parts.push(fl!("share-hint-cant-keep-up", count = hint.cant_keep_up));
+        }
+        if hint.switch_to_light {
+            parts.push(fl!("share-hint-switch-light"));
+        }
+        if hint.upload_limited {
+            parts.push(fl!("share-hint-upload-limited"));
+        }
+        (room.sharing && !parts.is_empty()).then(|| parts.join(" · "))
     }
 
     /// The Share filling the Room window.
@@ -1480,15 +1509,32 @@ impl RudaApp {
                 .size_full()
                 .when(dimmed, |d| d.opacity(0.4))
                 .child(share_picture(video.picture(share_id)));
-            let note = dimmed.then(|| {
+            let selector = if dimmed {
+                "tile-reconnecting"
+            } else {
+                "tile-too-slow"
+            };
+            let note = tile_note(t).map(|note| {
                 div()
                     .absolute()
                     .inset_0()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .debug_selector(move || format!("tile-reconnecting-{i}"))
-                    .child(fl!("tile-reconnecting"))
+                    .debug_selector(move || format!("{selector}-{i}"))
+                    .child(note)
+            });
+            let badge = tile_badge(t.delivery).map(|badge| {
+                div()
+                    .absolute()
+                    .bottom_2()
+                    .right_2()
+                    .px_2()
+                    .rounded_md()
+                    .bg(theme::elevated())
+                    .text_color(theme::danger())
+                    .debug_selector(move || format!("tile-badge-{i}"))
+                    .child(badge)
             });
             let group = SharedString::from(format!("tile-{i}"));
             let controls = div()
@@ -1534,6 +1580,7 @@ impl RudaApp {
                 .overflow_hidden()
                 .child(picture)
                 .children(note)
+                .children(badge)
                 .child(name_chip(&t.name))
                 .child(controls)
                 .into_any_element()
@@ -1603,6 +1650,14 @@ impl RudaApp {
                         .debug_selector(|| "share-timer".into())
                         .text_color(theme::danger())
                         .child(timer),
+                )
+            })
+            .when_some(self.share_hint(cx), |d, hint| {
+                d.child(
+                    div()
+                        .text_color(theme::muted())
+                        .debug_selector(|| "share-hint".into())
+                        .child(hint),
                 )
             })
             .when_some(bar.error, |d, error| {
@@ -1748,6 +1803,27 @@ fn share_picture(picture: Option<AnyElement>) -> AnyElement {
 }
 
 /// The Sharer's name over a corner of the picture.
+/// "Reconnecting…" over a dimmed tile, else "Connection too slow for this
+/// Share" while its Sharer has paused our path.
+fn tile_note(tile: &Tile) -> Option<String> {
+    if tile.stall.dimmed() {
+        Some(fl!("tile-reconnecting"))
+    } else if tile.delivery == Delivery::Paused {
+        Some(fl!("tile-too-slow"))
+    } else {
+        None
+    }
+}
+
+/// "weak connection" while our path gets the base layer only.
+fn tile_badge(delivery: Delivery) -> Option<String> {
+    match delivery {
+        Delivery::Weak => Some(fl!("tile-weak")),
+        Delivery::VeryWeak => Some(fl!("tile-very-weak")),
+        Delivery::Full | Delivery::Paused => None,
+    }
+}
+
 fn name_chip(name: &str) -> gpui::Div {
     div()
         .absolute()

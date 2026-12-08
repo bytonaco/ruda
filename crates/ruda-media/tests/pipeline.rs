@@ -2,7 +2,7 @@ use ruda_capture::GpuFrame;
 use ruda_capture::fake::FakeCapture;
 use ruda_codec::fake::{FakeDecoder, FakeEncoder};
 use ruda_media::{Share, ShareReceiver, ViewerSender, priority};
-use ruda_proto::{EndpointId, Preset, ShareId, decode_video_frame};
+use ruda_proto::{Delivery, EndpointId, Preset, ShareId, decode_video_frame};
 use ruda_transport::Priority;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -159,6 +159,73 @@ fn capture_and_encode_run_on_their_own_threads() {
     running.stop();
     assert!(first.expect("a frame").keyframe);
     assert!(second.expect("another frame").frame_id > 0);
+}
+
+/// Runs the Share for 1 s at 30 fps, passing what `sender` yields to a
+/// receiver; returns the (frame id, layer) of each frame sent.
+fn sent_for_a_second(
+    s: &mut Share<FakeCapture, FakeEncoder>,
+    sender: &mut ViewerSender,
+    receiver: &mut ShareReceiver<FakeDecoder>,
+    from: u32,
+) -> Vec<(u64, u8)> {
+    let mut sent = Vec::new();
+    for t in (from..from + 1000).step_by(5) {
+        let now = MS * t;
+        s.step(now).unwrap();
+        if let Some(out) = sender.poll(now) {
+            let (h, _) = decode_video_frame(&out.bytes).unwrap();
+            sent.push((h.frame_id, h.layer));
+            assert_eq!(receiver.receive(now, &out.bytes).keyframe_needed, None);
+        }
+    }
+    sent
+}
+
+#[test]
+fn a_weak_viewer_gets_the_base_layer_and_a_paused_one_nothing_until_an_idr() {
+    let mut s = share();
+    let slot = s.handle().add_viewer(viewer(1));
+    let mut sender = ViewerSender::new(&s.handle(), slot);
+    let mut receiver = ShareReceiver::new(SHARE, FakeDecoder::default());
+    let full = sent_for_a_second(&mut s, &mut sender, &mut receiver, 0);
+    assert!(full.iter().any(|(_, l)| *l == 1));
+
+    sender.set_delivery(Delivery::Weak);
+    let weak = sent_for_a_second(&mut s, &mut sender, &mut receiver, 1000);
+    assert!((14..=16).contains(&weak.len()), "{weak:?}");
+    assert!(weak.iter().all(|(_, l)| *l == 0));
+
+    sender.set_delivery(Delivery::Paused);
+    assert!(sent_for_a_second(&mut s, &mut sender, &mut receiver, 2000).is_empty());
+
+    // Resubscribed: nothing until the IDR it asks for, then base layer.
+    sender.set_delivery(Delivery::Weak);
+    let resumed = sent_for_a_second(&mut s, &mut sender, &mut receiver, 3000);
+    assert!(resumed.is_empty());
+    s.handle().request_keyframe();
+    let resumed = sent_for_a_second(&mut s, &mut sender, &mut receiver, 4000);
+    assert!(!resumed.is_empty());
+    assert_eq!(receiver.decode_errors(), 0);
+}
+
+#[test]
+fn a_probe_is_reported_but_never_decoded() {
+    let mut s = share();
+    let slot = s.handle().add_viewer(viewer(1));
+    let sender = ViewerSender::new(&s.handle(), slot);
+    s.step(Duration::ZERO).unwrap();
+    let probe = sender.probe(5 * MS, 1 << 63, 6_000);
+    assert_eq!(probe.frame_id, 1 << 63);
+    assert_eq!(probe.priority, Priority::Base);
+    let (h, payload) = decode_video_frame(&probe.bytes).unwrap();
+    assert!(h.is_probe() && !h.is_keyframe());
+    assert_eq!(payload.len(), 6_000);
+    let mut receiver = ShareReceiver::new(SHARE, FakeDecoder::default());
+    let out = receiver.receive(6 * MS, &probe.bytes);
+    assert_eq!(out.keyframe_needed, None);
+    assert!(receiver.display().take(6 * MS).is_none());
+    assert_eq!(receiver.decode_errors(), 0);
 }
 
 /// A decoder like VideoToolbox's: its frames say nothing of when they were

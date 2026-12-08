@@ -1,5 +1,6 @@
 use ruda_proto::{
-    Codec, ControlMessage, EndpointId, KeyframeReason, Preset, ShareId, ShareState, ShareStatus,
+    Codec, ControlMessage, Delivery, EndpointId, KeyframeReason, Preset, ShareId, ShareState,
+    ShareStatus,
 };
 use ruda_room::{Command, MediaCommand, ShareError, ShareEvent, Shares};
 
@@ -311,4 +312,63 @@ fn sharer_drops_a_lost_viewer_and_retells_its_share_on_return() {
         msg: ControlMessage::Subscribe { share_id: MINE },
     });
     assert_eq!(s.viewers(), [peer(1)]);
+}
+
+#[test]
+fn the_sharer_tells_only_that_viewer_what_its_path_gets() {
+    let mut s = sharing();
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: ControlMessage::Subscribe { share_id: MINE },
+    });
+    drain(&mut s);
+    for viewer in [peer(1), peer(2)] {
+        s.handle(ShareEvent::Delivery {
+            share_id: MINE,
+            viewer,
+            delivery: Delivery::Weak,
+        });
+    }
+    // Peer 2 does not watch: nothing goes to it.
+    assert_eq!(
+        drain(&mut s),
+        [Command::Send {
+            to: peer(1),
+            msg: ControlMessage::Delivery {
+                share_id: MINE,
+                delivery: Delivery::Weak
+            }
+        }]
+    );
+}
+
+#[test]
+fn a_viewer_learns_what_its_path_gets_from_that_sharer_only() {
+    let mut s = room();
+    let theirs = ShareId(7);
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: ControlMessage::ShareState(state(theirs, ShareStatus::Live)),
+    });
+    s.handle(ShareEvent::Watch(theirs));
+    assert_eq!(s.delivery(theirs), Delivery::Full);
+    let told = |delivery| ControlMessage::Delivery {
+        share_id: theirs,
+        delivery,
+    };
+    s.handle(ShareEvent::Received {
+        from: peer(2),
+        msg: told(Delivery::Paused),
+    });
+    assert_eq!(s.delivery(theirs), Delivery::Full);
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: told(Delivery::Paused),
+    });
+    assert_eq!(s.delivery(theirs), Delivery::Paused);
+    // Watching anew starts from every frame until told otherwise.
+    s.handle(ShareEvent::Unwatch(theirs));
+    assert_eq!(s.delivery(theirs), Delivery::Full);
+    s.handle(ShareEvent::Watch(theirs));
+    assert_eq!(s.delivery(theirs), Delivery::Full);
 }
