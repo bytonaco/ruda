@@ -1,174 +1,187 @@
-use ruda_media::{KEYFRAME_MERGE, LossRecovery, Recovery, STALL_IDR_AFTER, StallRecovery};
-use ruda_proto::{FrameFlags, KeyframeReason, ShareId, VideoFrameHeader};
+//! Codec and GPU failures: recreate and carry on within a budget of three
+//! in ten seconds, then fail clearly and locally.
+
+use ruda_media::{FakeFaults, MediaEngine, MediaEvent, ScriptedBackend};
+use ruda_proto::{EndpointId, KeyframeReason, Preset, ShareId, ShareStatus};
 use std::time::Duration;
 
-fn ms(n: u64) -> Duration {
-    Duration::from_millis(n)
-}
+const SHARE: ShareId = ShareId(9);
+const OTHER: ShareId = ShareId(10);
+const VIEWER: EndpointId = EndpointId([2; 32]);
+const MS: Duration = Duration::from_millis(1);
 
-const NONE: FrameFlags = FrameFlags(0);
-
-/// A frame of the usual two-layer pattern: odd ids are enhancement.
-fn frame(id: u64, seq: u8, flags: FrameFlags) -> VideoFrameHeader {
-    VideoFrameHeader {
-        share_id: ShareId(1),
-        generation: 0,
-        frame_id: id,
-        layer: u8::from(id % 2 == 1 && !flags.contains(FrameFlags::REFS_LTR)),
-        flags: flags.with_base_seq(seq),
-        capture_ts_us: id * 33_000,
-        send_ts_us: id * 33_000,
-    }
-}
-
-/// An IDR the encoder keeps as an LTR frame.
-fn key(id: u64) -> VideoFrameHeader {
-    frame(
-        id,
-        0,
-        FrameFlags(FrameFlags::KEYFRAME.0 | FrameFlags::LTR_MARK.0),
-    )
-}
-
-/// Feeds one frame, decoding it when allowed: (decoded, request, ack).
-fn feed(
-    r: &mut LossRecovery,
+/// A Sharer streaming to one Viewer, both on fake media with `faults`.
+struct Pair {
+    sharer: MediaEngine<ScriptedBackend>,
+    viewer: MediaEngine<ScriptedBackend>,
     now: Duration,
-    h: VideoFrameHeader,
-) -> (bool, Option<Recovery>, Option<u64>) {
-    let v = r.frame(now, &h);
-    let ack = if v.decode { r.decoded(&h) } else { None };
-    (v.decode, v.request, ack)
+    /// (frame id, keyframe) of everything sent.
+    sent: Vec<(u64, bool)>,
+    events: Vec<MediaEvent>,
 }
 
-#[test]
-fn in_order_frames_decode_without_requests_and_ltrs_are_acked() {
-    let mut r = LossRecovery::new();
-    assert_eq!(feed(&mut r, ms(0), key(0)), (true, None, Some(0)));
-    assert_eq!(feed(&mut r, ms(33), frame(1, 0, NONE)), (true, None, None));
-    assert_eq!(feed(&mut r, ms(66), frame(2, 1, NONE)), (true, None, None));
-    assert_eq!(feed(&mut r, ms(99), frame(3, 1, NONE)), (true, None, None));
-    assert_eq!(
-        feed(&mut r, ms(132), frame(4, 2, FrameFlags::LTR_MARK)),
-        (true, None, Some(4))
-    );
-}
+impl Pair {
+    fn new(faults: &FakeFaults) -> Self {
+        let mut sharer = MediaEngine::new(ScriptedBackend::new(faults.clone()));
+        let mut viewer = MediaEngine::new(ScriptedBackend::new(faults.clone()));
+        sharer.start_share(SHARE, Preset::Balanced).unwrap();
+        sharer.add_viewer(SHARE, VIEWER);
+        viewer.watch(SHARE).unwrap();
+        viewer.watch(OTHER).unwrap();
+        Pair {
+            sharer,
+            viewer,
+            now: Duration::ZERO,
+            sent: Vec::new(),
+            events: Vec::new(),
+        }
+    }
 
-#[test]
-fn lost_base_frame_with_an_acked_ltr_asks_for_ltr_recovery() {
-    let mut r = LossRecovery::new();
-    feed(&mut r, ms(0), key(0));
-    feed(&mut r, ms(33), frame(1, 0, NONE));
-    // Base frame 2 (seq 1) is lost; its enhancement 3 can't decode, but
-    // enhancement frames never ask for anything.
-    assert_eq!(feed(&mut r, ms(99), frame(3, 1, NONE)), (false, None, None));
-    // Base frame 4 shows the gap.
-    assert_eq!(
-        feed(&mut r, ms(132), frame(4, 2, NONE)),
-        (
-            false,
-            Some(Recovery::Ltr {
-                last_good_frame_id: 1
-            }),
-            None
-        )
-    );
-    // Later frames wait for the LTR-P frame without asking again.
-    assert_eq!(
-        feed(&mut r, ms(198), frame(6, 3, NONE)),
-        (false, None, None)
-    );
-    assert_eq!(
-        feed(&mut r, ms(231), frame(7, 4, FrameFlags::REFS_LTR)),
-        (true, None, None)
-    );
-    // The chain goes on from the LTR-P frame.
-    assert_eq!(feed(&mut r, ms(264), frame(9, 4, NONE)), (true, None, None));
-    assert_eq!(
-        feed(&mut r, ms(297), frame(10, 5, NONE)),
-        (true, None, None)
-    );
-}
+    fn run(&mut self, d: Duration) {
+        let end = self.now + d;
+        while self.now < end {
+            self.now += 5 * MS;
+            let _ = self.sharer.step(self.now);
+            for (_, out) in self.sharer.outgoing(self.now) {
+                let (header, _) = ruda_proto::decode_video_frame(&out.bytes).unwrap();
+                self.sent.push((header.frame_id, header.is_keyframe()));
+                self.viewer.receive(self.now, &out.bytes);
+            }
+            while let Some(e) = self.sharer.poll_event() {
+                self.events.push(e);
+            }
+            while let Some(e) = self.viewer.poll_event() {
+                if let MediaEvent::KeyframeNeeded { share_id, reason } = e {
+                    assert_eq!(reason, KeyframeReason::DecoderReset);
+                    if share_id == SHARE {
+                        self.sharer.keyframe_request(SHARE);
+                    }
+                }
+                self.events.push(e);
+            }
+        }
+    }
 
-#[test]
-fn lost_base_frame_without_ltr_asks_for_a_loss_idr() {
-    let mut r = LossRecovery::new();
-    feed(&mut r, ms(0), frame(0, 0, FrameFlags::KEYFRAME));
-    assert_eq!(
-        feed(&mut r, ms(66), frame(4, 2, NONE)),
-        (false, Some(Recovery::Keyframe(KeyframeReason::Loss)), None)
-    );
-    // Asked again no sooner than the merge window.
-    assert_eq!(feed(&mut r, ms(400), frame(6, 3, NONE)).1, None);
-    assert_eq!(
-        feed(&mut r, ms(66) + KEYFRAME_MERGE, frame(8, 4, NONE)).1,
-        Some(Recovery::Keyframe(KeyframeReason::Loss))
-    );
-    assert_eq!(
-        feed(&mut r, ms(700), frame(10, 0, FrameFlags::KEYFRAME)),
-        (true, None, None)
-    );
-}
+    fn keyframes(&self) -> usize {
+        self.sent.iter().filter(|(_, k)| *k).count()
+    }
 
-#[test]
-fn unanswered_ltr_recovery_falls_back_to_an_idr() {
-    let mut r = LossRecovery::new();
-    feed(&mut r, ms(0), key(0));
-    assert!(matches!(
-        feed(&mut r, ms(66), frame(4, 2, NONE)).1,
-        Some(Recovery::Ltr { .. })
-    ));
-    assert_eq!(
-        feed(&mut r, ms(66) + KEYFRAME_MERGE, frame(20, 9, NONE)).1,
-        Some(Recovery::Keyframe(KeyframeReason::Loss))
-    );
-}
-
-#[test]
-fn enhancement_loss_needs_no_recovery() {
-    let mut r = LossRecovery::new();
-    feed(&mut r, ms(0), key(0));
-    // Only base frames arrive, as for a Weak Viewer or after enhancement
-    // loss: frame ids jump, nothing is asked.
-    for (i, id) in [2u64, 4, 6, 8].into_iter().enumerate() {
-        let out = feed(&mut r, ms(id * 33), frame(id, i as u8 + 1, NONE));
-        assert_eq!(out, (true, None, None), "frame {id}");
+    fn shown(&self) -> u64 {
+        self.viewer.display(SHARE).unwrap().stats().puts
     }
 }
 
 #[test]
-fn base_sequence_wraps_at_sixteen() {
-    let mut r = LossRecovery::new();
-    feed(&mut r, ms(0), frame(0, 0, FrameFlags::KEYFRAME));
-    for n in 1..40u64 {
-        let out = feed(&mut r, ms(n * 66), frame(n * 2, (n % 16) as u8, NONE));
-        assert_eq!(out, (true, None, None), "base frame {n}");
+fn an_encoder_error_is_recreated_and_the_next_frame_is_an_idr_with_ids_still_rising() {
+    let faults = FakeFaults::new();
+    let mut p = Pair::new(&faults);
+    p.run(300 * MS);
+    let keyframes = p.keyframes();
+    faults.fail_encodes(1);
+    p.run(300 * MS);
+    assert!(p.sharer.share().is_some(), "the Share goes on");
+    assert_eq!(p.keyframes(), keyframes + 1);
+    assert!(p.sent.windows(2).all(|w| w[0].0 < w[1].0));
+}
+
+#[test]
+fn three_encoder_errors_in_ten_seconds_recover_and_a_fourth_stops_the_share() {
+    let faults = FakeFaults::new();
+    let mut p = Pair::new(&faults);
+    p.run(200 * MS);
+    for _ in 0..3 {
+        faults.fail_encodes(1);
+        p.run(200 * MS);
     }
+    assert!(p.sharer.share().is_some());
+    faults.fail_encodes(1);
+    p.run(200 * MS);
+    assert!(p.sharer.share().is_none());
+    assert!(p.events.iter().any(|e| matches!(
+        e,
+        MediaEvent::ShareFailed { share_id, .. } if *share_id == SHARE
+    )));
+    assert!(p.events.iter().any(|e| matches!(
+        e,
+        MediaEvent::ShareState(s) if s.state == ShareStatus::Ended
+    )));
 }
 
 #[test]
-fn stall_asks_for_one_idr_after_a_second_without_a_decodable_frame() {
-    assert_eq!(STALL_IDR_AFTER, Duration::from_secs(1));
-    let mut s = StallRecovery::new();
-    assert!(!s.poll(ms(5_000)), "not expecting frames");
-    s.expect(ms(0), true);
-    s.decoded(ms(100));
-    assert!(!s.poll(ms(100) + STALL_IDR_AFTER - ms(1)));
-    assert!(s.poll(ms(100) + STALL_IDR_AFTER));
-    // One request per stall.
-    assert!(!s.poll(ms(5_000)));
-    s.decoded(ms(5_000));
-    assert!(s.poll(ms(5_000) + STALL_IDR_AFTER));
+fn encoder_attempts_older_than_ten_seconds_are_forgiven() {
+    let faults = FakeFaults::new();
+    let mut p = Pair::new(&faults);
+    for _ in 0..6 {
+        faults.fail_encodes(1);
+        p.run(Duration::from_secs(4));
+    }
+    assert!(p.sharer.share().is_some());
 }
 
 #[test]
-fn no_stall_idr_while_frames_are_not_expected() {
-    let mut s = StallRecovery::new();
-    s.expect(ms(0), true);
-    s.expect(ms(500), false);
-    assert!(!s.poll(ms(3_000)));
-    // Expecting again starts a fresh second.
-    s.expect(ms(3_000), true);
-    assert!(!s.poll(ms(3_999)));
-    assert!(s.poll(ms(4_000)));
+fn a_decoder_error_is_recreated_and_asks_for_an_idr() {
+    let faults = FakeFaults::new();
+    let mut p = Pair::new(&faults);
+    p.run(300 * MS);
+    let keyframes = p.keyframes();
+    faults.fail_decodes(1);
+    p.run(300 * MS);
+    assert!(!p.viewer.decode_failed(SHARE));
+    assert_eq!(p.keyframes(), keyframes + 1, "the IDR it asked for");
+    let shown = p.shown();
+    p.run(300 * MS);
+    assert!(p.shown() > shown);
+}
+
+#[test]
+fn a_decoder_that_keeps_failing_fails_only_its_tile_and_retry_brings_it_back() {
+    let faults = FakeFaults::new();
+    let mut p = Pair::new(&faults);
+    p.run(200 * MS);
+    for _ in 0..4 {
+        faults.fail_decodes(1);
+        p.run(200 * MS);
+    }
+    assert!(p.viewer.decode_failed(SHARE));
+    assert!(!p.viewer.decode_failed(OTHER));
+    assert!(p.sharer.share().is_some(), "the Sharer is unaffected");
+
+    p.viewer.retry(SHARE).unwrap();
+    p.run(300 * MS);
+    assert!(!p.viewer.decode_failed(SHARE));
+    let shown = p.shown();
+    p.run(300 * MS);
+    assert!(p.shown() > shown);
+}
+
+#[test]
+fn a_lost_device_recreates_capture_encoder_and_decoder_with_an_idr() {
+    let faults = FakeFaults::new();
+    let mut p = Pair::new(&faults);
+    p.run(300 * MS);
+    let keyframes = p.keyframes();
+    let shown = p.shown();
+    faults.lose_device();
+    p.run(500 * MS);
+    assert!(p.sharer.share().is_some());
+    assert!(!p.viewer.decode_failed(SHARE));
+    assert!(p.keyframes() > keyframes);
+    assert!(p.shown() > shown + 3);
+}
+
+#[test]
+fn a_device_lost_call_resubscribes_every_watched_share() {
+    let faults = FakeFaults::new();
+    let mut p = Pair::new(&faults);
+    p.run(100 * MS);
+    p.viewer.device_lost();
+    let mut asked = Vec::new();
+    while let Some(e) = p.viewer.poll_event() {
+        if let MediaEvent::KeyframeNeeded { share_id, reason } = e {
+            assert_eq!(reason, KeyframeReason::DecoderReset);
+            asked.push(share_id);
+        }
+    }
+    asked.sort();
+    assert_eq!(asked, [SHARE, OTHER]);
 }

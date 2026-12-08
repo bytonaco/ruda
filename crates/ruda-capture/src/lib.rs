@@ -15,6 +15,16 @@ use std::time::Duration;
 pub enum Error {
     #[error("backend failure: {0}")]
     Backend(String),
+    /// The graphics device under the capture was lost (a GPU reset or
+    /// removal): capture must be recreated on a new device.
+    #[error("graphics device lost: {0}")]
+    DeviceLost(String),
+}
+
+impl Error {
+    pub fn is_device_lost(&self) -> bool {
+        matches!(self, Error::DeviceLost(_))
+    }
 }
 
 /// One captured frame as a native GPU handle. There is no cross-platform
@@ -53,6 +63,30 @@ impl GpuFrame {
             GpuFrame::Native(frame) => frame.capture_ts_us = ts,
         }
     }
+}
+
+/// What a Source is: a whole Display or one window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SourceKind {
+    Display,
+    Window,
+}
+
+/// What a Sharer captures: one Display or one window (never an app or a
+/// region). Plain data: the picker and the grid hand it around, and the
+/// platform capture turns it back into a handle.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Source {
+    pub kind: SourceKind,
+    /// The platform handle: `CGDirectDisplayID` or `CGWindowID` on macOS,
+    /// `HMONITOR` or `HWND` on Windows.
+    pub id: u64,
+    /// The window title, or the Display's name.
+    pub name: String,
+    /// The app that owns a window.
+    pub app: Option<String>,
+    /// Native size in pixels.
+    pub size: (u32, u32),
 }
 
 /// A running capture of one Source.

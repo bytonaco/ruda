@@ -146,7 +146,7 @@ fn control_vectors() -> Vec<(&'static str, ControlMessage, &'static str)> {
                 share_id,
                 last_good_frame_id: 9,
             },
-            "05820b820709",
+            "05820c820709",
         ),
         (
             "ltr_ack",
@@ -154,7 +154,7 @@ fn control_vectors() -> Vec<(&'static str, ControlMessage, &'static str)> {
                 share_id,
                 frame_id: 8,
             },
-            "05820c820708",
+            "05820d820708",
         ),
     ]
 }
@@ -200,8 +200,8 @@ fn control_message_indices_are_frozen() {
             ("incompatible", 8),
             ("profile", 9),
             ("delivery", 10),
-            ("ltr_recovery", 11),
-            ("ltr_ack", 12),
+            ("ltr_recovery", 12),
+            ("ltr_ack", 13),
         ]
     );
 }

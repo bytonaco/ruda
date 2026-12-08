@@ -11,6 +11,7 @@ mod popout;
 mod profile_form;
 mod settings;
 mod share_dialog;
+use crate::source_picker::GridItem;
 use share_dialog::preset_name;
 pub mod video;
 
@@ -172,6 +173,8 @@ pub struct Tile {
     pub stall: ruda_media::Tile,
     /// How much of the Share our path gets.
     pub delivery: Delivery,
+    /// The decoder gave out: "Can't play this Share · Retry".
+    pub failed: bool,
 }
 
 /// `m:ss` left, rounded up so it reads 0:00 only once time is up.
@@ -207,6 +210,11 @@ pub struct RudaApp {
     dialog: Option<ShareDialog>,
     /// The bottom bar's preset menu is open.
     preset_menu: bool,
+    /// The Source grid of the dialog's Source tab, where the OS has no
+    /// picker of its own.
+    source_grid: Vec<GridItem>,
+    /// The grid refresh loop, while the Source tab shows.
+    grid_task: Option<Task<()>>,
     _ticker: Task<()>,
 }
 
@@ -288,6 +296,8 @@ impl RudaApp {
             popouts: BTreeMap::new(),
             dialog: None,
             preset_menu: false,
+            source_grid: Vec::new(),
+            grid_task: None,
             _ticker: ticker,
         }
     }
@@ -653,6 +663,26 @@ impl RudaApp {
             .collect()
     }
 
+    /// What each Member's Share captures, parallel to
+    /// [`member_rows`](Self::member_rows): "Window · Docs". Empty for a
+    /// Member who is not sharing or has not said yet.
+    pub fn member_sources(&self, cx: &App) -> Vec<Option<String>> {
+        let Some(room) = self.room(cx) else {
+            return Vec::new();
+        };
+        room.member_ids
+            .iter()
+            .map(|id| {
+                let view = if Some(*id) == room.local {
+                    room.share_source.as_ref().filter(|_| room.sharing)
+                } else {
+                    room.sources.iter().find(|(s, _)| s == id).map(|(_, v)| v)
+                };
+                view.map(share_dialog::source_chip)
+            })
+            .collect()
+    }
+
     pub fn bottom_bar(&self, cx: &App) -> Option<BottomBar> {
         let room = self.room(cx)?;
         let now = self.store.read(cx).now();
@@ -666,6 +696,7 @@ impl RudaApp {
             error: room.share_error.as_ref().map(|e| match e {
                 ShareProblem::NoHardware => fl!("share-no-hardware"),
                 ShareProblem::Failed(error) => fl!("share-failed", error = error.as_str()),
+                ShareProblem::EncoderFailed(_) => fl!("share-encoder-failed"),
             }),
         })
     }
@@ -684,6 +715,7 @@ impl RudaApp {
                 has_frame: video.frame(s.share_id).is_some(),
                 stall: s.stall,
                 delivery: s.delivery,
+                failed: s.failed,
             })
             .collect()
     }
@@ -1318,6 +1350,7 @@ impl RudaApp {
                 .child(div().flex_1().child(shown_name(name)))
         };
         let notes = self.member_links(cx);
+        let sources = self.member_sources(cx);
         let members =
             self.member_rows(cx)
                 .into_iter()
@@ -1341,7 +1374,18 @@ impl RudaApp {
                                 24.,
                             ),
                         ))
-                        .child(div().flex_1().child(shown_name(&row.name)))
+                        .child(div().flex_1().child(shown_name(&row.name)).when_some(
+                            sources.get(i).cloned().flatten(),
+                            |d, chip| {
+                                d.child(
+                                    div()
+                                        .debug_selector(move || format!("member-source-{i}"))
+                                        .text_size(theme::small_size())
+                                        .text_color(theme::muted())
+                                        .child(chip),
+                                )
+                            },
+                        ))
                         .when_some(notes.get(i).cloned().flatten(), |d, note| {
                             d.child(muted(note))
                         })
@@ -1504,12 +1548,14 @@ impl RudaApp {
         let mut elements = tiles.iter().enumerate().map(|(i, t)| {
             let share_id = t.share_id;
             // A stalled tile keeps its last frame: nothing new reaches the slot.
-            let dimmed = t.stall.dimmed();
+            let dimmed = t.stall.dimmed() || t.failed;
             let picture = div()
                 .size_full()
                 .when(dimmed, |d| d.opacity(0.4))
                 .child(share_picture(video.picture(share_id)));
-            let selector = if dimmed {
+            let selector = if t.failed {
+                "tile-cant-play"
+            } else if dimmed {
                 "tile-reconnecting"
             } else {
                 "tile-too-slow"
@@ -1523,6 +1569,16 @@ impl RudaApp {
                     .justify_center()
                     .debug_selector(move || format!("{selector}-{i}"))
                     .child(note)
+                    .when(t.failed, |d| {
+                        d.gap_2().child(
+                            button(("retry-tile", i), fl!("tile-retry"), Kind::Ghost)
+                                .bg(theme::elevated())
+                                .debug_selector(move || format!("retry-tile-{i}"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.send(Intent::RetryWatch(share_id), cx)
+                                })),
+                        )
+                    })
             });
             let badge = tile_badge(t.delivery).map(|badge| {
                 div()
@@ -1622,6 +1678,13 @@ impl RudaApp {
             .border_color(theme::border())
             .bg(theme::elevated())
             .child(share_button)
+            .when(bar.sharing, |d| {
+                d.child(
+                    button("change-source", fl!("source-change"), Kind::Ghost)
+                        .debug_selector(|| "change-source".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.change_source(cx))),
+                )
+            })
             .when_some(bar.preset, |d, preset| {
                 d.child(
                     button("preset-menu", preset_name(preset), Kind::Ghost)
@@ -1806,7 +1869,9 @@ fn share_picture(picture: Option<AnyElement>) -> AnyElement {
 /// "Reconnecting…" over a dimmed tile, else "Connection too slow for this
 /// Share" while its Sharer has paused our path.
 fn tile_note(tile: &Tile) -> Option<String> {
-    if tile.stall.dimmed() {
+    if tile.failed {
+        Some(fl!("tile-cant-play"))
+    } else if tile.stall.dimmed() {
         Some(fl!("tile-reconnecting"))
     } else if tile.delivery == Delivery::Paused {
         Some(fl!("tile-too-slow"))

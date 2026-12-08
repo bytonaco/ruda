@@ -1,6 +1,7 @@
 use crate::Command;
 use ruda_proto::{
-    ControlMessage, Delivery, EndpointId, KeyframeReason, Preset, ShareId, ShareState, ShareStatus,
+    ControlMessage, Delivery, EndpointId, KeyframeReason, Preset, ShareId, ShareSource, ShareState,
+    ShareStatus, normalize_source_name,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -62,6 +63,8 @@ pub enum ShareEvent {
     LinkDown(EndpointId),
     /// The media engine reports the local Share.
     MediaState(ShareState),
+    /// The media engine reports what the local Share captures.
+    MediaSource(ShareSource),
     /// The local Member stops sharing.
     Stop,
     /// The local Member starts watching a Share.
@@ -99,6 +102,7 @@ pub enum ShareError {
 struct Mine {
     share_id: ShareId,
     state: Option<ShareState>,
+    source: Option<ShareSource>,
     viewers: BTreeSet<EndpointId>,
 }
 
@@ -110,6 +114,8 @@ pub struct Shares {
     mine: Option<Mine>,
     /// Live Shares by Sharer.
     remote: BTreeMap<EndpointId, ShareState>,
+    /// What each Sharer says its Share captures.
+    sources: BTreeMap<EndpointId, ShareSource>,
     watching: BTreeSet<ShareId>,
     /// What each watched Share's Sharer says our path gets.
     deliveries: BTreeMap<ShareId, Delivery>,
@@ -125,6 +131,7 @@ impl Shares {
             members: BTreeSet::new(),
             mine: None,
             remote: BTreeMap::new(),
+            sources: BTreeMap::new(),
             watching: BTreeSet::new(),
             deliveries: BTreeMap::new(),
             down: BTreeSet::new(),
@@ -144,6 +151,7 @@ impl Shares {
         self.mine = Some(Mine {
             share_id,
             state: None,
+            source: None,
             viewers: BTreeSet::new(),
         });
         self.media(MediaCommand::StartShare { share_id, preset });
@@ -160,6 +168,12 @@ impl Shares {
     /// Other Members' Shares, by Sharer.
     pub fn shares(&self) -> Vec<(EndpointId, ShareState)> {
         self.remote.iter().map(|(id, s)| (*id, *s)).collect()
+    }
+
+    /// What `sharer`'s live Share captures, if it has said.
+    pub fn source_of(&self, sharer: EndpointId) -> Option<&ShareSource> {
+        let share_id = self.remote.get(&sharer)?.share_id;
+        self.sources.get(&sharer).filter(|s| s.share_id == share_id)
     }
 
     /// Whether the link to this Member is down, e.g. to show its tile
@@ -225,6 +239,7 @@ impl Shares {
             ShareEvent::LinkUp(id) => self.link_up(id),
             ShareEvent::LinkDown(id) => self.link_down(id),
             ShareEvent::MediaState(state) => self.on_media_state(state),
+            ShareEvent::MediaSource(source) => self.on_media_source(source),
             ShareEvent::Stop => {
                 if let Some(mine) = &self.mine {
                     let share_id = mine.share_id;
@@ -247,7 +262,7 @@ impl Shares {
                 }
             }
             ShareEvent::RequestKeyframe { share_id, reason } => {
-                self.to_sharer(
+                self.send_to_sharer(
                     share_id,
                     ControlMessage::KeyframeRequest { share_id, reason },
                 );
@@ -255,7 +270,7 @@ impl Shares {
             ShareEvent::LtrRecovery {
                 share_id,
                 last_good_frame_id,
-            } => self.to_sharer(
+            } => self.send_to_sharer(
                 share_id,
                 ControlMessage::LtrRecovery {
                     share_id,
@@ -263,7 +278,7 @@ impl Shares {
                 },
             ),
             ShareEvent::LtrAck { share_id, frame_id } => {
-                self.to_sharer(share_id, ControlMessage::LtrAck { share_id, frame_id });
+                self.send_to_sharer(share_id, ControlMessage::LtrAck { share_id, frame_id });
             }
             ShareEvent::Delivery {
                 share_id,
@@ -278,7 +293,7 @@ impl Shares {
     }
 
     /// Sends `msg` to the Sharer of a watched Share.
-    fn to_sharer(&mut self, share_id: ShareId, msg: ControlMessage) {
+    fn send_to_sharer(&mut self, share_id: ShareId, msg: ControlMessage) {
         if self.watching.contains(&share_id)
             && let Some(sharer) = self.sharer_of(share_id)
         {
@@ -288,14 +303,24 @@ impl Shares {
 
     fn link_up(&mut self, id: EndpointId) {
         self.down.remove(&id);
-        if let Some(state) = self.mine.as_ref().and_then(|m| m.state) {
-            self.send(id, ControlMessage::ShareState(state));
-        }
+        self.send_mine(id);
         // Reconnect means resubscribe: the Sharer starts us with an IDR.
         if let Some(share_id) = self.remote.get(&id).map(|s| s.share_id)
             && self.watching.contains(&share_id)
         {
             self.send(id, ControlMessage::Subscribe { share_id });
+        }
+    }
+
+    /// Tells `to` about the local Share: its state, then its Source.
+    fn send_mine(&mut self, to: EndpointId) {
+        let Some(mine) = &self.mine else { return };
+        let (state, source) = (mine.state, mine.source.clone());
+        if let Some(state) = state {
+            self.send(to, ControlMessage::ShareState(state));
+            if let Some(source) = source {
+                self.send(to, ControlMessage::ShareSource(source));
+            }
         }
     }
 
@@ -316,10 +341,8 @@ impl Shares {
         }
         let joined: Vec<_> = list.difference(&self.members).copied().collect();
         self.members = list;
-        if let Some(state) = self.mine.as_ref().and_then(|m| m.state) {
-            for id in joined {
-                self.send(id, ControlMessage::ShareState(state));
-            }
+        for id in joined {
+            self.send_mine(id);
         }
     }
 
@@ -328,9 +351,25 @@ impl Shares {
             return;
         }
         match msg {
+            ControlMessage::ShareSource(mut source) => {
+                // Only the live Share's Source counts, and the newest wins.
+                let current = self.remote.get(&from).is_some_and(|s| {
+                    s.share_id == source.share_id && s.generation <= source.generation
+                });
+                let newer = self.sources.get(&from).is_none_or(|old| {
+                    old.share_id != source.share_id || old.generation <= source.generation
+                });
+                if current && newer {
+                    source.name = normalize_source_name(&source.name);
+                    self.sources.insert(from, source);
+                }
+            }
             ControlMessage::ShareState(state) => {
                 let old = match state.state {
-                    ShareStatus::Ended => self.remote.remove(&from),
+                    ShareStatus::Ended => {
+                        self.sources.remove(&from);
+                        self.remote.remove(&from)
+                    }
                     _ => self.remote.insert(from, state),
                 };
                 if let Some(old) = old
@@ -396,8 +435,20 @@ impl Shares {
     fn member_gone(&mut self, id: EndpointId) {
         self.down.remove(&id);
         self.remove_viewer(id);
+        self.sources.remove(&id);
         if let Some(old) = self.remote.remove(&id) {
             self.watching.remove(&old.share_id);
+        }
+    }
+
+    fn on_media_source(&mut self, source: ShareSource) {
+        let Some(mine) = &mut self.mine else { return };
+        if mine.share_id != source.share_id {
+            return;
+        }
+        mine.source = Some(source.clone());
+        for id in self.members.clone() {
+            self.send(id, ControlMessage::ShareSource(source.clone()));
         }
     }
 

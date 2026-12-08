@@ -196,10 +196,14 @@ pub enum ControlMessage {
         #[n(1)]
         delivery: Delivery,
     },
+    /// What a Sharer's Share captures, sent to every Member right after the
+    /// `ShareState` of the same generation.
+    #[n(11)]
+    ShareSource(#[n(0)] ShareSource),
     /// A Viewer lost a base-layer frame and asks for an LTR-P frame that
     /// refers only to an LTR frame it has acked. `last_good_frame_id` is
     /// the newest frame it decoded.
-    #[n(11)]
+    #[n(12)]
     LtrRecovery {
         #[n(0)]
         share_id: ShareId,
@@ -208,7 +212,7 @@ pub enum ControlMessage {
     },
     /// A Viewer decoded an LTR-marked frame; the Sharer may refer to it in
     /// a recovery once every Viewer has acked it.
-    #[n(12)]
+    #[n(13)]
     LtrAck {
         #[n(0)]
         share_id: ShareId,
@@ -314,4 +318,29 @@ pub struct ShareState {
     pub fps: u32,
     #[n(8)]
     pub has_audio: bool,
+}
+
+/// What a Source is: a whole Display or one window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
+#[cbor(index_only)]
+pub enum SourceKind {
+    #[n(0)]
+    Display,
+    #[n(1)]
+    Window,
+}
+
+/// The Source of a Share, as Members show it. The name is the window title
+/// or Display name; receivers normalise it again.
+#[derive(Clone, Debug, PartialEq, Eq, Encode, Decode)]
+pub struct ShareSource {
+    #[n(0)]
+    pub share_id: ShareId,
+    /// The `ShareState` generation this Source goes with.
+    #[n(1)]
+    pub generation: u32,
+    #[n(2)]
+    pub kind: SourceKind,
+    #[n(3)]
+    pub name: String,
 }

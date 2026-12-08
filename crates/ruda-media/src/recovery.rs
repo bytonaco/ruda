@@ -1,169 +1,68 @@
-//! Viewer-side loss and stall recovery. Sans-IO: the caller passes the
-//! time and each frame's header.
-//!
-//! Loss shows as a gap in the base sequence (flag bits 4–7), never as a
-//! frame-id gap: over reliable streams ids jump whenever the Sharer skips
-//! frames, and a Weak Viewer gets no enhancement frames at all. A lost
-//! base frame asks for an LTR-P frame when the Viewer holds an LTR frame
-//! it acked, else for an IDR. Enhancement frames refer to nothing, so
-//! losing one needs no recovery.
-
-use crate::KEYFRAME_MERGE;
-use ruda_proto::{KeyframeReason, VideoFrameHeader};
+use std::collections::VecDeque;
 use std::time::Duration;
 
-/// A live Share with no decodable frame for this long asks for one
-/// `Stall` IDR.
-pub const STALL_IDR_AFTER: Duration = Duration::from_secs(1);
+/// Recreations a codec gets before its failure is final.
+pub const RECOVERY_ATTEMPTS: usize = 3;
+/// The window those attempts must fall in to count against each other.
+pub const RECOVERY_WINDOW: Duration = Duration::from_secs(10);
 
-/// What a Viewer asks its Sharer for after loss.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Recovery {
-    /// `LtrRecovery`: an LTR-P frame, cheaper than an IDR.
-    Ltr {
-        last_good_frame_id: u64,
-    },
-    Keyframe(KeyframeReason),
-}
-
-/// What to do with one arrived frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Verdict {
-    /// Hand it to the decoder; otherwise drop it, as it refers to a frame
-    /// the decoder does not have.
-    pub decode: bool,
-    pub request: Option<Recovery>,
-}
-
-/// Base-layer loss detection for one watched Share.
+/// How often an encoder or decoder may be recreated: up to
+/// [`RECOVERY_ATTEMPTS`] in [`RECOVERY_WINDOW`]. Sans-IO: the caller
+/// passes the time.
 #[derive(Clone, Debug, Default)]
-pub struct LossRecovery {
-    /// A base frame was lost: nothing decodes until an IDR or LTR-P frame.
-    broken: bool,
-    /// Base sequence of the newest decoded base frame.
-    last_base: Option<u8>,
-    /// Newest decoded frame.
-    last_good: Option<u64>,
-    /// An LTR frame was decoded (and acked) since the last IDR.
-    has_ltr: bool,
-    asked_at: Option<Duration>,
-    /// This loss already asked for an LTR-P frame.
-    asked_ltr: bool,
+pub struct RecoveryBudget {
+    attempts: VecDeque<Duration>,
 }
 
-impl LossRecovery {
+impl RecoveryBudget {
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Judges a frame (not a probe) of the current generation.
-    pub fn frame(&mut self, now: Duration, h: &VideoFrameHeader) -> Verdict {
-        let seq = h.base_seq();
-        let decode = if h.is_keyframe() {
-            true
-        } else if h.refs_ltr() {
-            // The Sharer only refers to LTR frames every Viewer acked.
-            self.has_ltr || self.last_base.is_none()
-        } else if self.broken {
-            false
-        } else if h.layer == 0 {
-            self.last_base.is_none_or(|b| seq == (b + 1) & 0x0F)
-        } else {
-            self.last_base.is_none_or(|b| seq == b)
-        };
-        let mut verdict = Verdict {
-            decode,
-            request: None,
-        };
-        if !decode && h.layer == 0 {
-            self.broken = true;
-            verdict.request = self.ask(now);
+    /// Spends one attempt at `now`. False when the budget is used up: the
+    /// failure is final.
+    pub fn attempt(&mut self, now: Duration) -> bool {
+        while self
+            .attempts
+            .front()
+            .is_some_and(|at| now >= *at + RECOVERY_WINDOW)
+        {
+            self.attempts.pop_front();
         }
-        verdict
-    }
-
-    /// The frame `h` decoded. Returns the frame id to ack when it is an
-    /// LTR frame.
-    pub fn decoded(&mut self, h: &VideoFrameHeader) -> Option<u64> {
-        if h.is_keyframe() {
-            self.has_ltr = false;
+        if self.attempts.len() >= RECOVERY_ATTEMPTS {
+            return false;
         }
-        if h.is_keyframe() || h.refs_ltr() {
-            self.broken = false;
-            self.asked_ltr = false;
-        }
-        if h.layer == 0 {
-            self.last_base = Some(h.base_seq());
-        }
-        self.last_good = Some(h.frame_id);
-        if h.is_ltr_mark() && h.layer == 0 {
-            self.has_ltr = true;
-            return Some(h.frame_id);
-        }
-        None
-    }
-
-    /// At most one request per [`KEYFRAME_MERGE`]; an LTR-P frame first,
-    /// then IDRs.
-    fn ask(&mut self, now: Duration) -> Option<Recovery> {
-        if self.asked_at.is_some_and(|at| now < at + KEYFRAME_MERGE) {
-            return None;
-        }
-        self.asked_at = Some(now);
-        if self.has_ltr && !self.asked_ltr {
-            self.asked_ltr = true;
-            if let Some(last_good_frame_id) = self.last_good {
-                return Some(Recovery::Ltr { last_good_frame_id });
-            }
-        }
-        Some(Recovery::Keyframe(KeyframeReason::Loss))
+        self.attempts.push_back(now);
+        true
     }
 }
 
-/// The stall rule for one watched Share: while frames are expected (the
-/// Share is live, its link up and the Viewer not paused), a second with
-/// no decodable frame asks for one `Stall` IDR.
-#[derive(Clone, Debug, Default)]
-pub struct StallRecovery {
-    /// Since when frames are expected, or the newest decoded frame after.
-    since: Option<Duration>,
-    asked: bool,
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl StallRecovery {
-    pub fn new() -> Self {
-        Self::default()
+    fn s(n: u64) -> Duration {
+        Duration::from_secs(n)
     }
 
-    /// Whether frames should be arriving from `now` on.
-    pub fn expect(&mut self, now: Duration, on: bool) {
-        match (on, self.since) {
-            (true, None) => {
-                self.since = Some(now);
-                self.asked = false;
-            }
-            (false, _) => self.since = None,
-            (true, Some(_)) => {}
-        }
+    #[test]
+    fn three_attempts_in_ten_seconds_then_final() {
+        let mut b = RecoveryBudget::new();
+        assert!(b.attempt(s(0)));
+        assert!(b.attempt(s(3)));
+        assert!(b.attempt(s(9)));
+        assert!(!b.attempt(s(9)));
     }
 
-    /// A frame decoded at `now`.
-    pub fn decoded(&mut self, now: Duration) {
-        if self.since.is_some() {
-            self.since = Some(now);
+    #[test]
+    fn attempts_age_out_of_the_window() {
+        let mut b = RecoveryBudget::new();
+        for t in [0, 1, 2] {
+            assert!(b.attempt(s(t)));
         }
-        self.asked = false;
-    }
-
-    /// Whether to ask for a `Stall` IDR now; true once per stall.
-    pub fn poll(&mut self, now: Duration) -> bool {
-        let stalled = self
-            .since
-            .is_some_and(|since| now >= since + STALL_IDR_AFTER);
-        if stalled && !self.asked {
-            self.asked = true;
-            return true;
-        }
-        false
+        assert!(!b.attempt(s(9)));
+        // The first attempt is 10 s old.
+        assert!(b.attempt(s(10)));
+        assert!(!b.attempt(s(10)));
     }
 }
