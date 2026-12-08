@@ -1,6 +1,6 @@
 use crate::Command;
 use ruda_proto::{
-    ControlMessage, EndpointId, KeyframeReason, Preset, ShareId, ShareSource, ShareState,
+    ControlMessage, Delivery, EndpointId, KeyframeReason, Preset, ShareId, ShareSource, ShareState,
     ShareStatus, normalize_source_name,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -64,6 +64,12 @@ pub enum ShareEvent {
         share_id: ShareId,
         reason: KeyframeReason,
     },
+    /// The local Share's layer policy changed what `viewer` gets.
+    Delivery {
+        share_id: ShareId,
+        viewer: EndpointId,
+        delivery: Delivery,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -90,6 +96,8 @@ pub struct Shares {
     /// What each Sharer says its Share captures.
     sources: BTreeMap<EndpointId, ShareSource>,
     watching: BTreeSet<ShareId>,
+    /// What each watched Share's Sharer says our path gets.
+    deliveries: BTreeMap<ShareId, Delivery>,
     /// Members whose link is down.
     down: BTreeSet<EndpointId>,
     commands: VecDeque<Command>,
@@ -104,6 +112,7 @@ impl Shares {
             remote: BTreeMap::new(),
             sources: BTreeMap::new(),
             watching: BTreeSet::new(),
+            deliveries: BTreeMap::new(),
             down: BTreeSet::new(),
             commands: VecDeque::new(),
         }
@@ -156,6 +165,16 @@ impl Shares {
         self.watching.contains(&share_id)
     }
 
+    /// How much of a watched Share this Member's path gets, as its Sharer
+    /// last said; every frame until it says otherwise.
+    pub fn delivery(&self, share_id: ShareId) -> Delivery {
+        self.deliveries
+            .get(&share_id)
+            .copied()
+            .filter(|_| self.is_watching(share_id))
+            .unwrap_or_default()
+    }
+
     fn media(&mut self, cmd: MediaCommand) {
         self.commands.push_back(Command::Media(cmd));
     }
@@ -198,6 +217,7 @@ impl Shares {
                 if let Some(sharer) = self.sharer_of(share_id)
                     && self.watching.insert(share_id)
                 {
+                    self.deliveries.remove(&share_id);
                     self.send(sharer, ControlMessage::Subscribe { share_id });
                 }
             }
@@ -213,6 +233,15 @@ impl Shares {
                     && let Some(sharer) = self.sharer_of(share_id)
                 {
                     self.send(sharer, ControlMessage::KeyframeRequest { share_id, reason });
+                }
+            }
+            ShareEvent::Delivery {
+                share_id,
+                viewer,
+                delivery,
+            } => {
+                if self.my_share(share_id).is_some() && self.viewers().contains(&viewer) {
+                    self.send(viewer, ControlMessage::Delivery { share_id, delivery });
                 }
             }
         }
@@ -316,6 +345,11 @@ impl Shares {
                 if self.my_share(share_id).is_some() && self.viewers().contains(&from) =>
             {
                 self.media(MediaCommand::KeyframeRequest { share_id, reason });
+            }
+            ControlMessage::Delivery { share_id, delivery }
+                if self.sharer_of(share_id) == Some(from) =>
+            {
+                self.deliveries.insert(share_id, delivery);
             }
             _ => {}
         }

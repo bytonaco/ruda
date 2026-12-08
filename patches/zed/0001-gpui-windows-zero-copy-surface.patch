@@ -1,0 +1,685 @@
+gpui: draw NV12 D3D11 textures with surface() on Windows
+
+Applies to zed-industries/zed 1cb7fa678005406068c89fec64bece391960b15b
+(`git apply` from the repo root). Rudá ADR 0002.
+
+- gpui: `D3D11Surface` (an NV12 ID3D11Texture2D, its array slice and the
+  picture size), `surface()` and `Window::paint_d3d11_surface` on Windows.
+- gpui_d3d11: `draw_surfaces` samples the luma and chroma planes and
+  converts with the BT.601 full-range matrix, as the Metal path does. It
+  skips textures of another device, not NV12, or not shader-readable. The
+  device is created with video support where the adapter allows it, and
+  is multithread protected.
+- gpui_d3d11, gpui_windows: `d3d11_device()` exposes the device and adapter.
+
+--- a/crates/gpui/Cargo.toml	2026-12-07 21:58:14
++++ b/crates/gpui/Cargo.toml	2026-12-07 21:58:14
+@@ -163,6 +163,8 @@
+ 
+ [target.'cfg(target_os = "windows")'.dependencies]
+ windows = { workspace = true, features = [
++    "Win32_Graphics_Direct3D11",
++    "Win32_Graphics_Dxgi_Common",
+     "Win32_System_Power",
+     "Win32_System_RemoteDesktop",
+     "Win32_System_WindowsProgramming",
+File a/crates/gpui/LICENSE-APACHE is a unknown type while file b/crates/gpui/LICENSE-APACHE is a unknown type
+--- a/crates/gpui/src/elements/surface.rs	2026-12-07 21:58:14
++++ b/crates/gpui/src/elements/surface.rs	2026-12-07 21:58:14
+@@ -2,11 +2,15 @@
+     App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, ObjectFit,
+     Pixels, Style, StyleRefinement, Styled, Window,
+ };
++#[cfg(target_os = "windows")]
++use crate::{DevicePixels, Size};
+ #[cfg(any(target_os = "macos", target_os = "ios"))]
+ use objc2_core_foundation::CFRetained;
+ #[cfg(any(target_os = "macos", target_os = "ios"))]
+ use objc2_core_video::{CVPixelBuffer, CVPixelBufferGetHeight, CVPixelBufferGetWidth};
+ use refineable::Refineable;
++#[cfg(target_os = "windows")]
++use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+ 
+ /// A source of a surface's content.
+ #[derive(Clone, Debug, PartialEq, Eq)]
+@@ -14,8 +18,45 @@
+     /// A CoreVideo image buffer
+     #[cfg(any(target_os = "macos", target_os = "ios"))]
+     Surface(CFRetained<CVPixelBuffer>),
++    /// A Direct3D 11 NV12 texture
++    #[cfg(target_os = "windows")]
++    Texture(D3D11Surface),
+ }
+ 
++/// One NV12 picture in a Direct3D 11 texture, drawn by `surface()` on Windows
++/// with no copy.
++///
++/// The contract matches the macOS `CVPixelBuffer` path: NV12 full range,
++/// converted with the BT.601 full-range matrix. The texture must live on the
++/// device GPUI renders with (`gpui_windows::d3d11_device`) and be bound as a
++/// shader resource. Its pixels must not change until the frame drawing it has
++/// been presented.
++#[cfg(target_os = "windows")]
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct D3D11Surface {
++    /// An NV12 texture, or texture array, with `D3D11_BIND_SHADER_RESOURCE`.
++    pub texture: ID3D11Texture2D,
++    /// The array slice that holds the picture; 0 for a plain texture.
++    pub array_slice: u32,
++    /// The picture's size: the top-left of the texture, which a video decoder
++    /// may pad (e.g. 1080 lines in a 1088-line texture).
++    pub size: Size<DevicePixels>,
++}
++
++// SAFETY: Direct3D 11 resources are free threaded.
++#[cfg(target_os = "windows")]
++unsafe impl Send for D3D11Surface {}
++// SAFETY: as above.
++#[cfg(target_os = "windows")]
++unsafe impl Sync for D3D11Surface {}
++
++#[cfg(target_os = "windows")]
++impl From<D3D11Surface> for SurfaceSource {
++    fn from(value: D3D11Surface) -> Self {
++        SurfaceSource::Texture(value)
++    }
++}
++
+ #[cfg(any(target_os = "macos", target_os = "ios"))]
+ impl From<CFRetained<CVPixelBuffer>> for SurfaceSource {
+     fn from(value: CFRetained<CVPixelBuffer>) -> Self {
+@@ -31,7 +72,7 @@
+ }
+ 
+ /// Create a new surface element.
+-#[cfg(any(target_os = "macos", target_os = "ios"))]
++#[cfg(any(target_os = "macos", target_os = "ios", target_os = "windows"))]
+ pub fn surface(source: impl Into<SurfaceSource>) -> Surface {
+     Surface {
+         source: source.into(),
+@@ -89,14 +130,14 @@
+         _global_id: Option<&GlobalElementId>,
+         _inspector_id: Option<&InspectorElementId>,
+         #[cfg_attr(
+-            not(any(target_os = "macos", target_os = "ios")),
++            not(any(target_os = "macos", target_os = "ios", target_os = "windows")),
+             allow(unused_variables)
+         )]
+         bounds: Bounds<Pixels>,
+         _: &mut Self::RequestLayoutState,
+         _: &mut Self::PrepaintState,
+         #[cfg_attr(
+-            not(any(target_os = "macos", target_os = "ios")),
++            not(any(target_os = "macos", target_os = "ios", target_os = "windows")),
+             allow(unused_variables)
+         )]
+         window: &mut Window,
+@@ -112,6 +153,11 @@
+                 let new_bounds = self.object_fit.get_bounds(bounds, size);
+                 // TODO: Add support for corner_radii
+                 window.paint_surface(new_bounds, surface.clone());
++            }
++            #[cfg(target_os = "windows")]
++            SurfaceSource::Texture(texture) => {
++                let new_bounds = self.object_fit.get_bounds(bounds, texture.size);
++                window.paint_d3d11_surface(new_bounds, texture.clone());
+             }
+             #[allow(unreachable_patterns)]
+             _ => {}
+--- a/crates/gpui/src/scene.rs	2026-12-07 21:58:14
++++ b/crates/gpui/src/scene.rs	2026-12-07 21:58:14
+@@ -1172,6 +1172,8 @@
+     pub content_mask: ContentMask<ScaledPixels>,
+     #[cfg(any(target_os = "macos", target_os = "ios"))]
+     pub image_buffer: objc2_core_foundation::CFRetained<objc2_core_video::CVPixelBuffer>,
++    #[cfg(target_os = "windows")]
++    pub texture: crate::D3D11Surface,
+ }
+ 
+ impl From<PaintSurface> for Primitive {
+--- a/crates/gpui/src/window.rs	2026-12-07 21:58:14
++++ b/crates/gpui/src/window.rs	2026-12-07 21:58:14
+@@ -5990,6 +5990,26 @@
+         });
+     }
+ 
++    /// Paint an NV12 Direct3D 11 texture into the scene for the next frame at
++    /// the current z-index, with no copy.
++    ///
++    /// This method should only be called as part of the paint phase of element drawing.
++    #[cfg(target_os = "windows")]
++    pub fn paint_d3d11_surface(&mut self, bounds: Bounds<Pixels>, texture: crate::D3D11Surface) {
++        use crate::PaintSurface;
++
++        self.invalidator.debug_assert_paint();
++
++        let bounds = self.snap_bounds(bounds);
++        let content_mask = self.snapped_content_mask();
++        self.next_frame.scene.insert_primitive(PaintSurface {
++            order: 0,
++            bounds,
++            content_mask,
++            texture,
++        });
++    }
++
+     /// Removes an image from the sprite atlas.
+     pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
+         self.image_atlas_cache.request_drop(
+File a/crates/gpui_d3d11/LICENSE-APACHE is a unknown type while file b/crates/gpui_d3d11/LICENSE-APACHE is a unknown type
+--- a/crates/gpui_d3d11/build.rs	2026-12-07 21:58:14
++++ b/crates/gpui_d3d11/build.rs	2026-12-07 21:58:14
+@@ -64,6 +64,7 @@
+             "monochrome_sprite",
+             "subpixel_sprite",
+             "polychrome_sprite",
++            "surface",
+         ];
+ 
+         let rust_binding_path = format!("{}/shaders_bytes.rs", out_dir);
+--- a/crates/gpui_d3d11/src/directx_devices.rs	2026-12-07 21:58:14
++++ b/crates/gpui_d3d11/src/directx_devices.rs	2026-12-07 21:58:14
+@@ -1,3 +1,5 @@
++use std::sync::RwLock;
++
+ use anyhow::{Context, Result};
+ use gpui_util::ResultExt;
+ use itertools::Itertools;
+@@ -9,9 +11,10 @@
+             D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+         },
+         Direct3D11::{
+-            D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_DEBUG,
+-            D3D11_FEATURE_D3D10_X_HARDWARE_OPTIONS, D3D11_FEATURE_DATA_D3D10_X_HARDWARE_OPTIONS,
+-            D3D11_SDK_VERSION, D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext,
++            D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_DEBUG, D3D11_CREATE_DEVICE_FLAG,
++            D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_FEATURE_D3D10_X_HARDWARE_OPTIONS,
++            D3D11_FEATURE_DATA_D3D10_X_HARDWARE_OPTIONS, D3D11_SDK_VERSION, D3D11CreateDevice,
++            ID3D11Device, ID3D11DeviceContext, ID3D11Multithread,
+         },
+         Dxgi::{
+             CreateDXGIFactory2, DXGI_CREATE_FACTORY_DEBUG, DXGI_CREATE_FACTORY_FLAGS,
+@@ -35,6 +38,15 @@
+         .context("Failed to recover from lost DirectX device after multiple attempts")
+ }
+ 
++/// The device and adapter of the newest graphics session, for
++/// [`crate::d3d11_device`].
++static CURRENT: RwLock<Option<(ID3D11Device, IDXGIAdapter1)>> = RwLock::new(None);
++
++/// The device GPUI renders with and its adapter, once a graphics session exists.
++pub(crate) fn current() -> Option<(ID3D11Device, IDXGIAdapter1)> {
++    CURRENT.read().ok()?.clone()
++}
++
+ #[derive(Clone)]
+ pub(crate) struct DirectXDevices {
+     pub(crate) adapter: IDXGIAdapter1,
+@@ -62,6 +74,16 @@
+             }
+             _ => unreachable!(),
+         }
++        // Other threads (e.g. a video decoder sharing the device) use the
++        // immediate context too.
++        if let Ok(multithread) = device.cast::<ID3D11Multithread>() {
++            unsafe {
++                let _ = multithread.SetMultithreadProtected(true);
++            }
++        }
++        if let Ok(mut current) = CURRENT.write() {
++            *current = Some((device.clone(), adapter.clone()));
++        }
+ 
+         Ok(Self {
+             adapter,
+@@ -152,12 +174,12 @@
+     } else {
+         D3D11_CREATE_DEVICE_BGRA_SUPPORT
+     };
+-    unsafe {
++    let create = |flags: D3D11_CREATE_DEVICE_FLAG, device: &mut Option<ID3D11Device>| unsafe {
+         D3D11CreateDevice(
+             adapter,
+             D3D_DRIVER_TYPE_UNKNOWN,
+             HMODULE::default(),
+-            device_flags,
++            flags,
+             // 4x MSAA is required for Direct3D Feature Level 10.1 or better
+             Some(&[
+                 D3D_FEATURE_LEVEL_11_1,
+@@ -165,10 +187,21 @@
+                 D3D_FEATURE_LEVEL_10_1,
+             ]),
+             D3D11_SDK_VERSION,
+-            Some(&mut device),
++            Some(device),
+             feature_level,
+             context,
+-        )?;
++        )
++    };
++    // Video support lets hardware decoders run on this device and hand their
++    // textures straight to `surface()`. Adapters without it still render.
++    if create(
++        device_flags | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
++        &mut device,
++    )
++    .is_err()
++    {
++        device = None;
++        create(device_flags, &mut device)?;
+     }
+     let device = device.unwrap();
+     let mut data = D3D11_FEATURE_DATA_D3D10_X_HARDWARE_OPTIONS::default();
+--- a/crates/gpui_d3d11/src/directx_renderer.rs	2026-12-07 21:58:14
++++ b/crates/gpui_d3d11/src/directx_renderer.rs	2026-12-07 21:58:14
+@@ -24,7 +24,10 @@
+     Win32::{
+         Foundation::HWND,
+         Graphics::{
+-            Direct3D::{D3D_PRIMITIVE_TOPOLOGY, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP},
++            Direct3D::{
++                D3D_PRIMITIVE_TOPOLOGY, D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
++                D3D11_SRV_DIMENSION_TEXTURE2DARRAY,
++            },
+             Direct3D11::{
+                 D3D11_BIND_CONSTANT_BUFFER, D3D11_BIND_DEPTH_STENCIL, D3D11_BIND_SHADER_RESOURCE,
+                 D3D11_BLEND_DESC, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_INV_SRC1_COLOR,
+@@ -37,10 +40,11 @@
+                 D3D11_DEPTH_WRITE_MASK_ALL, D3D11_DEPTH_WRITE_MASK_ZERO, D3D11_FILL_SOLID,
+                 D3D11_FILTER_MIN_MAG_MIP_LINEAR, D3D11_FLOAT32_MAX, D3D11_MAP_WRITE_DISCARD,
+                 D3D11_RASTERIZER_DESC, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, D3D11_SAMPLER_DESC,
+-                D3D11_STENCIL_OP_KEEP, D3D11_TEXTURE_ADDRESS_CLAMP, D3D11_TEXTURE2D_DESC,
+-                D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT, ID3D11BlendState,
+-                ID3D11Buffer, ID3D11DepthStencilState, ID3D11DepthStencilView, ID3D11Device,
+-                ID3D11DeviceContext, ID3D11DeviceContext1, ID3D11PixelShader,
++                D3D11_SHADER_RESOURCE_VIEW_DESC, D3D11_SHADER_RESOURCE_VIEW_DESC_0,
++                D3D11_STENCIL_OP_KEEP, D3D11_TEX2D_ARRAY_SRV, D3D11_TEXTURE_ADDRESS_CLAMP,
++                D3D11_TEXTURE2D_DESC, D3D11_USAGE_DEFAULT, D3D11_USAGE_DYNAMIC, D3D11_VIEWPORT,
++                ID3D11BlendState, ID3D11Buffer, ID3D11DepthStencilState, ID3D11DepthStencilView,
++                ID3D11Device, ID3D11DeviceContext, ID3D11DeviceContext1, ID3D11PixelShader,
+                 ID3D11RenderTargetView, ID3D11SamplerState, ID3D11ShaderResourceView,
+                 ID3D11Texture2D, ID3D11VertexShader, ID3DUserDefinedAnnotation,
+             },
+@@ -51,7 +55,8 @@
+             Dxgi::{
+                 Common::{
+                     DXGI_ALPHA_MODE_IGNORE, DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT,
+-                    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D32_FLOAT, DXGI_SAMPLE_DESC,
++                    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_NV12,
++                    DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8G8_UNORM, DXGI_SAMPLE_DESC,
+                 },
+                 DXGI_ADAPTER_FLAG_SOFTWARE, DXGI_PRESENT, DXGI_SCALING_NONE, DXGI_SCALING_STRETCH,
+                 DXGI_SWAP_CHAIN_DESC1, DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL,
+@@ -128,8 +133,52 @@
+     mono_sprites: PipelineState<MonochromeSprite>,
+     subpixel_sprites: PipelineState<SubpixelSprite>,
+     poly_sprites: PipelineState<PolychromeSprite>,
++    surfaces: PipelineState<SurfaceInstance>,
+ }
+ 
++/// One `PaintSurface` as the surface shaders read it.
++#[derive(Clone, Copy, Debug, Default, PartialEq)]
++#[repr(C)]
++struct SurfaceInstance {
++    bounds: [f32; 4],
++    content_mask: [f32; 4],
++    /// The picture's share of the texture: a decoder may pad the texture.
++    uv_extent: [f32; 2],
++    _pad: [f32; 2],
++}
++
++impl SurfaceInstance {
++    fn new(surface: &PaintSurface, texture_size: (u32, u32)) -> Self {
++        let rect = |b: &gpui::Bounds<gpui::ScaledPixels>| {
++            [b.origin.x.0, b.origin.y.0, b.size.width.0, b.size.height.0]
++        };
++        Self {
++            bounds: rect(&surface.bounds),
++            content_mask: rect(&surface.content_mask.bounds),
++            uv_extent: uv_extent(
++                (
++                    surface.texture.size.width.0.max(0) as u32,
++                    surface.texture.size.height.0.max(0) as u32,
++                ),
++                texture_size,
++            ),
++            _pad: [0.0; 2],
++        }
++    }
++}
++
++/// How much of a texture's width and height the picture covers.
++fn uv_extent(picture: (u32, u32), texture: (u32, u32)) -> [f32; 2] {
++    let share = |p: u32, t: u32| {
++        if t == 0 {
++            0.0
++        } else {
++            p.min(t) as f32 / t as f32
++        }
++    };
++    [share(picture.0, texture.0), share(picture.1, texture.1)]
++}
++
+ struct DirectXGlobalElements {
+     global_params_buffer: Option<ID3D11Buffer>,
+     batch_params_buffer: Option<ID3D11Buffer>,
+@@ -486,7 +535,9 @@
+                 PrimitiveBatch::PolychromeSprites { texture_id, range } => {
+                     self.draw_polychrome_sprites(texture_id, range.start, range.len())
+                 }
+-                PrimitiveBatch::Surfaces(range) => self.draw_surfaces(&scene.surfaces[range]),
++                PrimitiveBatch::Surfaces(range) => {
++                    self.draw_surfaces(range.start, &scene.surfaces[range])
++                }
+                 // Native views are only composited on macOS.
+                 PrimitiveBatch::NativeViews(_) => Ok(()),
+             }
+@@ -755,6 +806,23 @@
+             )?;
+         }
+ 
++        if !scene.surfaces.is_empty() {
++            let instances: Vec<SurfaceInstance> = scene
++                .surfaces
++                .iter()
++                .map(|surface| {
++                    let mut desc = D3D11_TEXTURE2D_DESC::default();
++                    unsafe { surface.texture.texture.GetDesc(&mut desc) };
++                    SurfaceInstance::new(surface, (desc.Width, desc.Height))
++                })
++                .collect();
++            self.pipelines.surfaces.update_buffer(
++                &devices.device,
++                &devices.device_context,
++                &instances,
++            )?;
++        }
++
+         Ok(())
+     }
+ 
+@@ -900,10 +968,30 @@
+         )
+     }
+ 
+-    fn draw_surfaces(&mut self, surfaces: &[PaintSurface]) -> Result<()> {
++    /// Draws NV12 textures with no copy, converting them with the BT.601
++    /// full-range matrix, as the Metal renderer does.
++    fn draw_surfaces(&mut self, first: usize, surfaces: &[PaintSurface]) -> Result<()> {
+         if surfaces.is_empty() {
+             return Ok(());
+         }
++        let devices = self.devices.as_ref().context("devices missing")?;
++        let batch_params = self
++            .globals
++            .batch_params_buffer
++            .as_ref()
++            .context("batch params buffer missing")?;
++        for (index, surface) in surfaces.iter().enumerate() {
++            let Some(planes) = surface_planes(&devices.device, &surface.texture)? else {
++                continue;
++            };
++            self.pipelines.surfaces.draw_range_with_planes(
++                &devices.device_context,
++                &planes,
++                batch_params,
++                slice::from_ref(&self.globals.sampler),
++                (first + index) as u32,
++            )?;
++        }
+         Ok(())
+     }
+ 
+@@ -1062,6 +1150,13 @@
+             16,
+             create_blend_state(device)?,
+         )?;
++        let surfaces = PipelineState::new(
++            device,
++            "surface_pipeline",
++            ShaderModule::Surface,
++            8,
++            create_blend_state(device)?,
++        )?;
+         let opaque_quad_pipeline = OpaqueQuadPipeline::new(device)?;
+ 
+         Ok(Self {
+@@ -1075,10 +1170,58 @@
+             mono_sprites,
+             subpixel_sprites,
+             poly_sprites,
++            surfaces,
+         })
+     }
+ }
+ 
++/// Shader slots of a surface's luma and chroma planes. Slots 2 and 3 hold the
++/// path buffers for the whole frame.
++const SURFACE_PLANE_SLOT: u32 = 4;
++
++/// Views of an NV12 surface's luma (R8) and chroma (R8G8) planes, or `None`
++/// for a texture that can't be drawn: another device's (e.g. from before a
++/// device loss), not NV12, or not bound as a shader resource.
++fn surface_planes(
++    device: &ID3D11Device,
++    surface: &gpui::D3D11Surface,
++) -> Result<Option<[Option<ID3D11ShaderResourceView>; 2]>> {
++    let texture = &surface.texture;
++    let same_device = unsafe { texture.GetDevice() }.is_ok_and(|owner| owner == *device);
++    let mut desc = D3D11_TEXTURE2D_DESC::default();
++    unsafe { texture.GetDesc(&mut desc) };
++    let drawable = same_device
++        && desc.Format == DXGI_FORMAT_NV12
++        && desc.BindFlags & D3D11_BIND_SHADER_RESOURCE.0 as u32 != 0
++        && surface.array_slice < desc.ArraySize;
++    if !drawable {
++        log::debug!("skipping a surface that can't be drawn: {desc:?}");
++        return Ok(None);
++    }
++    let view = |format| -> Result<Option<ID3D11ShaderResourceView>> {
++        let desc = D3D11_SHADER_RESOURCE_VIEW_DESC {
++            Format: format,
++            ViewDimension: D3D11_SRV_DIMENSION_TEXTURE2DARRAY,
++            Anonymous: D3D11_SHADER_RESOURCE_VIEW_DESC_0 {
++                Texture2DArray: D3D11_TEX2D_ARRAY_SRV {
++                    MostDetailedMip: 0,
++                    MipLevels: 1,
++                    FirstArraySlice: surface.array_slice,
++                    ArraySize: 1,
++                },
++            },
++        };
++        let mut view = None;
++        unsafe { device.CreateShaderResourceView(texture, Some(&desc), Some(&mut view)) }
++            .context("creating a surface plane view")?;
++        Ok(view)
++    };
++    Ok(Some([
++        view(DXGI_FORMAT_R8_UNORM)?,
++        view(DXGI_FORMAT_R8G8_UNORM)?,
++    ]))
++}
++
+ impl DirectComposition {
+     pub fn new(dxgi_device: &IDXGIDevice, hwnd: HWND) -> Result<Self> {
+         let comp_device = get_comp_device(dxgi_device)?;
+@@ -1310,6 +1453,35 @@
+         Ok(())
+     }
+ 
++    /// Draws one surface instance with its two NV12 plane views.
++    fn draw_range_with_planes(
++        &self,
++        device_context: &ID3D11DeviceContext,
++        planes: &[Option<ID3D11ShaderResourceView>; 2],
++        batch_params_buffer: &ID3D11Buffer,
++        sampler: &[Option<ID3D11SamplerState>],
++        instance: u32,
++    ) -> Result<()> {
++        self.ensure_range(instance, 1)?;
++        update_batch_start(device_context, batch_params_buffer, instance)?;
++        set_pipeline_state(
++            device_context,
++            slice::from_ref(&self.instances.view),
++            D3D_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP,
++            &self.vertex,
++            &self.fragment,
++            &self.blend_state,
++            &self.depth_stencil_state,
++        );
++        unsafe {
++            device_context.PSSetSamplers(0, Some(sampler));
++            device_context.PSSetShaderResources(SURFACE_PLANE_SLOT, Some(planes));
++            device_context.DrawInstanced(4, 1, 0, 0);
++            device_context.PSSetShaderResources(SURFACE_PLANE_SLOT, Some(&[None, None]));
++        }
++        Ok(())
++    }
++
+     fn ensure_range(&self, first_instance: u32, instance_count: u32) -> Result<()> {
+         anyhow::ensure!(
+             first_instance as usize + instance_count as usize <= self.instances.capacity,
+@@ -1793,6 +1965,7 @@
+         MonochromeSprite,
+         SubpixelSprite,
+         PolychromeSprite,
++        Surface,
+     }
+ 
+     #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+@@ -1866,6 +2039,10 @@
+                     ShaderTarget::Vertex => POLYCHROME_SPRITE_VERTEX_BYTES,
+                     ShaderTarget::Fragment => POLYCHROME_SPRITE_FRAGMENT_BYTES,
+                 },
++                ShaderModule::Surface => match target {
++                    ShaderTarget::Vertex => SURFACE_VERTEX_BYTES,
++                    ShaderTarget::Fragment => SURFACE_FRAGMENT_BYTES,
++                },
+             };
+             Self { inner: bytes }
+         }
+@@ -1946,7 +2123,32 @@
+                 ShaderModule::MonochromeSprite => "monochrome_sprite",
+                 ShaderModule::SubpixelSprite => "subpixel_sprite",
+                 ShaderModule::PolychromeSprite => "polychrome_sprite",
++                ShaderModule::Surface => "surface",
+             }
+         }
++    }
++}
++
++#[cfg(test)]
++mod surface_tests {
++    use super::uv_extent;
++
++    #[test]
++    fn a_padded_decoder_texture_samples_only_the_picture() {
++        assert_eq!(
++            uv_extent((1920, 1080), (1920, 1088)),
++            [1.0, 1080.0 / 1088.0]
++        );
++    }
++
++    #[test]
++    fn an_unpadded_texture_samples_all_of_it() {
++        assert_eq!(uv_extent((1280, 720), (1280, 720)), [1.0, 1.0]);
++    }
++
++    #[test]
++    fn a_picture_never_reaches_past_its_texture() {
++        assert_eq!(uv_extent((4000, 4000), (1920, 1080)), [1.0, 1.0]);
++        assert_eq!(uv_extent((10, 10), (0, 0)), [0.0, 0.0]);
+     }
+ }
+--- a/crates/gpui_d3d11/src/gpui_d3d11.rs	2026-12-07 21:58:14
++++ b/crates/gpui_d3d11/src/gpui_d3d11.rs	2026-12-07 21:58:14
+@@ -12,9 +12,22 @@
+ 
+ use anyhow::{Context, Result};
+ use windows::Win32::Foundation::HWND;
++use windows::Win32::Graphics::{Direct3D11::ID3D11Device, Dxgi::IDXGIAdapter1};
+ 
+ use directx_devices::{DirectXDevices, try_to_recover_from_device_lost};
+ pub use directx_renderer::D3D11Renderer;
++
++/// The Direct3D 11 device GPUI renders with, and its adapter.
++///
++/// `None` until the platform has created its graphics session. The device has
++/// video support where the adapter allows it and is multithread protected, so a
++/// hardware video decoder can run on it and its NV12 output can be drawn with
++/// `gpui::surface()` with no copy. After a device loss GPUI creates a new
++/// device: textures made on the old one are skipped, so callers should ask again
++/// and move to the new device.
++pub fn d3d11_device() -> Option<(ID3D11Device, IDXGIAdapter1)> {
++    directx_devices::current()
++}
+ 
+ /// Text rendering preferences used by the D3D11 glyph shaders.
+ #[derive(Clone, Copy)]
+--- a/crates/gpui_d3d11/src/shaders.hlsl	2026-12-07 21:58:14
++++ b/crates/gpui_d3d11/src/shaders.hlsl	2026-12-07 21:58:14
+@@ -1370,3 +1370,50 @@
+     color.a *= input.opacity * saturate(0.5 - distance);
+     return color;
+ }
++
++/*
++**
++**              Surfaces
++**
++*/
++
++struct SurfaceInstance {
++    Bounds bounds;
++    Bounds content_mask;
++    float2 uv_extent;
++    float2 pad;
++};
++
++struct SurfaceFragmentInput {
++    float4 position: SV_Position;
++    float2 texture_position: TEXCOORD0;
++};
++
++StructuredBuffer<SurfaceInstance> surfaces: register(t1);
++// NV12 planes; t2 and t3 hold the path buffers.
++Texture2DArray<float> t_luma: register(t4);
++Texture2DArray<float2> t_chroma: register(t5);
++
++SurfaceFragmentInput surface_vertex(uint vertex_id: SV_VertexID, uint instance_id: SV_InstanceID) {
++    float2 unit_vertex = float2(float(vertex_id & 1u), 0.5 * float(vertex_id & 2u));
++    SurfaceInstance surface = surfaces[batch_start_index + instance_id];
++    ClippedVertex vertex = clip_to_mask(unit_vertex, surface.bounds, surface.content_mask);
++
++    SurfaceFragmentInput output;
++    output.position = to_device_position_impl(vertex.position);
++    // The whole picture fills the unclipped bounds; a decoder may pad the
++    // texture past it.
++    output.texture_position = vertex.unit_vertex * surface.uv_extent;
++    return output;
++}
++
++// NV12 full range with the BT.601 full-range matrix, as on macOS.
++float4 surface_fragment(SurfaceFragmentInput input): SV_Target {
++    float y = t_luma.Sample(s_sprite, float3(input.texture_position, 0.0));
++    float2 cb_cr = t_chroma.Sample(s_sprite, float3(input.texture_position, 0.0)) - 0.5;
++    float3 rgb = float3(
++        y + 1.4020 * cb_cr.y,
++        y - 0.3441 * cb_cr.x - 0.7141 * cb_cr.y,
++        y + 1.7720 * cb_cr.x);
++    return float4(saturate(rgb), 1.0);
++}
+File a/crates/gpui_windows/LICENSE-APACHE is a unknown type while file b/crates/gpui_windows/LICENSE-APACHE is a unknown type
+--- a/crates/gpui_windows/src/gpui_windows.rs	2026-12-07 21:58:14
++++ b/crates/gpui_windows/src/gpui_windows.rs	2026-12-07 21:58:14
+@@ -33,6 +33,9 @@
+ pub(crate) use window::*;
+ pub(crate) use wrapper::*;
+ 
++/// The Direct3D 11 device and adapter GPUI renders with, for zero-copy video.
++#[cfg(feature = "d3d11")]
++pub use gpui_d3d11::d3d11_device;
+ pub use platform::WindowsPlatform;
+ 
+ pub(crate) use windows::Win32::Foundation::HWND;

@@ -187,10 +187,39 @@ pub enum ControlMessage {
     /// The avatar follows on its own uni stream.
     #[n(9)]
     Profile(#[n(0)] Profile),
+    /// A Sharer tells one Viewer how much of its Share that Viewer's path
+    /// gets, on every change.
+    #[n(10)]
+    Delivery {
+        #[n(0)]
+        share_id: ShareId,
+        #[n(1)]
+        delivery: Delivery,
+    },
     /// What a Sharer's Share captures, sent to every Member right after the
     /// `ShareState` of the same generation.
-    #[n(10)]
+    #[n(11)]
     ShareSource(#[n(0)] ShareSource),
+}
+
+/// How much of a Share one Viewer gets, as its Sharer measures the path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]
+#[cbor(index_only)]
+pub enum Delivery {
+    /// Every frame.
+    #[default]
+    #[n(0)]
+    Full,
+    /// Base layer only: "weak connection".
+    #[n(1)]
+    Weak,
+    /// Base layer only, and base frames miss their deadline: "very weak".
+    #[n(2)]
+    VeryWeak,
+    /// No video, only metadata, while the path is probed: "Connection too
+    /// slow for this Share".
+    #[n(3)]
+    Paused,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]

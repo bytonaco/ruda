@@ -17,9 +17,8 @@ use ruda_media::{
 use ruda_proto::{
     Caps, CloseCode, Codec, Compat, ControlMessage, Datagram, EndpointId, FrameDecoder, Hello,
     HelloKind, Incompatible, Invite, InviteToken, PROTO, Profile, RoomId, STREAM_AVATAR, ShareId,
-    ShareSource, ShareState, ShareStatus, Welcome, decode_datagram, encode_avatar_stream,
-    encode_frame, encode_ping, encode_pong, negotiate, normalize_name, normalize_source_name,
-    update_notice,
+    ShareState, ShareStatus, Welcome, decode_datagram, encode_avatar_stream, encode_frame,
+    encode_ping, encode_pong, negotiate, normalize_name, normalize_source_name, update_notice,
 };
 use ruda_room::{
     ADMISSION_TIMEOUT, Command, JoinEnd, JoinEvent, JoinState, Joiner, MediaCommand, Member,
@@ -286,6 +285,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
                         .engine
                         .tile(state.share_id, self.media.now)
                         .unwrap_or(ruda_media::Tile::Live),
+                    delivery: shares.delivery(state.share_id),
                 })
                 .collect();
             view.sources = shares
@@ -303,6 +303,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 })
                 .collect();
         }
+        view.hint = self.media.engine.hint();
         view
     }
 
@@ -895,18 +896,23 @@ impl<T: Transport, B: Backend> Session<T, B> {
                     share_id,
                     generation,
                     source,
-                } => ShareEvent::MediaSource(ShareSource {
-                    share_id,
-                    generation,
-                    kind: match source.kind {
-                        SourceKind::Display => ruda_proto::SourceKind::Display,
-                        SourceKind::Window => ruda_proto::SourceKind::Window,
-                    },
-                    name: normalize_source_name(&source.name),
-                }),
+                } => {
+                    ShareEvent::MediaSource(ruda_media::share_source(share_id, generation, &source))
+                }
                 MediaEvent::KeyframeNeeded { share_id, reason } => {
                     ShareEvent::RequestKeyframe { share_id, reason }
                 }
+                MediaEvent::Delivery {
+                    share_id,
+                    viewer,
+                    delivery,
+                } => ShareEvent::Delivery {
+                    share_id,
+                    viewer,
+                    delivery,
+                },
+                // Read from the engine when the snapshot is taken.
+                MediaEvent::SharerHint(_) => continue,
             });
         }
         let shares = &self.media.shares;

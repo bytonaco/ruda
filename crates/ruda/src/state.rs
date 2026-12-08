@@ -227,6 +227,8 @@ pub struct RoomView {
     pub sources: Vec<(EndpointId, SourceView)>,
     /// When this Peer's live Share started, on the driver's clock.
     pub share_started: Option<Duration>,
+    /// Advice about this Peer's own Share's Viewers.
+    pub hint: ruda_media::SharerHint,
     /// Invites offered to Known Peers from this Room, by Peer.
     pub invites: Vec<(EndpointId, InviteState)>,
 }
@@ -262,6 +264,9 @@ pub struct ShareView {
     /// What its tile shows while frames stop: frozen, then dimmed with
     /// "Reconnecting…". Audio follows `stall.audio_muted()`.
     pub stall: ruda_media::Tile,
+    /// How much of it our path gets, as its Sharer says: a "weak
+    /// connection" badge, or a paused tile.
+    pub delivery: ruda_proto::Delivery,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

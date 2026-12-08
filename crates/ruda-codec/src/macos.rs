@@ -451,6 +451,11 @@ impl Encoder for VtEncoder {
             .map_err(|_| Error::Backend("encoder stalled".into()))?
     }
 
+    /// The session is opened with two layers or not at all.
+    fn temporal_layers(&self) -> u8 {
+        2
+    }
+
     fn set_bitrate(&mut self, bps: u32) -> Result<(), Error> {
         if bps == self.config.bitrate_bps {
             return Ok(());

@@ -9,6 +9,7 @@ pub mod avcc;
 pub mod fake;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod present;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
@@ -62,6 +63,13 @@ pub trait Encoder: Send {
     fn set_bitrate(&mut self, bps: u32) -> Result<(), Error> {
         let _ = bps;
         Ok(())
+    }
+
+    /// Temporal layers in the output: 2 puts every other frame on an
+    /// enhancement layer nothing refers to; 1 puts every frame on the base
+    /// layer, leaving deadline drops as the only relief.
+    fn temporal_layers(&self) -> u8 {
+        1
     }
 }
 

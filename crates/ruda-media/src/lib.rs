@@ -7,6 +7,7 @@
 
 mod engine;
 mod keyframe;
+mod layers;
 #[cfg(target_os = "macos")]
 #[path = "native_macos.rs"]
 mod native;
@@ -24,8 +25,13 @@ mod viewer;
 pub use engine::FakeBackend;
 pub use engine::{
     Backend, FEEDBACK_INTERVAL, MediaEngine, MediaEvent, NoMedia, STALL_GAP, Unavailable,
+    share_source,
 };
 pub use keyframe::{KEYFRAME_MERGE, KeyframeGate};
+pub use layers::{
+    LayerSelector, PAUSE_AFTER, PAUSE_DELAY, PROBE_ON_TIME, PathSample, RECOVER_AFTER,
+    RESUME_AFTER, SharerHint, VERY_WEAK_FOR, WEAK_AFTER,
+};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use native::NativeBackend;
 pub use rate::{RateController, preset_floor};

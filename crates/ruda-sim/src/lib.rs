@@ -6,9 +6,9 @@
 //! one with `RUDA_SIM_SEED=<seed>`; widen the sweep with `RUDA_SIM_SEEDS=<n>`.
 
 use ruda_media::Tile;
-use ruda_media::{FakeBackend, MediaEngine, MediaEvent, SEND_DEADLINE};
+use ruda_media::{FakeBackend, MediaEngine, MediaEvent, SEND_DEADLINE, SharerHint};
 use ruda_proto::{
-    Caps, CloseCode, ControlMessage, EndpointId, FrameDecoder, Hello, HelloKind, Invite,
+    Caps, CloseCode, ControlMessage, Delivery, EndpointId, FrameDecoder, Hello, HelloKind, Invite,
     InviteToken, KeyframeReason, PROTO, Preset, Profile, RoomId, Roster, ShareId, ShareState,
     encode_frame,
 };
@@ -538,6 +538,26 @@ impl Sim {
             .and_then(|r| r.estimate(viewer))
     }
 
+    /// What `viewer`'s path to `sharer` gets, as the Sharer's layer policy
+    /// decided it.
+    pub fn delivery_sent(&self, sharer: PeerIx, viewer: PeerIx) -> Option<Delivery> {
+        let viewer = self.peers[viewer].id;
+        self.peers[sharer]
+            .media
+            .layers()
+            .and_then(|l| l.delivery(viewer))
+    }
+
+    /// What the Viewer was told its path to a watched Share gets.
+    pub fn delivery(&self, viewer: PeerIx, share: ShareId) -> Delivery {
+        self.peers[viewer].shares.delivery(share)
+    }
+
+    /// The Sharer's current advice.
+    pub fn sharer_hint(&self, sharer: PeerIx) -> SharerHint {
+        self.peers[sharer].media.hint()
+    }
+
     /// Longest any frame waited in any Peer's latest-wins slot.
     pub fn max_slot_wait(&self) -> Duration {
         self.peers
@@ -605,6 +625,7 @@ impl Sim {
         for (to, link) in &peer.links {
             peer.media.link_stats(now, *to, link.conn.stats());
         }
+        media_events(peer);
         let sharers: BTreeMap<ShareId, EndpointId> = peer
             .shares
             .shares()
@@ -889,12 +910,33 @@ fn apply_media(peer: &mut Peer, cmd: MediaCommand, now: Duration) {
         MediaCommand::KeyframeRequest { share_id, .. } => media.keyframe_request(share_id),
         MediaCommand::Stalled { share_id } => media.stalled(share_id, now),
     }
+    media_events(peer);
+}
+
+/// Hands media's events to the Room's Shares; Sharer hints stay with the
+/// Peer, as the app shows them.
+fn media_events(peer: &mut Peer) {
     while let Some(event) = peer.media.poll_event() {
         peer.shares.handle(match event {
             MediaEvent::ShareState(state) => ShareEvent::MediaState(state),
+            MediaEvent::ShareSource {
+                share_id,
+                generation,
+                source,
+            } => ShareEvent::MediaSource(ruda_media::share_source(share_id, generation, &source)),
             MediaEvent::KeyframeNeeded { share_id, reason } => {
                 ShareEvent::RequestKeyframe { share_id, reason }
             }
+            MediaEvent::Delivery {
+                share_id,
+                viewer,
+                delivery,
+            } => ShareEvent::Delivery {
+                share_id,
+                viewer,
+                delivery,
+            },
+            MediaEvent::SharerHint(_) => continue,
         });
     }
 }

@@ -31,6 +31,9 @@ impl FrameFlags {
     pub const KEYFRAME: FrameFlags = FrameFlags(1 << 0);
     pub const LTR_MARK: FrameFlags = FrameFlags(1 << 1);
     pub const REFS_LTR: FrameFlags = FrameFlags(1 << 2);
+    /// Padding that measures a paused Viewer's path: reported in Feedback,
+    /// never decoded.
+    pub const PROBE: FrameFlags = FrameFlags(1 << 3);
 
     pub fn contains(self, other: FrameFlags) -> bool {
         self.0 & other.0 == other.0
@@ -53,6 +56,10 @@ pub struct VideoFrameHeader {
 impl VideoFrameHeader {
     pub fn is_keyframe(&self) -> bool {
         self.flags.contains(FrameFlags::KEYFRAME)
+    }
+
+    pub fn is_probe(&self) -> bool {
+        self.flags.contains(FrameFlags::PROBE)
     }
 }
 

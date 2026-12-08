@@ -1,11 +1,13 @@
 //! Per-Viewer sending on the Sharer, and per-Share decoding on the Viewer.
 
 use crate::Slot;
+use crate::layers::carries;
 use crate::share::{ShareHandle, ViewerSlot};
 use ruda_capture::GpuFrame;
 use ruda_codec::{Decoder, EncodedFrame, Error as CodecError};
 use ruda_proto::{
-    FrameFlags, KeyframeReason, ShareId, VideoFrameHeader, decode_video_frame, encode_video_frame,
+    Delivery, FrameFlags, KeyframeReason, ShareId, VideoFrameHeader, decode_video_frame,
+    encode_video_frame,
 };
 use ruda_transport::{Connection, Priority};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -35,11 +37,13 @@ pub struct Outgoing {
 
 /// One Viewer's send task: takes the newest frame from its slot and
 /// frames it for the wire. Frames before the Viewer's first IDR are not
-/// sent, since nothing could decode them.
+/// sent, since nothing could decode them, and only the layers its
+/// [`Delivery`] allows go out.
 pub struct ViewerSender {
     share: ShareHandle,
     slot: ViewerSlot,
     awaiting_keyframe: bool,
+    delivery: Delivery,
 }
 
 impl ViewerSender {
@@ -48,12 +52,42 @@ impl ViewerSender {
             share: share.clone(),
             slot,
             awaiting_keyframe: true,
+            delivery: Delivery::Full,
+        }
+    }
+
+    /// What the layer policy allows this Viewer. Leaving `Paused` waits
+    /// for an IDR again, which the caller asks the encoder for.
+    pub fn set_delivery(&mut self, delivery: Delivery) {
+        if self.delivery == Delivery::Paused && delivery != Delivery::Paused {
+            self.awaiting_keyframe = true;
+        }
+        self.delivery = delivery;
+    }
+
+    /// A probe of `bytes` padding, numbered `frame_id` outside the
+    /// encoder's ids, for a paused Viewer's path.
+    pub fn probe(&self, now: Duration, frame_id: u64, bytes: usize) -> Outgoing {
+        let state = self.share.state();
+        let header = VideoFrameHeader {
+            share_id: state.share_id,
+            generation: state.generation,
+            frame_id,
+            layer: 0,
+            flags: FrameFlags::PROBE,
+            capture_ts_us: now.as_micros() as u64,
+            send_ts_us: now.as_micros() as u64,
+        };
+        Outgoing {
+            frame_id,
+            bytes: encode_video_frame(&header, &vec![0; bytes]),
+            priority: Priority::Base,
         }
     }
 
     pub fn poll(&mut self, now: Duration) -> Option<Outgoing> {
         let frame = self.slot.take(now)?;
-        if self.awaiting_keyframe && !frame.keyframe {
+        if !carries(self.delivery, frame.layer) || (self.awaiting_keyframe && !frame.keyframe) {
             return None;
         }
         self.awaiting_keyframe = false;
@@ -143,7 +177,10 @@ impl<D: Decoder> ShareReceiver<D> {
         let Ok((header, payload)) = decode_video_frame(bytes) else {
             return ReceiveOutcome::default();
         };
-        if header.share_id != self.share_id || header.generation < self.generation {
+        if header.share_id != self.share_id
+            || header.generation < self.generation
+            || header.is_probe()
+        {
             return ReceiveOutcome::default();
         }
         self.generation = header.generation;

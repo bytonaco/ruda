@@ -86,3 +86,29 @@ fn a_bitrate_change_needs_no_idr() {
         assert!(!out.keyframe, "frame {i}");
     }
 }
+
+#[test]
+#[ignore = "hw: needs a hardware H.264 encoder and decoder"]
+fn two_temporal_layers_and_the_base_layer_decodes_alone() {
+    let Some(mut enc) = encoder() else { return };
+    assert_eq!(enc.temporal_layers(), 2);
+    let luma = |i: u64| 40 + i as u8 * 15;
+    let out: Vec<_> = (0..12)
+        .map(|i| enc.encode(frame(i, luma(i)), i == 0).unwrap())
+        .collect();
+    let layers: Vec<_> = out.iter().map(|f| f.layer).collect();
+    assert_eq!(layers, [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1]);
+    // A Viewer on base layer only still decodes every frame it gets.
+    let mut dec = VtDecoder::new();
+    for f in out.iter().filter(|f| f.layer == 0) {
+        let GpuFrame::Native(img) = dec.decode(&f.data).unwrap() else {
+            panic!("not a native frame")
+        };
+        let (got, want) = (img.buffer.mean_luma().unwrap(), luma(f.frame_id));
+        assert!(
+            got.abs_diff(want) < 12,
+            "frame {}: {got}, want {want}",
+            f.frame_id
+        );
+    }
+}
