@@ -51,12 +51,18 @@ windows = { version = "0.62", features = [
     "Win32_System_WinRT_Graphics_Capture",
     "Win32_UI_WindowsAndMessaging",
 ] }
-# GPUI from a pinned Zed rev (ADR 0002 later moves it to a patched fork).
+# GPUI from a pinned Zed rev. ADR 0002 moves it to a fork carrying
+# `patches/zed/0001-gpui-windows-zero-copy-surface.patch`; once that fork rev is
+# pinned here (gpui, gpui_platform, gpui_windows), drop the `ruda_zero_copy`
+# cfg gate in `crates/ruda` so Windows draws Shares with no copy.
 gpui = { git = "https://github.com/zed-industries/zed", rev = "1cb7fa678005406068c89fec64bece391960b15b" }
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "1cb7fa678005406068c89fec64bece391960b15b", features = ["font-kit", "runtime_shaders"] }
+gpui_windows = { git = "https://github.com/zed-industries/zed", rev = "1cb7fa678005406068c89fec64bece391960b15b" }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+# Builds the Windows zero-copy Share path against the patched GPUI (ADR 0002).
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ruda_zero_copy)"] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }

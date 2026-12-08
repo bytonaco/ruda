@@ -3,23 +3,28 @@
 //! The encoder is the GPU vendor's hardware MFT (async), fed NV12
 //! textures zero-copy, in low-latency mode with an infinite GOP and two
 //! temporal layers. The decoder is Microsoft's H.264 MFT on DXVA, giving
-//! NV12 textures; each decoded frame is also read back as BGRA for GPUI's
-//! `img()` until the zero-copy patch of ADR 0002 lands. Both run
-//! synchronously on the calling thread. There is no software fallback:
+//! NV12 textures. It runs on the device the UI renders with when the UI
+//! lends one ([`render_device`]), so GPUI draws its textures with no copy
+//! (ADR 0002); otherwise, or for a texture GPUI can't sample, each frame is
+//! read back as BGRA for `img()`. Both run synchronously on the calling
+//! thread. There is no software fallback:
 //! with no hardware path they fail with [`Error::NoHardware`].
 #![allow(non_upper_case_globals)]
 
 use crate::annexb::{Packetizer, unpack};
 use crate::avcc::ParameterSets;
+use crate::present::{Present, must_move, present};
 use crate::{Decoder, EncodeConfig, EncodedFrame, Encoder, Error, GpuFrame};
-use ruda_capture::windows::{Device, Frame, Readback, Texture, com_init};
+use ruda_capture::windows::{Device, Frame, Readback, Texture, com_init, render_device};
 use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct3D11::{
-    D3D11_DECODER_PROFILE_H264_VLD_NOFGT, ID3D11Texture2D, ID3D11VideoDevice,
+    D3D11_BIND_DECODER, D3D11_BIND_SHADER_RESOURCE, D3D11_DECODER_PROFILE_H264_VLD_NOFGT,
+    D3D11_TEXTURE2D_DESC, ID3D11Texture2D, ID3D11VideoDevice,
 };
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Variant::VARIANT;
@@ -585,12 +590,14 @@ unsafe impl Send for Keep {}
 // SAFETY: as above.
 unsafe impl Sync for Keep {}
 
-/// Microsoft's H.264 decoder MFT on DXVA, to NV12 textures on the shared
-/// device. It starts on the first keyframe and restarts when the SPS/PPS
-/// change.
+/// Microsoft's H.264 decoder MFT on DXVA, to NV12 textures on the UI's
+/// device, else the shared one. It starts on the first keyframe and
+/// restarts when the SPS/PPS change or the UI replaces its device.
 pub struct MfDecoder {
     mft: Option<IMFTransform>,
     _manager: Option<IMFDXGIDeviceManager>,
+    /// The device decoding now, and whether it is the UI's.
+    device: Option<(Device, bool)>,
     params: Option<ParameterSets>,
     /// The picture size of the current output type.
     size: (u32, u32),
@@ -612,6 +619,7 @@ impl MfDecoder {
         Ok(MfDecoder {
             mft: None,
             _manager: None,
+            device: None,
             params: None,
             size: (0, 0),
             pts: 0,
@@ -622,7 +630,11 @@ impl MfDecoder {
     fn open(&mut self, params: ParameterSets) -> Result<(), Error> {
         self.mft = None;
         self.params = None;
-        let device = device()?;
+        self.device = None;
+        let (device, on_render_device) = match render_device() {
+            Some(render) => (Device::wrap(render).map_err(capture)?, true),
+            None => (device()?.clone(), false),
+        };
         let input = MFT_REGISTER_TYPE_INFO {
             guidMajorType: MFMediaType_Video,
             guidSubtype: MFVideoFormat_H264,
@@ -647,9 +659,19 @@ impl MfDecoder {
                 return Err(Error::NoHardware);
             }
             let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
-            let manager = device_manager(device)?;
+            let manager = device_manager(&device)?;
             mft.ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)
                 .map_err(|_| Error::NoHardware)?;
+            if on_render_device {
+                // Output textures GPUI can sample, so it draws them with
+                // no copy. A decoder that ignores this gets read back.
+                if let Ok(out) = mft.GetOutputStreamAttributes(0) {
+                    let _ = out.SetUINT32(
+                        &MF_SA_D3D11_BINDFLAGS,
+                        (D3D11_BIND_DECODER.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+                    );
+                }
+            }
             if let Ok(api) = mft.cast::<ICodecAPI>() {
                 set(&api, &CODECAPI_AVLowLatencyMode, VARIANT::from(true));
             }
@@ -668,6 +690,7 @@ impl MfDecoder {
             self.mft = Some(mft);
             self._manager = Some(manager);
         }
+        self.device = Some((device, on_render_device));
         self.params = Some(params);
         Ok(())
     }
@@ -704,8 +727,8 @@ impl MfDecoder {
         Err(Error::Backend("decoder offers no NV12 output".into()))
     }
 
-    /// A decoded sample as a frame: its texture slice, kept alive, and the
-    /// BGRA readback the `img()` fallback draws.
+    /// A decoded sample as a frame: its texture slice, kept alive, and, if
+    /// GPUI can't draw it with no copy, the BGRA readback `img()` draws.
     fn frame(&mut self, sample: IMFSample) -> Result<GpuFrame, Error> {
         // SAFETY: plain reads; the texture is AddRef'd by `GetResource`.
         let (texture, subresource) = unsafe {
@@ -729,12 +752,21 @@ impl MfDecoder {
             size: self.size,
             keep: Some(Arc::new(Keep(sample))),
         };
-        let image = self.readback.read(device()?, &texture).map_err(capture)?;
+        let (device, on_render_device) = self
+            .device
+            .as_ref()
+            .ok_or_else(|| Error::Backend("decoder has no device".into()))?;
+        let image = match present(*on_render_device, sampleable_nv12(&texture.texture)) {
+            Present::ZeroCopy => None,
+            Present::Readback => Some(Arc::new(
+                self.readback.read(device, &texture).map_err(capture)?,
+            )),
+        };
         Ok(GpuFrame::Native(Frame {
             texture,
             frame_id: 0,
             capture_ts_us: 0,
-            image: Some(Arc::new(image)),
+            image,
         }))
     }
 }
@@ -742,6 +774,16 @@ impl MfDecoder {
 impl Decoder for MfDecoder {
     fn decode(&mut self, data: &[u8]) -> Result<GpuFrame, Error> {
         let unpacked = unpack(data)?;
+        // The UI replaced its device (or lent one late): start over on it
+        // at the next keyframe.
+        if let Some((device, _)) = &self.device
+            && must_move(&device.device, render_device().as_ref())
+        {
+            self.mft = None;
+            self._manager = None;
+            self.device = None;
+            self.params = None;
+        }
         if let Some(params) = unpacked.params
             && self.params.as_ref() != Some(&params)
         {
@@ -786,6 +828,14 @@ impl Decoder for MfDecoder {
         let sample = last.ok_or_else(|| Error::Backend("decoder gave no image".into()))?;
         self.frame(sample)
     }
+}
+
+/// Whether GPUI can sample a texture as NV12 planes.
+fn sampleable_nv12(texture: &ID3D11Texture2D) -> bool {
+    let mut desc = D3D11_TEXTURE2D_DESC::default();
+    // SAFETY: a valid texture.
+    unsafe { texture.GetDesc(&mut desc) };
+    desc.Format == DXGI_FORMAT_NV12 && desc.BindFlags & D3D11_BIND_SHADER_RESOURCE.0 as u32 != 0
 }
 
 impl Drop for MfDecoder {

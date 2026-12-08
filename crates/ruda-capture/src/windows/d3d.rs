@@ -1,5 +1,6 @@
-//! The process-wide D3D11 device, NV12 textures, GPU colour conversion and
-//! the CPU readback the `img()` fallback draws (ADR 0002).
+//! The process-wide D3D11 device, the device the UI renders with, NV12
+//! textures, GPU colour conversion and the CPU readback the `img()`
+//! fallback draws (ADR 0002).
 
 use crate::Error;
 use std::any::Any;
@@ -19,9 +20,11 @@ pub(crate) fn backend(what: &str, e: windows::core::Error) -> Error {
     Error::Backend(format!("{what}: {e}"))
 }
 
-/// The D3D11 device capture, encode and decode share, on the adapter that
-/// drives the primary monitor. Multithread protected: every pipeline
-/// thread uses its immediate context.
+/// A D3D11 device and its immediate context. The shared one is on the
+/// adapter that drives the primary monitor; capture and encode use it, and
+/// decode does when the UI has no device to lend ([`render_device`]).
+/// Multithread protected: every pipeline thread uses its immediate context.
+#[derive(Clone)]
 pub struct Device {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
@@ -46,6 +49,24 @@ impl Device {
             .map_err(|e| Error::Backend(e.clone()))
     }
 
+    /// Wraps a device made elsewhere (the UI's), protecting it for use
+    /// from the pipeline threads.
+    pub fn wrap(device: ID3D11Device) -> Result<Device, Error> {
+        // SAFETY: plain queries on a valid device.
+        let (context, desc) = unsafe {
+            let context = device
+                .GetImmediateContext()
+                .map_err(|e| backend("GetImmediateContext", e))?;
+            let desc = device
+                .cast::<IDXGIDevice>()
+                .and_then(|dxgi| dxgi.GetAdapter())
+                .and_then(|adapter| adapter.GetDesc())
+                .map_err(|e| backend("adapter of the device", e))?;
+            (context, desc)
+        };
+        Device::finish(device, context, desc.VendorId, &desc.Description)
+    }
+
     fn create() -> Result<Device, Error> {
         let (adapter, desc) = primary_adapter()?;
         let (mut device, mut context) = (None, None);
@@ -68,15 +89,23 @@ impl Device {
             device.ok_or_else(|| Error::Backend("D3D11CreateDevice gave no device".into()))?;
         let context =
             context.ok_or_else(|| Error::Backend("D3D11CreateDevice gave no context".into()))?;
+        Device::finish(device, context, desc.VendorId, &desc.Description)
+    }
+
+    fn finish(
+        device: ID3D11Device,
+        context: ID3D11DeviceContext,
+        vendor_id: u32,
+        name: &[u16],
+    ) -> Result<Device, Error> {
         let mt: ID3D11Multithread = device.cast().map_err(|e| backend("ID3D11Multithread", e))?;
         // SAFETY: a valid interface.
         let _ = unsafe { mt.SetMultithreadProtected(true) };
-        let name = &desc.Description;
         let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
         Ok(Device {
             device,
             context,
-            vendor_id: desc.VendorId,
+            vendor_id,
             adapter: String::from_utf16_lossy(&name[..len]),
         })
     }
@@ -169,6 +198,22 @@ impl Device {
             .map_err(|e| backend("CreateTexture2D", e))?;
         out.ok_or_else(|| Error::Backend("CreateTexture2D gave no texture".into()))
     }
+}
+
+/// Where the device the UI renders with comes from, once the UI says.
+static RENDER_DEVICE: OnceLock<fn() -> Option<ID3D11Device>> = OnceLock::new();
+
+/// Lends decode the device the UI renders with (GPUI's), so decoded
+/// textures are drawn with no copy (ADR 0002). Asked again on every
+/// keyframe: the UI replaces its device after a device loss. Only the
+/// first call counts.
+pub fn set_render_device(source: fn() -> Option<ID3D11Device>) {
+    let _ = RENDER_DEVICE.set(source);
+}
+
+/// The device the UI renders with now, if the UI lends one.
+pub fn render_device() -> Option<ID3D11Device> {
+    RENDER_DEVICE.get().and_then(|source| source())
 }
 
 /// The hardware adapter that drives the primary monitor, else the first.
