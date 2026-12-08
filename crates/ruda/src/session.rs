@@ -92,6 +92,8 @@ struct Media<B: Backend> {
     error: Option<ShareProblem>,
     /// The local Share's audio stopped: the "Audio stopped" toast.
     audio_stopped: bool,
+    /// A watched Share ended: the "Share ended" toast.
+    share_ended: bool,
     /// Settings of the Share being started or live.
     settings: ShareSettings,
     /// When it was started.
@@ -186,6 +188,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 watched: BTreeSet::new(),
                 error: None,
                 audio_stopped: false,
+                share_ended: false,
                 settings: ShareSettings::default(),
                 started: None,
                 lost_hevc_decode: false,
@@ -327,6 +330,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
         view.sharing = self.media.engine.share().is_some();
         view.share_error = self.media.error.clone();
         view.audio_stopped = self.media.audio_stopped && view.sharing;
+        view.share_ended = self.media.share_ended;
         view.share_settings = view.sharing.then_some(self.media.settings);
         view.share_started = self.media.started.filter(|_| view.sharing);
         view.share_source = self
@@ -728,8 +732,34 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 self.media.engine.set_audio_muted(share_id, muted);
             }
             Intent::DismissAudioStopped => self.media.audio_stopped = false,
+            Intent::DismissShareEnded => self.media.share_ended = false,
+            Intent::SystemSleep => self.sleep(now),
+            Intent::SystemWake { asleep } => {
+                // Members dropped this Room Owner after grace: the Room
+                // is over.
+                if matches!(self.role, Role::Owner(_)) && asleep > ruda_room::GRACE {
+                    self.leave();
+                }
+            }
         }
         self.flush();
+    }
+
+    /// The system is going to sleep: the local Share stops (Viewers see
+    /// "Share ended") and is not restarted on wake. Every link drops into
+    /// the normal grace; Members redial after wake.
+    fn sleep(&mut self, now: Duration) {
+        self.media.audio_stopped = false;
+        self.share_event(ShareEvent::Stop);
+        self.flush();
+        let ids: Vec<_> = self.links.keys().copied().collect();
+        for id in ids {
+            if let Some((mut conn, _)) = self.links.remove(&id) {
+                // Not `Leave`: the other side keeps this Peer through grace.
+                conn.close(CloseCode::InternalError);
+                self.on_closed(now, id, None);
+            }
+        }
     }
 
     /// The Profile name to knock or open a Room with: the one the UI set,
@@ -1009,6 +1039,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
         self.media.linked.clear();
         self.media.error = None;
         self.media.audio_stopped = false;
+        self.media.share_ended = false;
     }
 
     /// Carries out one media command from the Room's Shares.
@@ -1117,6 +1148,10 @@ impl<T: Transport, B: Backend> Session<T, B> {
                     self.media.error = Some(ShareProblem::EncoderFailed(reason));
                     continue;
                 }
+                MediaEvent::CaptureRevoked { .. } => {
+                    self.media.error = Some(ShareProblem::CaptureRevoked);
+                    continue;
+                }
             };
             self.share_event(event);
         }
@@ -1153,6 +1188,13 @@ impl<T: Transport, B: Backend> Session<T, B> {
             .filter(|id| !shares.as_ref().is_some_and(|s| s.is_watching(*id)))
             .collect();
         for share_id in gone {
+            // Gone from the Room, not just unwatched: "Share ended".
+            if !shares
+                .as_ref()
+                .is_some_and(|s| s.shares().iter().any(|(_, st)| st.share_id == share_id))
+            {
+                self.media.share_ended = true;
+            }
             self.media.watched.remove(&share_id);
             self.media.engine.unwatch(share_id);
         }
@@ -1657,6 +1699,8 @@ fn source_view(kind: SourceKind, name: &str) -> SourceView {
 fn problem(e: &ruda_media::Error) -> ShareProblem {
     if e.is_no_hardware() {
         ShareProblem::NoHardware
+    } else if matches!(e, ruda_media::Error::Capture(c) if c.is_revoked()) {
+        ShareProblem::CaptureRevoked
     } else {
         ShareProblem::Failed(e.to_string())
     }

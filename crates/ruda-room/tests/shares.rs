@@ -626,3 +626,28 @@ fn a_failed_decode_tells_every_member_and_drops_the_local_flag() {
         })
     );
 }
+
+#[test]
+fn a_member_whose_link_was_down_when_the_share_ended_hears_it_on_return() {
+    let mut s = sharing();
+    s.handle(ShareEvent::LinkDown(peer(1)));
+    s.handle(ShareEvent::Stop);
+    let ended = state(MINE, ShareStatus::Ended);
+    s.handle(ShareEvent::MediaState(ended));
+    drain(&mut s);
+    s.handle(ShareEvent::LinkUp(peer(1)));
+    assert_eq!(
+        drain(&mut s),
+        [Command::Send {
+            to: peer(1),
+            msg: ControlMessage::ShareState(ended),
+        }]
+    );
+
+    // A new Share replaces the old end: only it is told on return.
+    s.start_share(ShareId(101), Preset::Balanced).unwrap();
+    drain(&mut s);
+    s.handle(ShareEvent::LinkDown(peer(1)));
+    s.handle(ShareEvent::LinkUp(peer(1)));
+    assert!(drain(&mut s).is_empty(), "nothing live to tell yet");
+}

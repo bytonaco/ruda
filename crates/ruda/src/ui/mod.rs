@@ -28,6 +28,7 @@ use crate::link;
 use crate::logging::{self, LogLevel};
 use crate::network::{Connection, InvalidRelay, parse_relays};
 use crate::peers::{display_name, format_date};
+use crate::permissions;
 use crate::profile;
 use crate::share_dialog::{ShareDialog, share_timer};
 use crate::state::{
@@ -216,6 +217,8 @@ pub struct RudaApp {
     popouts: BTreeMap<ShareId, PopOut>,
     /// The open Share dialog.
     dialog: Option<ShareDialog>,
+    /// The capture permission primer shows, before the first Share.
+    primer: bool,
     /// The bottom bar's preset menu is open.
     preset_menu: bool,
     /// The Source grid of the dialog's Source tab, where the OS has no
@@ -308,6 +311,7 @@ impl RudaApp {
             fullscreen: None,
             popouts: BTreeMap::new(),
             dialog: None,
+            primer: false,
             preset_menu: false,
             source_grid: Vec::new(),
             grid_task: None,
@@ -711,8 +715,23 @@ impl RudaApp {
                 ShareProblem::NoHardware => fl!("share-no-hardware"),
                 ShareProblem::Failed(error) => fl!("share-failed", error = error.as_str()),
                 ShareProblem::EncoderFailed(_) => fl!("share-encoder-failed"),
+                ShareProblem::CaptureRevoked => fl!("share-capture-revoked"),
             }),
         })
+    }
+
+    /// The bottom bar's error is fixed in the OS settings: "Open
+    /// Settings" instead of "Copy diagnostics".
+    fn error_opens_settings(&self, cx: &App) -> bool {
+        self.room(cx)
+            .is_some_and(|room| room.share_error == Some(ShareProblem::CaptureRevoked))
+    }
+
+    /// The Viewers' "Share ended" toast: a watched Share ended.
+    pub fn share_ended_toast(&self, cx: &App) -> Option<String> {
+        self.room(cx)
+            .filter(|room| room.share_ended)
+            .map(|_| fl!("share-ended"))
     }
 
     /// The "Audio stopped" toast: the Share's audio was lost, video goes on.
@@ -1929,12 +1948,21 @@ impl RudaApp {
                 )
             })
             .when_some(bar.error, |d, error| {
-                d.child(div().text_color(theme::danger()).child(error))
-                    .child(
-                        button("copy-diagnostics", fl!("diagnostics-copy"), Kind::Ghost)
-                            .debug_selector(|| "copy-diagnostics".into())
-                            .on_click(cx.listener(|this, _, _, cx| this.copy_diagnostics(cx))),
+                let action = if self.error_opens_settings(cx) {
+                    button(
+                        "open-capture-settings",
+                        fl!("share-open-settings"),
+                        Kind::Ghost,
                     )
+                    .debug_selector(|| "open-capture-settings".into())
+                    .on_click(|_, _, cx| cx.open_url(permissions::capture_settings_url()))
+                } else {
+                    button("copy-diagnostics", fl!("diagnostics-copy"), Kind::Ghost)
+                        .debug_selector(|| "copy-diagnostics".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.copy_diagnostics(cx)))
+                };
+                d.child(div().text_color(theme::danger()).child(error))
+                    .child(action)
             });
         let banner = self.room_banner(cx);
         let toast = self.audio_toast(cx).map(|text| {
@@ -1979,6 +2007,21 @@ impl RudaApp {
                 d.child(div().text_color(theme::danger()).child(banner))
             })
             .when_some(toast, |d, toast| d.child(toast))
+            .when_some(self.share_ended_toast(cx), |d, text| {
+                d.child(
+                    div()
+                        .id("share-ended-toast")
+                        .debug_selector(|| "share-ended-toast".into())
+                        .cursor_pointer()
+                        .px_3()
+                        .py_1()
+                        .text_color(theme::muted())
+                        .child(format!("{text} ✕"))
+                        .on_click(
+                            cx.listener(|this, _, _, cx| this.send(Intent::DismissShareEnded, cx)),
+                        ),
+                )
+            })
             .child(content.when_some(notice, |d, notice| {
                 d.child(div().text_color(theme::danger()).child(notice))
             }))
@@ -2182,7 +2225,10 @@ impl Render for RudaApp {
         match self.room(cx).cloned() {
             Some(room) => {
                 let dialog = self.dialog.is_some().then(|| self.share_dialog_view(cx));
-                root.child(self.room_window(&room, cx)).children(dialog)
+                let primer = self.primer.then(|| self.primer_view(cx));
+                root.child(self.room_window(&room, cx))
+                    .children(dialog)
+                    .children(primer)
             }
             None => root.child(centered(self.home(cx))),
         }

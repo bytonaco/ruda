@@ -64,6 +64,7 @@ fn main() -> Result<()> {
         .build()?;
     let origin = Instant::now();
     let (intent_tx, intent_rx) = unbounded_channel();
+    let sleep_tx = intent_tx.clone();
     let (snapshot_tx, snapshot_rx) = unbounded_channel();
     let (frame_tx, frame_rx) = unbounded_channel::<Decoded>();
     rt.spawn(drive(origin, intent_rx, snapshot_tx, frame_tx));
@@ -82,6 +83,10 @@ fn main() -> Result<()> {
     });
     app.run(move |cx: &mut App| {
         ruda::ui::video::lend_render_device();
+        // Sleep and wake reach the driver directly, like any intent.
+        ruda::power::watch_sleep(move |intent| {
+            let _ = sleep_tx.send(intent);
+        });
         let store = cx.new(|_| RoomStore::new(move || origin.elapsed(), intent_tx));
         feed(&store, snapshot_rx, cx);
         // The saved Profile goes to the driver before any Room exists.
@@ -235,6 +240,8 @@ async fn drive(
         session = session.with_known_peers(peers::KnownPeers::persistent(dir));
     }
     let mut last = Snapshot::default();
+    // Holds idle sleep off while sharing, watching or owning a Room.
+    let mut awake = ruda::power::Assertions::default();
     loop {
         let poll = if session.media_active() {
             MEDIA_POLL
@@ -252,6 +259,7 @@ async fn drive(
         session.poll(origin.elapsed());
         let snapshot = session.snapshot();
         if snapshot != last {
+            awake.set(ruda::power::keep_awake(&snapshot));
             if snapshots.send(snapshot.clone()).is_err() {
                 break;
             }
