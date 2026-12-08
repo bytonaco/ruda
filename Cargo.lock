@@ -6366,6 +6366,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ruda-bench"
+version = "0.1.0"
+dependencies = [
+ "ruda-capture",
+ "ruda-media",
+ "ruda-proto",
+]
+
+[[package]]
 name = "ruda-capture"
 version = "0.1.0"
 dependencies = [

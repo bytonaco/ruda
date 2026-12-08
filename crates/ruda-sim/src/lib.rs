@@ -3,7 +3,8 @@
 //! over `MemTransport`, virtual time and a seeded RNG.
 //!
 //! Scenarios run through [`check`], which prints the failing seed. Replay
-//! one with `RUDA_SIM_SEED=<seed>`; widen the sweep with `RUDA_SIM_SEEDS=<n>`.
+//! one with `RUDA_SIM_SEED=<seed>`; widen the sweep with `RUDA_SIM_SEEDS=<n>` and move its first seed with
+//! `RUDA_SIM_SEED_START=<seed>`.
 
 use ruda_media::Tile;
 use ruda_media::{FakeBackend, MediaEngine, MediaEvent, SEND_DEADLINE, SharerHint};
@@ -37,7 +38,12 @@ pub fn check(name: &str, scenario: impl Fn(&mut Sim)) {
                 .ok()
                 .and_then(|n| n.parse().ok())
                 .unwrap_or(16);
-            (0..n).collect()
+            // The nightly chaos job starts at a fresh seed each day.
+            let start: u64 = std::env::var("RUDA_SIM_SEED_START")
+                .ok()
+                .and_then(|n| n.parse().ok())
+                .unwrap_or(0);
+            (start..start + n).collect()
         }
     };
     for seed in seeds {
