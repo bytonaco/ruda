@@ -36,6 +36,8 @@ fn room(sharing: bool, watching: bool, error: Option<ShareProblem>) -> RoomView 
             watching,
             stall: MediaTile::Live,
             delivery: Delivery::Full,
+            codec: ruda_proto::Codec::H264,
+            unsupported: false,
             failed: false,
         }],
         share_error: error,
@@ -117,6 +119,7 @@ fn sharers_get_a_ring_and_a_watch_toggle(cx: &mut TestAppContext) {
     let rows = h.rows();
     let toggle = |watching| {
         Some(WatchToggle {
+            unsupported: false,
             share_id: SHARE,
             watching,
         })
@@ -321,6 +324,19 @@ fn the_sharer_sees_hints_but_its_preset_is_left_alone(cx: &mut TestAppContext) {
     );
     // Hints are advice only: nothing is sent.
     assert!(h.sent().is_empty());
+}
+
+#[gpui::test]
+fn a_share_with_an_unknown_codec_says_it_cannot_be_played(cx: &mut TestAppContext) {
+    let mut view = room(false, false, None);
+    view.shares[0].codec = ruda_proto::Codec::Unknown;
+    view.shares[0].unsupported = true;
+    let mut h = open(cx, view);
+    let rows = h.rows();
+    assert!(rows[1].watch.is_some_and(|t| t.unsupported));
+    h.cx.run_until_parked();
+    assert!(h.cx.debug_bounds("cant-play-1").is_some());
+    assert!(h.cx.debug_bounds("watch-1").is_none());
 }
 
 #[gpui::test]

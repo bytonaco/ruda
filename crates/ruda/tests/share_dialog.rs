@@ -297,3 +297,68 @@ fn the_audio_tab_has_a_share_audio_switch_that_starts_off(cx: &mut TestAppContex
         other => panic!("{other:?}"),
     }
 }
+
+fn hevc_view(available: bool) -> ruda::state::HevcView {
+    ruda::state::HevcView {
+        available,
+        blockers: if available {
+            vec![]
+        } else {
+            vec!["Bia".into()]
+        },
+        ..Default::default()
+    }
+}
+
+#[test]
+fn codec_is_auto_and_hevc_is_picked_only_while_available() {
+    use ruda_media::CodecChoice;
+    let mut d = dialog(1).with_hevc(hevc_view(false));
+    assert_eq!(d.settings().codec, CodecChoice::Auto);
+    assert!(!d.hevc_enabled());
+    d.set_codec(CodecChoice::Hevc);
+    assert_eq!(d.settings().codec, CodecChoice::Auto, "refused");
+    d.set_codec(CodecChoice::H264);
+    assert_eq!(d.settings().codec, CodecChoice::H264);
+
+    let mut d = dialog(1).with_hevc(hevc_view(true));
+    d.set_codec(CodecChoice::Hevc);
+    assert_eq!(d.settings().codec, CodecChoice::Hevc);
+    // An advanced change: Custom, with a way back to the preset's Auto.
+    assert_eq!(d.preset(), Preset::Custom);
+    d.back_to_preset();
+    assert_eq!(d.settings().codec, CodecChoice::Auto);
+}
+
+#[gpui::test]
+fn hevc_is_disabled_with_a_reason_when_a_member_cannot_decode_it(cx: &mut TestAppContext) {
+    let room = RoomView {
+        owner: true,
+        members: vec!["Ana".into(), "Bia".into()],
+        hevc: hevc_view(false),
+        ..Default::default()
+    };
+    let (tx, mut intents) = unbounded_channel();
+    let store = cx.new(|_| {
+        let mut store = RoomStore::new(|| Duration::ZERO, tx);
+        store.set_snapshot(Snapshot {
+            phase: Phase::Room(room),
+            ..Default::default()
+        });
+        store
+    });
+    let (app, cx) = cx.add_window_view(|_, cx| RudaApp::new(store, Some("Ana".into()), None, cx));
+    app.update(cx, |app, cx| app.open_share_dialog(cx));
+    cx.run_until_parked();
+    let click = |cx: &mut VisualTestContext, selector: &'static str| {
+        cx.run_until_parked();
+        let bounds = cx.debug_bounds(selector).unwrap();
+        cx.simulate_click(bounds.center(), Modifiers::none());
+    };
+    click(cx, "share-tab-advanced");
+    assert!(cx.debug_bounds("adv-codec-hevc-disabled").is_some());
+    click(cx, "adv-codec-hevc-disabled");
+    click(cx, "share-confirm");
+    let sent: Vec<_> = std::iter::from_fn(|| intents.try_recv().ok()).collect();
+    assert_eq!(sent, [Intent::StartShare(ShareSettings::default())]);
+}

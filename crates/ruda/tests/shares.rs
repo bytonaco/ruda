@@ -4,7 +4,7 @@
 use ruda::session::Session;
 use ruda::state::{Intent, Phase, RoomView, ShareProblem};
 use ruda_media::{Backend, FakeBackend, MediaEngine, NoMedia};
-use ruda_proto::{EndpointId, Invite};
+use ruda_proto::{Caps, EndpointId, Invite};
 use ruda_transport::mem::{MemEndpoint, MemNetwork};
 use std::time::Duration;
 
@@ -148,4 +148,111 @@ fn custom_settings_start_a_custom_share_and_apply_restarts_it() {
     w.ana.handle(w.now(), Intent::StopSharing);
     w.run(100);
     assert_eq!(view(&w.ana).share_started, None);
+}
+
+#[test]
+fn hevc_is_offered_only_when_both_ends_decode_it() {
+    use ruda_media::{CodecChoice, ShareSettings};
+    use ruda_proto::Codec;
+    let mut w = room(|| FakeBackend);
+    w.run(100);
+    let hevc = view(&w.ana).hevc;
+    assert!(hevc.available, "{hevc:?}");
+    let mut settings = ShareSettings::default();
+    settings.codec = CodecChoice::Hevc;
+    w.ana.handle(w.now(), Intent::StartShare(settings));
+    w.run(100);
+    let shares = view(&w.bia).shares;
+    assert_eq!(shares[0].codec, Codec::Hevc);
+    // Bia decodes it, so watching works.
+    w.bia.handle(w.now(), Intent::Watch(shares[0].share_id));
+    w.run(900);
+    let display = w.bia.display(shares[0].share_id).unwrap();
+    assert!(display.take(w.now()).is_some());
+}
+
+#[test]
+fn a_member_without_hevc_decode_keeps_the_share_on_h264_and_is_named() {
+    use ruda_media::{CodecChoice, ShareSettings};
+    use ruda_proto::Codec;
+    // Ana has the hardware; Bia's device does not.
+    let net = MemNetwork::new(1);
+    let ana = Session::with_media(
+        net.endpoint(ANA),
+        entropy(0),
+        MediaEngine::new(WithCaps(FakeBackend, Caps(3))),
+    );
+    let bia = Session::with_media(
+        net.endpoint(BIA),
+        entropy(100),
+        MediaEngine::new(WithCaps(FakeBackend, Caps::empty())),
+    );
+    let mut w = World { net, ana, bia };
+    w.ana
+        .handle(w.now(), Intent::CreateRoom { name: "Ana".into() });
+    let invite = Invite::parse(&w.ana.snapshot().invite().unwrap()).unwrap();
+    w.bia.handle(
+        w.now(),
+        Intent::Join {
+            invite,
+            name: "Bia".into(),
+        },
+    );
+    w.run(100);
+    w.ana.handle(w.now(), Intent::Admit(BIA));
+    w.run(100);
+    let hevc = view(&w.ana).hevc;
+    assert!(!hevc.available);
+    assert_eq!(hevc.blockers, ["Bia"]);
+
+    let mut settings = ShareSettings::default();
+    settings.codec = CodecChoice::Hevc;
+    w.ana.handle(w.now(), Intent::StartShare(settings));
+    w.run(100);
+    assert_eq!(view(&w.bia).shares[0].codec, Codec::H264);
+}
+
+/// A fake machine whose caps are what a test says.
+struct WithCaps(FakeBackend, ruda_proto::Caps);
+
+impl Backend for WithCaps {
+    type Capture = <FakeBackend as Backend>::Capture;
+    type Encoder = <FakeBackend as Backend>::Encoder;
+    type Decoder = <FakeBackend as Backend>::Decoder;
+
+    fn capture(&mut self, p: ruda_proto::Preset) -> Result<Self::Capture, ruda_media::Error> {
+        self.0.capture(p)
+    }
+
+    fn encoder(
+        &mut self,
+        p: ruda_proto::Preset,
+        size: (u32, u32),
+    ) -> Result<Self::Encoder, ruda_media::Error> {
+        self.0.encoder(p, size)
+    }
+
+    fn decoder(&mut self) -> Result<Self::Decoder, ruda_media::Error> {
+        self.0.decoder()
+    }
+
+    fn encoder_for(
+        &mut self,
+        settings: &ruda_media::ShareSettings,
+        size: (u32, u32),
+        codec: ruda_proto::Codec,
+    ) -> Result<Self::Encoder, ruda_media::Error> {
+        self.0.encoder_for(settings, size, codec)
+    }
+
+    fn decoder_for(
+        &mut self,
+        codec: ruda_proto::Codec,
+    ) -> Result<Self::Decoder, ruda_media::Error> {
+        self.0.decoder_for(codec)
+    }
+
+    fn caps(&self) -> ruda_proto::Caps {
+        self.1
+    }
 }

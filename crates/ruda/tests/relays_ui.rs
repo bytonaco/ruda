@@ -30,6 +30,8 @@ fn room(delivery: Delivery, relayed: Vec<bool>) -> RoomView {
             stall: MediaTile::Live,
             delivery,
             failed: false,
+            codec: ruda_proto::Codec::H264,
+            unsupported: false,
         }],
         ..Default::default()
     }

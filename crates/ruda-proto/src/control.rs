@@ -226,6 +226,13 @@ pub enum ControlMessage {
         #[n(1)]
         frame_id: u64,
     },
+    /// A Peer's capabilities changed, e.g. its HEVC decode failed: the
+    /// full new set. Sent to every linked Peer.
+    #[n(15)]
+    CapsChanged {
+        #[n(0)]
+        caps: Caps,
+    },
 }
 
 /// How much of a Share one Viewer gets, as its Sharer measures the path.
@@ -267,13 +274,42 @@ pub enum ShareStatus {
     Ended,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Encode, Decode)]
-#[cbor(index_only)]
+/// The video codec of a Share.
+///
+/// An index this build does not know decodes as [`Codec::Unknown`] instead
+/// of failing the whole `ShareState`: the Viewer shows "can't play this
+/// Share" on that tile. `Unknown` is never sent; it encodes as the reserved
+/// index 255.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Codec {
-    #[n(0)]
     H264,
-    #[n(1)]
     Hevc,
+    Unknown,
+}
+
+impl<C> Encode<C> for Codec {
+    fn encode<W: minicbor::encode::Write>(
+        &self,
+        e: &mut minicbor::Encoder<W>,
+        _: &mut C,
+    ) -> Result<(), minicbor::encode::Error<W::Error>> {
+        e.u8(match self {
+            Codec::H264 => 0,
+            Codec::Hevc => 1,
+            Codec::Unknown => 255,
+        })?;
+        Ok(())
+    }
+}
+
+impl<'b, C> Decode<'b, C> for Codec {
+    fn decode(d: &mut minicbor::Decoder<'b>, _: &mut C) -> Result<Self, minicbor::decode::Error> {
+        Ok(match d.u32()? {
+            0 => Codec::H264,
+            1 => Codec::Hevc,
+            _ => Codec::Unknown,
+        })
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Encode, Decode)]

@@ -5,7 +5,7 @@
 #![allow(non_upper_case_globals, non_snake_case)]
 
 use crate::avcc::{ParameterSets, keyframe_payload, split_payload};
-use crate::{Decoder, EncodeConfig, EncodedFrame, Encoder, Error, GpuFrame};
+use crate::{Decoder, EncodeConfig, EncodedFrame, Encoder, Error, GpuFrame, Kind, hevc};
 use ruda_capture::macos::cf::{self, CFDictionaryRef, CFStringRef, CFTypeRef, OSStatus};
 use ruda_capture::macos::{Frame, PixelBuffer, guard};
 use std::ffi::c_void;
@@ -14,6 +14,14 @@ use std::sync::{Mutex, mpsc};
 use std::time::Duration;
 
 const CODEC_H264: u32 = u32::from_be_bytes(*b"avc1");
+const CODEC_HEVC: u32 = u32::from_be_bytes(*b"hvc1");
+
+fn codec_type(kind: Kind) -> u32 {
+    match kind {
+        Kind::H264 => CODEC_H264,
+        Kind::Hevc => CODEC_HEVC,
+    }
+}
 /// `kVTCouldNotFindVideoEncoderErr` / `kVTCouldNotFindVideoDecoderErr`.
 const NO_CODEC: [OSStatus; 2] = [-12908, -12906];
 /// `kVTEncodeInfo_FrameDropped`.
@@ -101,6 +109,23 @@ unsafe extern "C" {
         count: *mut usize,
         nal_len: *mut i32,
     ) -> OSStatus;
+    fn CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
+        fd: *const c_void,
+        i: usize,
+        ptr: *mut *const u8,
+        size: *mut usize,
+        count: *mut usize,
+        nal_len: *mut i32,
+    ) -> OSStatus;
+    fn CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+        alloc: CFTypeRef,
+        count: usize,
+        ptrs: *const *const u8,
+        sizes: *const usize,
+        nal_len: i32,
+        extensions: CFDictionaryRef,
+        out: *mut *const c_void,
+    ) -> OSStatus;
     fn CMVideoFormatDescriptionCreateFromH264ParameterSets(
         alloc: CFTypeRef,
         count: usize,
@@ -151,6 +176,7 @@ unsafe extern "C" {
     static kVTEncodeFrameOptionKey_ForceLTRRefresh: CFStringRef;
     static kVTSampleAttachmentKey_RequireLTRAcknowledgementToken: CFStringRef;
     static kVTProfileLevel_H264_ConstrainedHigh_AutoLevel: CFStringRef;
+    static kVTProfileLevel_HEVC_Main_AutoLevel: CFStringRef;
     static kVTDecompressionPropertyKey_RealTime: CFStringRef;
 
     fn VTCompressionSessionCreate(
@@ -198,8 +224,24 @@ unsafe extern "C" {
 
 /// Whether this Mac decodes H.264 in hardware.
 pub fn hardware_decode_available() -> bool {
+    hardware_decode_available_for(Kind::H264)
+}
+
+/// Whether this Mac decodes `kind` in hardware.
+pub fn hardware_decode_available_for(kind: Kind) -> bool {
     // SAFETY: a plain query.
-    unsafe { VTIsHardwareDecodeSupported(CODEC_H264) != 0 }
+    unsafe { VTIsHardwareDecodeSupported(codec_type(kind)) != 0 }
+}
+
+/// Whether this Mac encodes `kind` in a hardware session: it opens one, small.
+pub fn hardware_encode_available_for(kind: Kind) -> bool {
+    let probe = EncodeConfig {
+        width: 1280,
+        height: 720,
+        fps: 30,
+        bitrate_bps: 2_000_000,
+    };
+    VtEncoder::with_kind(probe, kind).is_ok()
 }
 
 fn backend(what: &str, status: OSStatus) -> Error {
@@ -217,7 +259,7 @@ struct Meta {
 /// LTR frame.
 type Encoded = Result<(EncodedFrame, Option<i64>), Error>;
 
-struct Sink(Mutex<mpsc::Sender<Encoded>>);
+struct Sink(Kind, Mutex<mpsc::Sender<Encoded>>);
 
 extern "C" fn on_encoded(
     refcon: *mut c_void,
@@ -230,13 +272,21 @@ extern "C" fn on_encoded(
     // invalidated; `src` is the `Meta` boxed for this frame.
     let sink = unsafe { &*(refcon as *const Sink) };
     let meta = (!src.is_null()).then(|| unsafe { Box::from_raw(src.cast::<Meta>()) });
-    let out = guard("encoder callback", || encoded(meta, status, info, sbuf))
-        .map_err(|e| Error::Backend(e.to_string()))
-        .and_then(|r| r);
-    let _ = sink.0.lock().unwrap_or_else(|e| e.into_inner()).send(out);
+    let out = guard("encoder callback", || {
+        encoded(sink.0, meta, status, info, sbuf)
+    })
+    .map_err(|e| Error::Backend(e.to_string()))
+    .and_then(|r| r);
+    let _ = sink.1.lock().unwrap_or_else(|e| e.into_inner()).send(out);
 }
 
-fn encoded(meta: Option<Box<Meta>>, status: OSStatus, info: u32, sbuf: *mut c_void) -> Encoded {
+fn encoded(
+    kind: Kind,
+    meta: Option<Box<Meta>>,
+    status: OSStatus,
+    info: u32,
+    sbuf: *mut c_void,
+) -> Encoded {
     if status != 0 {
         return Err(backend("encode", status));
     }
@@ -256,7 +306,10 @@ fn encoded(meta: Option<Box<Meta>>, status: OSStatus, info: u32, sbuf: *mut c_vo
             return Err(backend("copy encoded bytes", st));
         }
         let data = if keyframe {
-            keyframe_payload(&parameter_sets(sbuf)?, &au)
+            match kind {
+                Kind::H264 => keyframe_payload(&parameter_sets(sbuf)?, &au),
+                Kind::Hevc => hevc::keyframe_payload(&hevc_parameter_sets(sbuf)?, &au),
+            }
         } else {
             au
         };
@@ -349,10 +402,43 @@ unsafe fn parameter_sets(sbuf: *mut c_void) -> Result<ParameterSets, Error> {
     }
 }
 
-/// Hardware H.264 encoder with low-latency rate control.
+/// # Safety
+/// `sbuf` is a valid HEVC sample buffer.
+unsafe fn hevc_parameter_sets(sbuf: *mut c_void) -> Result<hevc::ParameterSets, Error> {
+    let mut sets = hevc::ParameterSets::default();
+    // SAFETY: per the caller; the sets are copied out.
+    unsafe {
+        let fd = CMSampleBufferGetFormatDescription(sbuf);
+        let mut count = 0usize;
+        let mut i = 0;
+        loop {
+            let (mut p, mut size, mut nal) = (ptr::null(), 0usize, 0i32);
+            let st = CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
+                fd, i, &mut p, &mut size, &mut count, &mut nal,
+            );
+            if st != 0 {
+                return Err(backend("read parameter sets", st));
+            }
+            let set = std::slice::from_raw_parts(p, size).to_vec();
+            match set.first().map(|b| (b >> 1) & 0x3F) {
+                Some(32) => sets.vps.push(set),
+                Some(33) => sets.sps.push(set),
+                Some(34) => sets.pps.push(set),
+                _ => {}
+            }
+            i += 1;
+            if i >= count {
+                return Ok(sets);
+            }
+        }
+    }
+}
+
+/// Hardware H.264 or HEVC encoder with low-latency rate control.
 pub struct VtEncoder {
     session: *mut c_void,
     sink: *mut Sink,
+    layers: u8,
     results: mpsc::Receiver<Encoded>,
     config: EncodeConfig,
     /// The session took `EnableLTR`.
@@ -372,10 +458,15 @@ pub struct VtEncoder {
 unsafe impl Send for VtEncoder {}
 
 impl VtEncoder {
-    /// Opens a hardware session; [`Error::NoHardware`] if there is none.
+    /// Opens a hardware H.264 session; [`Error::NoHardware`] if there is none.
     pub fn new(config: EncodeConfig) -> Result<Self, Error> {
+        Self::with_kind(config, Kind::H264)
+    }
+
+    /// Opens a hardware session of `kind`.
+    pub fn with_kind(config: EncodeConfig, kind: Kind) -> Result<Self, Error> {
         let (tx, results) = mpsc::channel();
-        let sink = Box::into_raw(Box::new(Sink(Mutex::new(tx))));
+        let sink = Box::into_raw(Box::new(Sink(kind, Mutex::new(tx))));
         // SAFETY: valid dictionaries; `sink` lives until `Drop`.
         unsafe {
             let spec = cf::dict(&[
@@ -393,7 +484,7 @@ impl VtEncoder {
                 ptr::null(),
                 config.width as i32,
                 config.height as i32,
-                CODEC_H264,
+                codec_type(kind),
                 spec,
                 ptr::null(),
                 ptr::null(),
@@ -413,6 +504,7 @@ impl VtEncoder {
             let mut enc = VtEncoder {
                 session,
                 sink,
+                layers: 2,
                 results,
                 config,
                 ltr: false,
@@ -430,19 +522,16 @@ impl VtEncoder {
                 (kVTCompressionPropertyKey_RealTime, cf::yes()),
                 (
                     kVTCompressionPropertyKey_ProfileLevel,
-                    kVTProfileLevel_H264_ConstrainedHigh_AutoLevel,
+                    match kind {
+                        Kind::H264 => kVTProfileLevel_H264_ConstrainedHigh_AutoLevel,
+                        Kind::Hevc => kVTProfileLevel_HEVC_Main_AutoLevel,
+                    },
                 ),
                 (kVTCompressionPropertyKey_AverageBitRate, bitrate),
                 (kVTCompressionPropertyKey_ExpectedFrameRate, fps),
                 // Infinite GOP: IDRs only when asked.
                 (kVTCompressionPropertyKey_MaxKeyFrameInterval, gop),
                 (kVTCompressionPropertyKey_AllowFrameReordering, cf::no()),
-                // Two temporal layers: base on every other frame.
-                (kVTCompressionPropertyKey_BaseLayerFrameRateFraction, half),
-                (
-                    kVTCompressionPropertyKey_BaseLayerBitRateFraction,
-                    base_share,
-                ),
                 (
                     kVTCompressionPropertyKey_YCbCrMatrix,
                     kCVImageBufferYCbCrMatrix_ITU_R_601_4,
@@ -453,6 +542,24 @@ impl VtEncoder {
                 let st = VTSessionSetProperty(session, key, value);
                 if st != 0 && failed.is_none() {
                     failed = Some(st);
+                }
+            }
+            // Two temporal layers: base on every other frame. H.264 has
+            // them or fails; an HEVC encoder without them runs on one.
+            let layer_props = [
+                (kVTCompressionPropertyKey_BaseLayerFrameRateFraction, half),
+                (
+                    kVTCompressionPropertyKey_BaseLayerBitRateFraction,
+                    base_share,
+                ),
+            ];
+            for (key, value) in layer_props {
+                let st = VTSessionSetProperty(session, key, value);
+                if st != 0 {
+                    match kind {
+                        Kind::H264 => failed = failed.or(Some(st)),
+                        Kind::Hevc => enc.layers = 1,
+                    }
                 }
             }
             cf::release(&[bitrate, fps, gop, half, base_share]);
@@ -590,9 +697,10 @@ impl Encoder for VtEncoder {
         Ok(())
     }
 
-    /// The session is opened with two layers or not at all.
+    /// The session is opened with two layers, or one where the HEVC
+    /// encoder lacks them.
     fn temporal_layers(&self) -> u8 {
-        2
+        self.layers
     }
 
     fn set_bitrate(&mut self, bps: u32) -> Result<(), Error> {
@@ -657,12 +765,14 @@ extern "C" fn on_decoded(
     *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
 }
 
-/// Hardware H.264 decoder to NV12 full-range IOSurface buffers. It starts
+/// Hardware H.264 or HEVC decoder to NV12 full-range IOSurface buffers. It starts
 /// on the first keyframe's `avcC` and restarts when the sets change.
 pub struct VtDecoder {
+    kind: Kind,
     session: *mut c_void,
     format: *const c_void,
-    params: Option<ParameterSets>,
+    /// The parameter sets, in wire order, the session was opened with.
+    params: Option<Vec<Vec<u8>>>,
     slot: Box<DecodeSlot>,
 }
 
@@ -677,7 +787,13 @@ impl Default for VtDecoder {
 
 impl VtDecoder {
     pub fn new() -> Self {
+        Self::with_kind(Kind::H264)
+    }
+
+    /// A decoder of `kind`; it opens on the first keyframe.
+    pub fn with_kind(kind: Kind) -> Self {
         VtDecoder {
+            kind,
             session: ptr::null_mut(),
             format: ptr::null(),
             params: None,
@@ -698,22 +814,33 @@ impl VtDecoder {
         self.params = None;
     }
 
-    fn open(&mut self, params: ParameterSets) -> Result<(), Error> {
+    fn open(&mut self, params: Vec<Vec<u8>>) -> Result<(), Error> {
         self.close();
-        let sets: Vec<&Vec<u8>> = params.sps.iter().chain(&params.pps).collect();
+        let sets: Vec<&Vec<u8>> = params.iter().collect();
         let ptrs: Vec<_> = sets.iter().map(|s| s.as_ptr()).collect();
         let sizes: Vec<_> = sets.iter().map(|s| s.len()).collect();
         // SAFETY: the sets outlive the calls; outputs are owned by `self`.
         unsafe {
             let mut format = ptr::null();
-            let st = CMVideoFormatDescriptionCreateFromH264ParameterSets(
-                ptr::null(),
-                sets.len(),
-                ptrs.as_ptr(),
-                sizes.as_ptr(),
-                4,
-                &mut format,
-            );
+            let st = match self.kind {
+                Kind::H264 => CMVideoFormatDescriptionCreateFromH264ParameterSets(
+                    ptr::null(),
+                    sets.len(),
+                    ptrs.as_ptr(),
+                    sizes.as_ptr(),
+                    4,
+                    &mut format,
+                ),
+                Kind::Hevc => CMVideoFormatDescriptionCreateFromHEVCParameterSets(
+                    ptr::null(),
+                    sets.len(),
+                    ptrs.as_ptr(),
+                    sizes.as_ptr(),
+                    4,
+                    ptr::null(),
+                    &mut format,
+                ),
+            };
             if st != 0 {
                 return Err(backend("format description", st));
             }
@@ -754,7 +881,28 @@ impl VtDecoder {
 
 impl Decoder for VtDecoder {
     fn decode(&mut self, data: &[u8]) -> Result<GpuFrame, Error> {
-        let (params, au) = split_payload(data)?;
+        let (params, au) = match self.kind {
+            Kind::H264 => {
+                let (p, au) = split_payload(data)?;
+                (
+                    p.map(|p| p.sps.into_iter().chain(p.pps).collect::<Vec<_>>()),
+                    au,
+                )
+            }
+            Kind::Hevc => {
+                let (p, au) = hevc::split_payload(data)?;
+                (
+                    p.map(|p| {
+                        p.vps
+                            .into_iter()
+                            .chain(p.sps)
+                            .chain(p.pps)
+                            .collect::<Vec<_>>()
+                    }),
+                    au,
+                )
+            }
+        };
         if let Some(params) = params
             && self.params.as_ref() != Some(&params)
         {

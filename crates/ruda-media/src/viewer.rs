@@ -10,8 +10,9 @@ use ruda_proto::{
     encode_video_frame,
 };
 use ruda_transport::{Connection, Priority};
+use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
@@ -57,6 +58,9 @@ pub struct ViewerSender {
     slot: ViewerSlot,
     awaiting_keyframe: bool,
     delivery: Delivery,
+    /// The generation of the last frame sent: a new one means a new
+    /// encoder, which this Viewer joins at its IDR.
+    generation: u32,
 }
 
 impl ViewerSender {
@@ -66,6 +70,7 @@ impl ViewerSender {
             slot,
             awaiting_keyframe: true,
             delivery: Delivery::Full,
+            generation: share.state().generation,
         }
     }
 
@@ -100,6 +105,11 @@ impl ViewerSender {
 
     pub fn poll(&mut self, now: Duration) -> Option<Outgoing> {
         let frame = self.slot.take(now)?;
+        let generation = self.share.state().generation;
+        if generation != self.generation {
+            self.generation = generation;
+            self.awaiting_keyframe = true;
+        }
         if !carries(self.delivery, frame.layer) || (self.awaiting_keyframe && !frame.keyframe) {
             return None;
         }
@@ -213,6 +223,17 @@ impl<D: Decoder> ShareReceiver<D> {
             budget: RecoveryBudget::new(),
             failed: false,
         }
+    }
+
+    /// Decodes with `decoder` from now on, as after a codec switch: it
+    /// waits for the new stream's IDR and its budget starts afresh. Its
+    /// `factory` makes the decoders recovery replaces it with.
+    pub fn set_decoder(&mut self, decoder: D, factory: Option<Factory<D>>) {
+        self.decoder = decoder;
+        self.factory = factory;
+        self.budget = RecoveryBudget::new();
+        self.failed = false;
+        self.asked_keyframe = false;
     }
 
     pub fn share_id(&self) -> ShareId {
@@ -334,6 +355,9 @@ pub struct ReceiverThread {
     outcomes: mpsc::Receiver<ReceiveOutcome>,
     display: Arc<Slot<GpuFrame>>,
     decode_errors: Arc<AtomicU64>,
+    /// A decoder (and its recovery factory) for the thread to switch to
+    /// before its next frame.
+    mailbox: Arc<Mutex<Option<Box<dyn Any + Send>>>>,
     failed: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
@@ -347,6 +371,8 @@ impl<D: Decoder + 'static> ShareReceiver<D> {
         let display = self.display.clone();
         let decode_errors = Arc::new(AtomicU64::new(0));
         let errors = decode_errors.clone();
+        let mailbox: Arc<Mutex<Option<Box<dyn Any + Send>>>> = Arc::default();
+        let new_decoder = mailbox.clone();
         let failed = Arc::new(AtomicBool::new(false));
         let failed_flag = failed.clone();
         let share_id = self.share_id;
@@ -354,6 +380,13 @@ impl<D: Decoder + 'static> ShareReceiver<D> {
             .name(format!("ruda-decode-{}", share_id.0))
             .spawn(move || {
                 for (now, bytes) in rx {
+                    let swap = new_decoder.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    if let Some(next) =
+                        swap.and_then(|d| d.downcast::<(D, Option<Factory<D>>)>().ok())
+                    {
+                        let (decoder, factory) = *next;
+                        self.set_decoder(decoder, factory);
+                    }
                     let before = self.display.stats().puts;
                     let out = self.receive(now, &bytes);
                     errors.store(self.decode_errors, Ordering::Relaxed);
@@ -373,6 +406,7 @@ impl<D: Decoder + 'static> ShareReceiver<D> {
             outcomes,
             display,
             decode_errors,
+            mailbox,
             failed,
             thread: Some(thread),
         }
@@ -395,6 +429,13 @@ impl ReceiverThread {
     /// IDR or LTR-P request, or an LTR ack.
     pub fn poll_outcome(&self) -> Option<ReceiveOutcome> {
         self.outcomes.try_recv().ok()
+    }
+
+    /// Decodes with `decoder` from the next frame on, after a codec switch.
+    pub fn set_decoder<D: Decoder + 'static>(&self, decoder: D, factory: Option<Factory<D>>) {
+        *self.mailbox.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Box::new((decoder, factory)));
+        self.failed.store(false, Ordering::Relaxed);
     }
 
     pub fn display(&self) -> &Arc<Slot<GpuFrame>> {

@@ -33,6 +33,17 @@ index.
 | 12    | `RelayChanged`   | Member to Room Owner       |
 | 13    | `LtrRecovery`    | Viewer to Sharer           |
 | 14    | `LtrAck`         | Viewer to Sharer           |
+| 15    | `CapsChanged`    | either side, any link      |
+
+`CapsChanged { caps }` carries a Peer's full new capability set after it
+changed, e.g. a Viewer whose HEVC decode failed clears `HEVC_DECODE`. It goes to
+every linked Peer; a Sharer on HEVC then falls back to H.264 (new
+`generation`, IDR) if any Member lacks `HEVC_DECODE`.
+
+`Codec` decodes an index it does not know as `Unknown` instead of failing the
+`ShareState`; the Viewer shows "can't play this Share". `Unknown` is never sent.
+HEVC keyframe payloads lead with `0x02`, a count and length-prefixed VPS, SPS
+and PPS NAL units; the access unit is length-prefixed HEVC NAL units.
 
 `ShareSource { share_id, generation, kind: Display | Window, name }` follows
 the `ShareState` of the same generation, on start and on every Change Source.

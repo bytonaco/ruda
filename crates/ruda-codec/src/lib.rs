@@ -8,6 +8,7 @@ pub mod audio;
 pub mod avcc;
 #[cfg(feature = "fake")]
 pub mod fake;
+pub mod hevc;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod present;
@@ -40,6 +41,14 @@ impl Error {
     pub fn is_device_lost(&self) -> bool {
         matches!(self, Error::DeviceLost(_))
     }
+}
+
+/// The video codecs of a Share's encoder and decoder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Kind {
+    #[default]
+    H264,
+    Hevc,
 }
 
 /// What an encoder is opened with.

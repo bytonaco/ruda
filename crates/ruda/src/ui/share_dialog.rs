@@ -5,10 +5,10 @@ use super::{Kind, RudaApp, button, card, muted, title};
 use crate::fl;
 use crate::share_dialog::{ShareDialog, Tab, mbps};
 use crate::source_picker::{self, GridItem};
-use crate::state::{Intent, SourceView};
+use crate::state::{Intent, STORE_HEVC_URL, SourceView};
 use crate::theme;
 use gpui::{AnyElement, Context, Stateful, div, prelude::*, px};
-use ruda_media::{FPS_CHOICES, ResolutionCap, ShareSettings, Source, SourceKind};
+use ruda_media::{CodecChoice, FPS_CHOICES, ResolutionCap, ShareSettings, Source, SourceKind};
 use ruda_proto::Preset;
 use std::time::Duration;
 
@@ -70,6 +70,45 @@ fn cap_label(cap: ResolutionCap) -> String {
     }
 }
 
+fn codec_label(codec: CodecChoice) -> String {
+    match codec {
+        CodecChoice::Auto => fl!("adv-codec-auto"),
+        CodecChoice::H264 => fl!("adv-codec-h264"),
+        CodecChoice::Hevc => fl!("adv-codec-hevc"),
+    }
+}
+
+/// A plain-text tooltip.
+struct Hint(gpui::SharedString);
+
+impl gpui::Render for Hint {
+    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_2()
+            .py_1()
+            .rounded_sm()
+            .border_1()
+            .border_color(theme::border())
+            .bg(theme::elevated())
+            .child(self.0.clone())
+    }
+}
+
+/// Why HEVC cannot be picked, if it cannot: the tooltip text.
+fn hevc_reason(dialog: &ShareDialog) -> Option<String> {
+    let hevc = dialog.hevc();
+    if hevc.available {
+        None
+    } else if hevc.encoder_missing {
+        Some(fl!("adv-codec-hevc-no-encoder"))
+    } else {
+        Some(fl!(
+            "adv-codec-hevc-blocked",
+            names = hevc.blockers.join(", ")
+        ))
+    }
+}
+
 /// A choice in a row of them: filled while selected.
 fn choice(
     id: &'static str,
@@ -93,7 +132,8 @@ impl RudaApp {
         let sharing = room.sharing;
         let settings = room.share_settings.unwrap_or_default();
         let viewers = room.members.len().saturating_sub(1);
-        let mut dialog = ShareDialog::new(settings, sharing, viewers);
+        let hevc = room.hevc.clone();
+        let mut dialog = ShareDialog::new(settings, sharing, viewers).with_hevc(hevc);
         dialog.set_current(room.share_source.clone().filter(|_| sharing));
         self.dialog = Some(dialog);
         self.preset_menu = false;
@@ -500,6 +540,34 @@ impl RudaApp {
                 cx.listener(move |this, _, _, cx| this.edit_dialog(cx, |d| d.set_fps(fps))),
             )
         });
+        let hevc_reason = hevc_reason(dialog);
+        let codecs = CodecChoice::ALL.iter().enumerate().map(|(i, codec)| {
+            let codec = *codec;
+            let disabled = codec == CodecChoice::Hevc && !dialog.hevc_enabled();
+            let item = choice("adv-codec", i, codec_label(codec), s.codec == codec);
+            if disabled {
+                // Unavailable: muted, no click, and a tooltip saying why.
+                let reason = gpui::SharedString::from(hevc_reason.clone().unwrap_or_default());
+                item.opacity(0.4)
+                    .cursor_default()
+                    .debug_selector(|| "adv-codec-hevc-disabled".into())
+                    .tooltip(move |_, cx| cx.new(|_| Hint(reason.clone())).into())
+            } else {
+                item.on_click(
+                    cx.listener(move |this, _, _, cx| this.edit_dialog(cx, |d| d.set_codec(codec))),
+                )
+            }
+        });
+        let store_link =
+            (dialog.hevc().store_extension_missing && !dialog.hevc_enabled()).then(|| {
+                button(
+                    "adv-codec-install",
+                    fl!("adv-codec-hevc-install"),
+                    Kind::Ghost,
+                )
+                .debug_selector(|| "adv-codec-install".into())
+                .on_click(cx.listener(|_, _, _, cx| cx.open_url(STORE_HEVC_URL)))
+            });
         let bitrate = row(fl!("adv-bitrate"))
             .child(
                 choice(
@@ -530,6 +598,8 @@ impl RudaApp {
             .child(row(fl!("adv-resolution")).children(caps))
             .child(row(fl!("adv-fps")).children(fps))
             .child(bitrate)
+            .child(row(fl!("adv-codec")).children(codecs))
+            .children(store_link)
             .child(row(fl!("adv-cursor")).child(
                 choice("adv-cursor", 0, if s.cursor { "✓" } else { "–" }, s.cursor).on_click(
                     cx.listener(move |this, _, _, cx| {

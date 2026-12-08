@@ -163,6 +163,11 @@ fn control_vectors() -> Vec<(&'static str, ControlMessage, &'static str)> {
             },
             "05820e820708",
         ),
+        (
+            "caps_changed",
+            ControlMessage::CapsChanged { caps: Caps(2) },
+            "04820f8102",
+        ),
     ]
 }
 
@@ -210,6 +215,7 @@ fn control_message_indices_are_frozen() {
             ("relay_changed", 12),
             ("ltr_recovery", 13),
             ("ltr_ack", 14),
+            ("caps_changed", 15),
         ]
     );
 }

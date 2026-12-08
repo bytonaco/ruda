@@ -6,12 +6,14 @@
 //! one with `RUDA_SIM_SEED=<seed>`; widen the sweep with `RUDA_SIM_SEEDS=<n>` and move its first seed with
 //! `RUDA_SIM_SEED_START=<seed>`.
 
-use ruda_media::Tile;
-use ruda_media::{FakeFaults, MediaEngine, MediaEvent, SEND_DEADLINE, ScriptedBackend, SharerHint};
+use ruda_media::{
+    CodecChoice, FakeFaults, MediaEngine, MediaEvent, SEND_DEADLINE, ScriptedBackend, SharerHint,
+};
+use ruda_media::{ShareSettings, Tile};
 use ruda_proto::{
-    Caps, CloseCode, ControlMessage, Delivery, EndpointId, FrameDecoder, Hello, HelloKind, Invite,
-    InviteToken, KeyframeReason, PROTO, Preset, Profile, RoomId, Roster, ShareId, ShareState,
-    encode_frame,
+    Caps, CloseCode, Codec, ControlMessage, Delivery, EndpointId, FrameDecoder, Hello, HelloKind,
+    Invite, InviteToken, KeyframeReason, PROTO, Preset, Profile, RoomId, Roster, ShareId,
+    ShareState, encode_frame,
 };
 use ruda_room::{
     Command, JoinEvent, JoinState, Joiner, MediaCommand, Member, MemberEvent, MemberStatus,
@@ -70,8 +72,8 @@ pub fn check(name: &str, scenario: impl Fn(&mut Sim)) {
     }
 }
 
-fn new_joiner(invite: Invite, profile: Profile) -> Joiner {
-    Joiner::new(invite, profile, APP_VERSION.into(), Caps::empty())
+fn new_joiner(invite: Invite, profile: Profile, caps: Caps) -> Joiner {
+    Joiner::new(invite, profile, APP_VERSION.into(), caps)
 }
 
 /// Stores `link` as the connection to its Peer. A newer connection
@@ -131,8 +133,12 @@ struct Peer {
     asked: BTreeSet<EndpointId>,
     /// "uses Rudá X.Y · update" notices shown to the Room Owner.
     notices: Vec<String>,
+    /// What this Peer's device can do, as its `Hello` says.
+    caps: Caps,
     shares: Shares,
     media: MediaEngine<ScriptedBackend>,
+    /// The codec each watched Share's decoder was made for.
+    decoding: BTreeMap<ShareId, Codec>,
     /// Failures scripted into this Peer's fake capture and codecs.
     faults: FakeFaults,
     /// Frames to drop on their way to a Viewer.
@@ -198,7 +204,7 @@ impl Sim {
         &self.trace
     }
 
-    fn add_peer(&mut self, role: impl FnOnce(EndpointId, String) -> Role) -> PeerIx {
+    fn add_peer(&mut self, caps: Caps, role: impl FnOnce(EndpointId, String) -> Role) -> PeerIx {
         let id = EndpointId(self.rng.bytes());
         let endpoint = self.net.endpoint(id);
         for other in &self.peers {
@@ -225,8 +231,10 @@ impl Sim {
             requests: BTreeSet::new(),
             asked: BTreeSet::new(),
             notices: Vec::new(),
-            shares: Shares::new(id),
+            caps,
+            shares: Shares::with_caps(id, caps),
             media: MediaEngine::new(ScriptedBackend::new(faults.clone())),
+            decoding: BTreeMap::new(),
             faults,
             lose: BTreeMap::new(),
             recoveries_sent: Vec::new(),
@@ -248,9 +256,14 @@ impl Sim {
 
     /// Adds a Peer that creates a Room.
     pub fn add_owner(&mut self, name: &str) -> PeerIx {
+        self.add_owner_with_caps(name, Caps::empty())
+    }
+
+    /// Adds a Room Owner whose device has `caps`.
+    pub fn add_owner_with_caps(&mut self, name: &str, caps: Caps) -> PeerIx {
         let room_id = RoomId(self.rng.bytes());
         let token = InviteToken(self.rng.bytes());
-        self.add_peer(|id, relay_url| {
+        self.add_peer(caps, |id, relay_url| {
             Role::Owner(Box::new(OwnerRoom::new(OwnerConfig {
                 id,
                 relay_url,
@@ -258,16 +271,23 @@ impl Sim {
                 room_id,
                 token,
                 app_version: APP_VERSION.into(),
-                caps: Caps::empty(),
+                caps,
             })))
         })
     }
 
     /// Adds a Peer that knocks with `invite` right away.
     pub fn add_joiner(&mut self, name: &str, invite: Invite) -> PeerIx {
+        self.add_joiner_with_caps(name, invite, Caps::empty())
+    }
+
+    /// Adds a joiner whose device has `caps`.
+    pub fn add_joiner_with_caps(&mut self, name: &str, invite: Invite, caps: Caps) -> PeerIx {
         let profile = Profile { name: name.into() };
         let knock = (invite.clone(), profile.clone());
-        let ix = self.add_peer(|_, _| Role::Joiner(Box::new(new_joiner(invite, profile)), None));
+        let ix = self.add_peer(caps, |_, _| {
+            Role::Joiner(Box::new(new_joiner(invite, profile, caps)), None)
+        });
         self.peers[ix].knock = Some(knock);
         ix
     }
@@ -276,7 +296,8 @@ impl Sim {
     /// restart, while its old connection is still open.
     pub fn reknock(&mut self, joiner: PeerIx) {
         let (invite, profile) = self.peers[joiner].knock.clone().expect("peer is a joiner");
-        self.peers[joiner].role = Role::Joiner(Box::new(new_joiner(invite, profile)), None);
+        let caps = self.peers[joiner].caps;
+        self.peers[joiner].role = Role::Joiner(Box::new(new_joiner(invite, profile, caps)), None);
         self.flush(joiner);
     }
 
@@ -393,7 +414,7 @@ impl Sim {
         let hello = ControlMessage::Hello(Hello {
             proto: PROTO,
             app_version: APP_VERSION.into(),
-            caps: Caps::empty(),
+            caps: peer.caps,
             room_id,
             kind: HelloKind::Mesh {
                 roster_epoch: epoch,
@@ -551,6 +572,27 @@ impl Sim {
             .cloned()
     }
 
+    /// The Peer starts a Share asking for `codec`; the Room decides.
+    pub fn start_share_codec(&mut self, peer: PeerIx, codec: Codec) -> Result<ShareId, ShareError> {
+        let share_id = ShareId(self.rng.next_u64());
+        self.peers[peer]
+            .shares
+            .start_share_codec(share_id, Preset::Balanced, codec)?;
+        self.flush(peer);
+        Ok(share_id)
+    }
+
+    /// Members keeping HEVC from the Peer's Share, as it sees them.
+    pub fn hevc_blockers(&self, peer: PeerIx) -> Vec<EndpointId> {
+        self.peers[peer].shares.hevc_blockers()
+    }
+
+    /// From now on this Peer's HEVC decoders fail, though its `Hello` said
+    /// it can decode HEVC.
+    pub fn break_hevc_decode(&mut self, peer: PeerIx) {
+        self.peers[peer].media.backend_mut().broken_hevc_decode = true;
+    }
+
     pub fn stop_share(&mut self, peer: PeerIx) {
         self.peers[peer].shares.handle(ShareEvent::Stop);
         self.flush(peer);
@@ -560,7 +602,14 @@ impl Sim {
     pub fn watch(&mut self, viewer: PeerIx, share: ShareId) {
         let peer = &mut self.peers[viewer];
         peer.shares.handle(ShareEvent::Watch(share));
-        peer.media.watch(share).expect("fake decoder");
+        let codec = peer
+            .shares
+            .shares()
+            .iter()
+            .find(|(_, s)| s.share_id == share)
+            .map_or(Codec::H264, |(_, s)| s.codec);
+        peer.media.watch_codec(share, codec).expect("fake decoder");
+        peer.decoding.insert(share, codec);
         peer.watched.insert(share);
         self.flush(viewer);
     }
@@ -829,6 +878,17 @@ impl Sim {
                 }
             }
         }
+        // A Share that changed codec gets a decoder of its new one.
+        for (_, state) in peer.shares.shares() {
+            if peer
+                .decoding
+                .get(&state.share_id)
+                .is_some_and(|c| *c != state.codec)
+            {
+                peer.decoding.insert(state.share_id, state.codec);
+                let _ = peer.media.retarget(state.share_id, state.codec);
+            }
+        }
         for &share in &peer.watched {
             if let Some(ruda_media::GpuFrame::Fake { frame_id, .. }) =
                 peer.media.display(share).and_then(|d| d.take(now))
@@ -953,6 +1013,13 @@ impl Sim {
     ) {
         self.trace.push(format!("{now:?} {ix} <- {msg:?}"));
         let peer = &mut self.peers[ix];
+        match &msg {
+            ControlMessage::Hello(h) => peer.shares.handle(ShareEvent::Caps { from, caps: h.caps }),
+            ControlMessage::Welcome(w) => {
+                peer.shares.handle(ShareEvent::Caps { from, caps: w.caps })
+            }
+            _ => {}
+        }
         peer.shares.handle(ShareEvent::Received {
             from,
             msg: msg.clone(),
@@ -1126,11 +1193,23 @@ fn lost(lose: &mut BTreeMap<EndpointId, Vec<Lose>>, to: EndpointId, bytes: &[u8]
 fn apply_media(peer: &mut Peer, cmd: MediaCommand, now: Duration) {
     let media = &mut peer.media;
     match cmd {
-        MediaCommand::StartShare { share_id, preset } => {
+        MediaCommand::StartShare {
+            share_id,
+            preset,
+            codec,
+        } => {
             // The Room already refuses a second Share.
-            let mut settings = ruda_media::ShareSettings::from_preset(preset);
+            let mut settings = ShareSettings::from_preset(preset);
             settings.audio = peer.audio;
+            settings.codec = if codec == Codec::Hevc {
+                CodecChoice::Hevc
+            } else {
+                CodecChoice::Auto
+            };
             let _ = media.start_share_with(share_id, &settings);
+        }
+        MediaCommand::SwitchCodec { share_id, codec } => {
+            let _ = media.switch_codec(share_id, codec);
         }
         MediaCommand::StopShare { share_id } => media.stop_share(share_id),
         MediaCommand::AddViewer { share_id, viewer } => media.add_viewer(share_id, viewer),
@@ -1178,6 +1257,7 @@ fn media_events(peer: &mut Peer) {
                 last_good_frame_id,
             },
             MediaEvent::LtrAck { share_id, frame_id } => ShareEvent::LtrAck { share_id, frame_id },
+            MediaEvent::DecodeFailed { .. } => ShareEvent::DecodeFailed,
             MediaEvent::SharerHint(_) => continue,
             MediaEvent::ShareFailed { reason, .. } => {
                 peer.share_failure = Some(reason);

@@ -38,6 +38,13 @@ impl KeyframeGate {
         self.last = Some(now);
     }
 
+    /// Asks for an IDR at once, merge window or not: a new encoder starts
+    /// on one.
+    pub fn reset(&mut self) {
+        self.pending = true;
+        self.last = None;
+    }
+
     /// Whether the frame encoded at `now` must be an IDR.
     pub fn take(&mut self, now: Duration) -> bool {
         let open = self.last.is_none_or(|last| now >= last + KEYFRAME_MERGE);

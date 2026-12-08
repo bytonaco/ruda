@@ -3,9 +3,18 @@
 
 use ruda_capture::fake::FakeFaults;
 
-use crate::{Decoder, EncodeConfig, EncodedFrame, Encoder, Error, GpuFrame};
+use crate::{Decoder, EncodeConfig, EncodedFrame, Encoder, Error, GpuFrame, Kind};
 
 const MAGIC: &[u8; 4] = b"FAKE";
+/// HEVC's "bitstream": a decoder of the other codec refuses it.
+const MAGIC_HEVC: &[u8; 4] = b"FAKH";
+
+fn magic(kind: Kind) -> &'static [u8; 4] {
+    match kind {
+        Kind::H264 => MAGIC,
+        Kind::Hevc => MAGIC_HEVC,
+    }
+}
 const LEN: usize = 4 + 8 + 8 + 1 + 1;
 
 /// An LTR-capable fake encoder marks the IDR, every recovery frame and
@@ -17,6 +26,7 @@ pub const LTR_EVERY: u64 = 8;
 /// the bitrate: base frames carry 60% of it, enhancement frames 40%.
 #[derive(Default)]
 pub struct FakeEncoder {
+    kind: Kind,
     since_keyframe: u64,
     /// (bits per second, frames per second)
     rate: Option<(u32, u32)>,
@@ -37,6 +47,7 @@ impl FakeEncoder {
     /// An encoder that fails as `faults` scripts.
     pub fn with_faults(config: Option<EncodeConfig>, faults: FakeFaults) -> Self {
         FakeEncoder {
+            kind: Kind::H264,
             since_keyframe: 0,
             rate: config.map(|c| (c.bitrate_bps, c.fps.max(1))),
             device: faults.device(),
@@ -51,6 +62,22 @@ impl FakeEncoder {
     pub fn with_ltr(mut self) -> Self {
         self.ltr = true;
         self
+    }
+}
+
+impl FakeEncoder {
+    /// The same encoder making `kind`.
+    pub fn of_kind(mut self, kind: Kind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// An encoder of `kind`.
+    pub fn with_kind(config: EncodeConfig, kind: Kind) -> Self {
+        FakeEncoder {
+            kind,
+            ..Self::new(config)
+        }
     }
 }
 
@@ -83,7 +110,7 @@ impl Encoder for FakeEncoder {
         let layer = (self.since_keyframe % 2) as u8;
         self.since_keyframe += 1;
         let mut data = Vec::with_capacity(LEN);
-        data.extend(MAGIC);
+        data.extend(magic(self.kind));
         data.extend(frame_id.to_le_bytes());
         data.extend(capture_ts_us.to_le_bytes());
         data.push(layer);
@@ -142,6 +169,7 @@ impl Encoder for FakeEncoder {
 /// Refuses delta frames until it has seen a keyframe.
 #[derive(Default)]
 pub struct FakeDecoder {
+    kind: Kind,
     has_reference: bool,
     faults: FakeFaults,
     device: u64,
@@ -151,9 +179,26 @@ impl FakeDecoder {
     /// A decoder that fails as `faults` scripts.
     pub fn with_faults(faults: FakeFaults) -> Self {
         FakeDecoder {
+            kind: Kind::H264,
             has_reference: false,
             device: faults.device(),
             faults,
+        }
+    }
+}
+
+impl FakeDecoder {
+    /// The same decoder reading `kind`.
+    pub fn of_kind(mut self, kind: Kind) -> Self {
+        self.kind = kind;
+        self
+    }
+
+    /// A decoder of `kind`.
+    pub fn with_kind(kind: Kind) -> Self {
+        FakeDecoder {
+            kind,
+            ..Default::default()
         }
     }
 }
@@ -166,7 +211,7 @@ impl Decoder for FakeDecoder {
         if self.faults.take_decode_failure() {
             return Err(Error::Backend("fake decoder error".into()));
         }
-        if data.len() < LEN || &data[..4] != MAGIC {
+        if data.len() < LEN || &data[..4] != magic(self.kind) {
             return Err(Error::Backend("not a fake access unit".into()));
         }
         let u64_at = |i: usize| u64::from_le_bytes(data[i..i + 8].try_into().expect("8 bytes"));

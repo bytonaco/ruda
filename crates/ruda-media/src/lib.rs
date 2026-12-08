@@ -31,11 +31,11 @@ pub use audio_play::{
 };
 pub use audio_send::{AudioOutbox, AudioSend};
 pub use engine::{
-    Backend, FEEDBACK_INTERVAL, MediaEngine, MediaEvent, NoMedia, STALL_GAP, Unavailable,
+    Backend, FEEDBACK_INTERVAL, MediaEngine, MediaEvent, NoMedia, STALL_GAP, Unavailable, kind_of,
     share_source,
 };
 #[cfg(feature = "fake")]
-pub use engine::{FakeBackend, ScriptedBackend};
+pub use engine::{FakeBackend, FlakyDecoder, ScriptedBackend};
 pub use keyframe::{KEYFRAME_MERGE, KeyframeGate};
 pub use layers::{
     LayerSelector, PAUSE_AFTER, PAUSE_DELAY, PROBE_ON_TIME, PathSample, RECOVER_AFTER,
@@ -43,15 +43,21 @@ pub use layers::{
 };
 pub use loss::{LossRecovery, Recovery, STALL_IDR_AFTER, StallRecovery, Verdict};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-pub use native::NativeBackend;
+pub use native::{NativeBackend, hevc_extension_missing};
+
+/// Whether HEVC would work here if the Store extension were installed.
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+pub fn hevc_extension_missing() -> bool {
+    false
+}
 pub use rate::{RateController, preset_floor};
 pub use recovery::{RECOVERY_ATTEMPTS, RECOVERY_WINDOW, RecoveryBudget};
 #[cfg(feature = "fake")]
 pub use ruda_capture::fake::FakeFaults;
 pub use ruda_capture::{GpuFrame, Source, SourceKind, SourceStatus};
 pub use settings::{
-    FPS_CHOICES, MAX_BITRATE, MIN_BITRATE, ResolutionCap, ShareSettings, audio_bitrate,
-    clamp_bitrate,
+    CodecChoice, FPS_CHOICES, MAX_BITRATE, MIN_BITRATE, ResolutionCap, ShareSettings,
+    audio_bitrate, clamp_bitrate,
 };
 pub use share::{
     Clock, Factory, Notify, RESIZE_DEBOUNCE, Share, ShareHandle, ShareThreads, ViewerSlot,

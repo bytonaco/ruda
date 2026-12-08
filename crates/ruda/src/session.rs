@@ -7,8 +7,9 @@ use crate::avatar;
 use crate::diagnostics::ClockSync;
 use crate::peers::{KnownPeers, display_name, system_today};
 use crate::state::{
-    Intent, InviteOfferView, InviteState, JoinOutcome, JoinRequest, Joining, KnownPeerView,
-    MemberLink, PeerDiag, Phase, RoomView, ShareProblem, ShareView, Snapshot, SourceView,
+    HevcView, Intent, InviteOfferView, InviteState, JoinOutcome, JoinRequest, Joining,
+    KnownPeerView, MemberLink, PeerDiag, Phase, RoomView, ShareProblem, ShareView, Snapshot,
+    SourceView,
 };
 use ruda_media::{
     Backend, GpuFrame, MediaEngine, MediaEvent, NoMedia, SEND_DEADLINE, ShareSettings, Slot,
@@ -93,6 +94,13 @@ struct Media<B: Backend> {
     settings: ShareSettings,
     /// When it was started.
     started: Option<Duration>,
+    /// Our HEVC decode failed past its retry budget: no longer offered in
+    /// `Hello`, `Welcome` or `CapsChanged`.
+    lost_hevc_decode: bool,
+    /// What each Peer said it can do, kept for the Shares of the Room.
+    peer_caps: BTreeMap<EndpointId, Caps>,
+    /// The codec each watched Share's decoder is made for.
+    decoding: BTreeMap<ShareId, Codec>,
     /// The Source the Sharer picked for the next Share, or the live one.
     source: Option<Source>,
 }
@@ -177,8 +185,22 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 error: None,
                 settings: ShareSettings::default(),
                 started: None,
+                lost_hevc_decode: false,
+                peer_caps: BTreeMap::new(),
+                decoding: BTreeMap::new(),
                 source: None,
             },
+        }
+    }
+
+    /// What this device can do: the launch-time probe, less HEVC decode once
+    /// it has failed.
+    fn local_caps(&self) -> Caps {
+        let caps = self.media.engine.caps();
+        if self.media.lost_hevc_decode {
+            Caps(caps.0 & !Caps::HEVC_DECODE.0)
+        } else {
+            caps
         }
     }
 
@@ -342,6 +364,8 @@ impl<T: Transport, B: Backend> Session<T, B> {
                         .tile(state.share_id, self.media.now)
                         .unwrap_or(ruda_media::Tile::Live),
                     delivery: shares.delivery(state.share_id),
+                    codec: state.codec,
+                    unsupported: state.codec == Codec::Unknown,
                     failed: self.media.engine.decode_failed(state.share_id),
                 })
                 .collect();
@@ -364,6 +388,22 @@ impl<T: Transport, B: Backend> Session<T, B> {
                     ))
                 })
                 .collect();
+            view.hevc = HevcView {
+                available: shares.can_offer_hevc(),
+                encoder_missing: !shares.local_caps().contains(Caps::HEVC_ENCODE),
+                blockers: shares
+                    .hevc_blockers()
+                    .into_iter()
+                    .map(|id| {
+                        view.member_ids
+                            .iter()
+                            .position(|m| *m == id)
+                            .and_then(|i| view.members.get(i).cloned())
+                            .unwrap_or_default()
+                    })
+                    .collect(),
+                store_extension_missing: ruda_media::hevc_extension_missing(),
+            };
         }
         view.hint = self.media.engine.hint();
         let relayed = self.relayed_peers();
@@ -556,7 +596,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
                     room_id: RoomId((self.entropy)()),
                     token: InviteToken((self.entropy)()),
                     app_version: APP_VERSION.into(),
-                    caps: Caps::empty(),
+                    caps: self.local_caps(),
                 });
                 self.role = Role::Owner(Box::new(room));
             }
@@ -567,8 +607,12 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 self.last_knock = Some((invite.clone(), name.clone()));
                 let owner = invite.owner;
                 let text = invite.to_link();
-                let joiner =
-                    Joiner::new(invite, Profile { name }, APP_VERSION.into(), Caps::empty());
+                let joiner = Joiner::new(
+                    invite,
+                    Profile { name },
+                    APP_VERSION.into(),
+                    self.local_caps(),
+                );
                 self.role = Role::Joiner {
                     joiner: Box::new(joiner),
                     member: None,
@@ -633,7 +677,9 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 let bytes = (self.entropy)();
                 let share_id = ShareId(u64::from_le_bytes(bytes[..8].try_into().expect("8")));
                 if let Some(shares) = &mut self.media.shares
-                    && shares.start_share(share_id, settings.preset()).is_ok()
+                    && shares
+                        .start_share_codec(share_id, settings.preset(), settings.requested_codec())
+                        .is_ok()
                 {
                     self.media.error = None;
                 }
@@ -642,14 +688,30 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 self.media.source = None;
                 self.share_event(ShareEvent::Stop);
             }
-            Intent::Watch(share_id) => match self.media.engine.watch(share_id) {
-                Ok(()) => {
-                    self.media.error = None;
-                    self.media.watched.insert(share_id);
-                    self.share_event(ShareEvent::Watch(share_id));
+            Intent::Watch(share_id) => {
+                let codec = self
+                    .media
+                    .shares
+                    .as_ref()
+                    .and_then(|s| {
+                        s.shares()
+                            .into_iter()
+                            .find(|(_, st)| st.share_id == share_id)
+                    })
+                    .map_or(Codec::H264, |(_, st)| st.codec);
+                // "Can't play this Share": a codec this build does not know.
+                if codec != Codec::Unknown {
+                    match self.media.engine.watch_codec(share_id, codec) {
+                        Ok(()) => {
+                            self.media.error = None;
+                            self.media.watched.insert(share_id);
+                            self.media.decoding.insert(share_id, codec);
+                            self.share_event(ShareEvent::Watch(share_id));
+                        }
+                        Err(e) => self.media.error = Some(problem(&e)),
+                    }
                 }
-                Err(e) => self.media.error = Some(problem(&e)),
-            },
+            }
             Intent::Unwatch(share_id) => self.share_event(ShareEvent::Unwatch(share_id)),
             Intent::RetryWatch(share_id) => {
                 if let Err(e) = self.media.engine.retry(share_id) {
@@ -707,7 +769,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
         let hello = ControlMessage::Hello(Hello {
             proto: PROTO,
             app_version: APP_VERSION.into(),
-            caps: Caps::empty(),
+            caps: self.local_caps(),
             room_id: invite.room_id,
             kind: HelloKind::InviteOffer {
                 invite,
@@ -855,7 +917,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
         let welcome = ControlMessage::Welcome(Welcome {
             proto: PROTO,
             app_version: APP_VERSION.into(),
-            caps: Caps::empty(),
+            caps: self.local_caps(),
         });
         let _ = conn.send_control(&encode_frame(&welcome));
         let mut name = normalize_name(&profile.name);
@@ -896,7 +958,18 @@ impl<T: Transport, B: Backend> Session<T, B> {
         }
         let local = self.transport.local_id();
         let linked = self.linked();
-        let shares = self.media.shares.get_or_insert_with(|| Shares::new(local));
+        let caps = self.local_caps();
+        let peer_caps = &self.media.peer_caps;
+        let shares = self.media.shares.get_or_insert_with(|| {
+            let mut shares = Shares::with_caps(local, caps);
+            for (from, caps) in peer_caps {
+                shares.handle(ShareEvent::Caps {
+                    from: *from,
+                    caps: *caps,
+                });
+            }
+            shares
+        });
         if ids != self.media.members {
             shares.handle(ShareEvent::Members(ids.clone()));
             self.media.members = ids;
@@ -923,6 +996,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
         }
         while self.media.engine.poll_event().is_some() {}
         self.media.shares = None;
+        self.media.decoding.clear();
         self.media.source = None;
         self.media.members.clear();
         self.media.linked.clear();
@@ -933,9 +1007,20 @@ impl<T: Transport, B: Backend> Session<T, B> {
     fn apply_media(&mut self, cmd: MediaCommand) {
         let engine = &mut self.media.engine;
         match cmd {
-            MediaCommand::StartShare { share_id, preset } => {
-                let settings = self.media.settings;
+            MediaCommand::StartShare {
+                share_id,
+                preset,
+                codec,
+            } => {
+                let mut settings = self.media.settings;
                 debug_assert_eq!(settings.preset(), preset);
+                // The Room decided: HEVC only if every Member decodes it.
+                if codec == Codec::Hevc {
+                    settings.codec = ruda_media::CodecChoice::Hevc;
+                } else if settings.codec == ruda_media::CodecChoice::Hevc {
+                    // Asked for HEVC, but not every Member decodes it.
+                    settings.codec = ruda_media::CodecChoice::H264;
+                }
                 if let Err(e) =
                     engine.start_share_from(share_id, &settings, self.media.source.as_ref())
                 {
@@ -952,6 +1037,11 @@ impl<T: Transport, B: Backend> Session<T, B> {
                         fps: 0,
                         has_audio: false,
                     }));
+                }
+            }
+            MediaCommand::SwitchCodec { share_id, codec } => {
+                if let Err(e) = engine.switch_codec(share_id, codec) {
+                    self.media.error = Some(problem(&e));
                 }
             }
             MediaCommand::StopShare { share_id } => engine.stop_share(share_id),
@@ -974,7 +1064,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
     /// Shares no longer watched.
     fn media_events(&mut self) {
         while let Some(event) = self.media.engine.poll_event() {
-            self.share_event(match event {
+            let event = match event {
                 MediaEvent::ShareState(state) => ShareEvent::MediaState(state),
                 MediaEvent::ShareSource {
                     share_id,
@@ -1005,13 +1095,42 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 MediaEvent::LtrAck { share_id, frame_id } => {
                     ShareEvent::LtrAck { share_id, frame_id }
                 }
+                MediaEvent::DecodeFailed { .. } => {
+                    self.media.lost_hevc_decode = true;
+                    ShareEvent::DecodeFailed
+                }
                 // Read from the engine when the snapshot is taken.
                 MediaEvent::SharerHint(_) => continue,
                 MediaEvent::ShareFailed { reason, .. } => {
                     self.media.error = Some(ShareProblem::EncoderFailed(reason));
                     continue;
                 }
-            });
+            };
+            self.share_event(event);
+        }
+        // A Share that changed codec gets a decoder of its new one.
+        let changed: Vec<_> = self
+            .media
+            .shares
+            .as_ref()
+            .map(|s| {
+                s.shares()
+                    .into_iter()
+                    .filter(|(_, st)| {
+                        self.media
+                            .decoding
+                            .get(&st.share_id)
+                            .is_some_and(|c| *c != st.codec)
+                    })
+                    .map(|(_, st)| (st.share_id, st.codec))
+                    .collect()
+            })
+            .unwrap_or_default();
+        for (share_id, codec) in changed {
+            self.media.decoding.insert(share_id, codec);
+            if let Err(e) = self.media.engine.retarget(share_id, codec) {
+                self.media.error = Some(problem(&e));
+            }
         }
         let shares = &self.media.shares;
         let gone: Vec<_> = self
@@ -1334,9 +1453,24 @@ impl<T: Transport, B: Backend> Session<T, B> {
         relay_url: &str,
         msg: ControlMessage,
     ) {
+        // Whatever a Peer says it can do is kept from its first `Hello` or
+        // `Welcome`, even before the Room's Shares exist.
+        let caps = match &msg {
+            ControlMessage::Hello(h) => Some(h.caps),
+            ControlMessage::Welcome(w) => Some(w.caps),
+            ControlMessage::CapsChanged { caps } => Some(*caps),
+            _ => None,
+        };
+        if let Some(caps) = caps {
+            self.media.peer_caps.insert(from, caps);
+            if !matches!(msg, ControlMessage::CapsChanged { .. }) {
+                self.share_event(ShareEvent::Caps { from, caps });
+            }
+        }
         if matches!(
             msg,
-            ControlMessage::ShareState(_)
+            ControlMessage::CapsChanged { .. }
+                | ControlMessage::ShareState(_)
                 | ControlMessage::ShareSource(_)
                 | ControlMessage::Subscribe { .. }
                 | ControlMessage::Unsubscribe { .. }

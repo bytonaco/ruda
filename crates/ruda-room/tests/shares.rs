@@ -1,5 +1,5 @@
 use ruda_proto::{
-    Codec, ControlMessage, Delivery, EndpointId, KeyframeReason, Preset, ShareId, ShareState,
+    Caps, Codec, ControlMessage, Delivery, EndpointId, KeyframeReason, Preset, ShareId, ShareState,
     ShareStatus,
 };
 use ruda_room::{Command, MediaCommand, ShareError, ShareEvent, Shares};
@@ -61,7 +61,8 @@ fn one_share_per_member() {
         drain(&mut s),
         [media(MediaCommand::StartShare {
             share_id: MINE,
-            preset: Preset::Balanced
+            preset: Preset::Balanced,
+            codec: Codec::H264,
         })]
     );
 }
@@ -491,4 +492,137 @@ fn frames_are_expected_only_from_a_live_reachable_unpaused_share() {
     assert!(!s.expects_frames(theirs), "not live");
     s.handle(ShareEvent::Unwatch(theirs));
     assert!(!s.expects_frames(theirs));
+}
+
+fn both() -> Caps {
+    Caps(Caps::HEVC_DECODE.0 | Caps::HEVC_ENCODE.0)
+}
+
+/// Local Member able to encode HEVC, in a Room with peers 1 and 2.
+fn hevc_room() -> Shares {
+    let mut s = Shares::with_caps(ME, both());
+    s.handle(ShareEvent::Members(vec![ME, peer(1), peer(2)]));
+    s
+}
+
+fn caps(s: &mut Shares, n: u8, caps: Caps) {
+    s.handle(ShareEvent::Caps {
+        from: peer(n),
+        caps,
+    });
+}
+
+fn start_codec(s: &mut Shares) -> Codec {
+    s.start_share_codec(MINE, Preset::Balanced, Codec::Hevc)
+        .unwrap();
+    let Some(Command::Media(MediaCommand::StartShare { codec, .. })) = drain(s).pop() else {
+        panic!("no StartShare")
+    };
+    codec
+}
+
+fn hevc_live(s: &mut Shares) {
+    let mut live = state(MINE, ShareStatus::Live);
+    live.codec = Codec::Hevc;
+    s.handle(ShareEvent::MediaState(live));
+    drain(s);
+}
+
+#[test]
+fn hevc_starts_only_when_every_member_decodes_it() {
+    let mut s = hevc_room();
+    caps(&mut s, 1, Caps::HEVC_DECODE);
+    assert_eq!(s.hevc_blockers(), [peer(2)], "unknown caps block");
+    assert_eq!(start_codec(&mut s), Codec::H264);
+
+    let mut s = hevc_room();
+    caps(&mut s, 1, Caps::HEVC_DECODE);
+    caps(&mut s, 2, Caps::HEVC_DECODE);
+    assert!(s.hevc_blockers().is_empty());
+    assert_eq!(start_codec(&mut s), Codec::Hevc);
+}
+
+#[test]
+fn hevc_needs_the_sharers_own_hardware_encode() {
+    let mut s = Shares::with_caps(ME, Caps::HEVC_DECODE);
+    s.handle(ShareEvent::Members(vec![ME, peer(1)]));
+    caps(&mut s, 1, Caps::HEVC_DECODE);
+    assert!(!s.can_offer_hevc());
+    assert_eq!(start_codec(&mut s), Codec::H264);
+}
+
+#[test]
+fn a_non_capable_member_joining_mid_share_switches_to_h264() {
+    let mut s = hevc_room();
+    caps(&mut s, 1, Caps::HEVC_DECODE);
+    caps(&mut s, 2, Caps::HEVC_DECODE);
+    assert_eq!(start_codec(&mut s), Codec::Hevc);
+    hevc_live(&mut s);
+
+    s.handle(ShareEvent::Members(vec![ME, peer(1), peer(2), peer(3)]));
+    drain(&mut s);
+    // A joiner whose caps are not known yet changes nothing.
+    assert!(drain(&mut s).is_empty());
+    caps(&mut s, 3, Caps::empty());
+    assert_eq!(
+        drain(&mut s),
+        [media(MediaCommand::SwitchCodec {
+            share_id: MINE,
+            codec: Codec::H264
+        })]
+    );
+    // Once only.
+    caps(&mut s, 3, Caps::empty());
+    assert!(drain(&mut s).is_empty());
+}
+
+#[test]
+fn a_capable_joiner_keeps_hevc() {
+    let mut s = hevc_room();
+    caps(&mut s, 1, Caps::HEVC_DECODE);
+    caps(&mut s, 2, Caps::HEVC_DECODE);
+    start_codec(&mut s);
+    hevc_live(&mut s);
+    s.handle(ShareEvent::Members(vec![ME, peer(1), peer(2), peer(3)]));
+    drain(&mut s);
+    caps(&mut s, 3, Caps::HEVC_DECODE);
+    assert!(drain(&mut s).is_empty());
+}
+
+#[test]
+fn caps_changed_from_a_viewer_switches_to_h264() {
+    let mut s = hevc_room();
+    caps(&mut s, 1, Caps::HEVC_DECODE);
+    caps(&mut s, 2, Caps::HEVC_DECODE);
+    start_codec(&mut s);
+    hevc_live(&mut s);
+    s.handle(ShareEvent::Received {
+        from: peer(2),
+        msg: ControlMessage::CapsChanged {
+            caps: Caps::empty(),
+        },
+    });
+    assert_eq!(
+        drain(&mut s),
+        [media(MediaCommand::SwitchCodec {
+            share_id: MINE,
+            codec: Codec::H264
+        })]
+    );
+}
+
+#[test]
+fn a_failed_decode_tells_every_member_and_drops_the_local_flag() {
+    let mut s = Shares::with_caps(ME, both());
+    s.handle(ShareEvent::Members(vec![ME, peer(1), peer(2)]));
+    s.handle(ShareEvent::DecodeFailed);
+    let expected = Caps::HEVC_ENCODE;
+    assert_eq!(s.local_caps(), expected);
+    assert_eq!(
+        drain(&mut s),
+        [1, 2].map(|n| Command::Send {
+            to: peer(n),
+            msg: ControlMessage::CapsChanged { caps: expected }
+        })
+    );
 }

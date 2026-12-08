@@ -134,3 +134,24 @@ fn an_idr_forgets_acked_ltrs() {
     enc.encode(frame(1), true).unwrap();
     assert!(!enc.refresh_ltr());
 }
+
+#[test]
+fn a_decoder_refuses_the_other_codecs_bitstream() {
+    use ruda_codec::Kind;
+    let config = ruda_codec::EncodeConfig {
+        width: 1280,
+        height: 720,
+        fps: 30,
+        bitrate_bps: 1_000_000,
+    };
+    let hevc = FakeEncoder::with_kind(config, Kind::Hevc)
+        .encode(frame(1), true)
+        .unwrap();
+    assert!(FakeDecoder::default().decode(&hevc.data).is_err());
+    assert_eq!(
+        FakeDecoder::with_kind(Kind::Hevc)
+            .decode(&hevc.data)
+            .unwrap(),
+        frame(1)
+    );
+}
