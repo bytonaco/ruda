@@ -8,10 +8,15 @@
 mod engine;
 mod keyframe;
 #[cfg(target_os = "macos")]
+#[path = "native_macos.rs"]
+mod native;
+#[cfg(target_os = "windows")]
+#[path = "native_windows.rs"]
 mod native;
 mod rate;
 mod share;
 mod slot;
+mod stall;
 mod viewer;
 
 #[cfg(feature = "fake")]
@@ -20,7 +25,7 @@ pub use engine::{
     Backend, FEEDBACK_INTERVAL, MediaEngine, MediaEvent, NoMedia, STALL_GAP, Unavailable,
 };
 pub use keyframe::{KEYFRAME_MERGE, KeyframeGate};
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use native::NativeBackend;
 pub use rate::{RateController, preset_floor};
 pub use ruda_capture::GpuFrame;
@@ -29,6 +34,7 @@ pub use share::{
     preset_fps,
 };
 pub use slot::{Slot, SlotStats};
+pub use stall::{STALL_UI_AFTER, StallWatch, Tile};
 pub use viewer::{
     Outgoing, ReceiveOutcome, ReceiverThread, SEND_DEADLINE, ShareReceiver, ViewerSender, Wake,
     priority,
@@ -36,9 +42,9 @@ pub use viewer::{
 
 /// The real capture and codecs of this platform; [`NoMedia`] where Rudá
 /// has none yet.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub type PlatformBackend = NativeBackend;
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
 pub type PlatformBackend = NoMedia;
 
 /// Media pipeline failures.

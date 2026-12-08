@@ -16,11 +16,15 @@ pub use profile_form::ProfileForm;
 pub use settings::SettingsView;
 
 use crate::avatar;
+use crate::diagnostics::Report;
 use crate::fingerprint;
 use crate::fl;
+use crate::logging::{self, LogLevel};
 use crate::peers::{display_name, format_date};
 use crate::profile;
-use crate::state::{Intent, JoinOutcome, Phase, RoomStore, RoomView, ShareProblem};
+use crate::state::{
+    Intent, InviteState, JoinOutcome, MemberLink, Phase, RoomStore, RoomView, ShareProblem,
+};
 use crate::theme;
 use crate::update::Updater;
 use crate::update_policy::Trigger;
@@ -80,6 +84,26 @@ pub struct KnownPeerRow {
     pub last_seen: String,
 }
 
+/// One Known Peer the Room Owner can invite from the sidebar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InviteRow {
+    pub peer: EndpointId,
+    /// "Nickname (Profile name)" when they differ.
+    pub name: String,
+    /// How the offer went, once one was sent.
+    pub status: Option<String>,
+}
+
+/// An Invite a Known Peer offered this Peer, with its Join and Dismiss.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfferCard {
+    pub from: EndpointId,
+    /// "<name> invited you to a Room".
+    pub title: String,
+    /// Joining would leave the Room this Peer is in: ask first.
+    pub confirm_leave: bool,
+}
+
 /// The joiner's card while knocking, and how the knock ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WaitingCard {
@@ -132,6 +156,8 @@ pub struct Tile {
     pub name: String,
     /// A decoded frame is ready to draw.
     pub has_frame: bool,
+    /// Frozen on the last frame, or dimmed and reconnecting.
+    pub stall: ruda_media::Tile,
 }
 
 /// `m:ss` left, rounded up so it reads 0:00 only once time is up.
@@ -148,11 +174,16 @@ pub struct RudaApp {
     profile_path: Option<PathBuf>,
     form: Entity<ProfileForm>,
     settings: Option<WindowHandle<SettingsView>>,
+    log_level: LogLevel,
     invite_field: Entity<TextField>,
     invite_invalid: bool,
     /// The Known Peer being renamed, and its field.
     renaming: Option<(EndpointId, Entity<TextField>)>,
     copied: bool,
+    /// The sidebar's Known Peer list is open.
+    inviting: bool,
+    /// The offer whose Join waits for a click that confirms leaving the Room.
+    confirm_leave: Option<EndpointId>,
     video: Entity<Video>,
     /// The Share filling the Room window, if any.
     fullscreen: Option<ShareId>,
@@ -188,7 +219,7 @@ impl RudaApp {
                 _ => Vec::new(),
             };
             this.video
-                .update(cx, |v, _| v.retain(|id| watched.contains(&id)));
+                .update(cx, |v, cx| v.retain(|id| watched.contains(&id), cx));
             this.retain_layout(&watched, cx);
             cx.notify();
         })
@@ -197,6 +228,10 @@ impl RudaApp {
         cx.observe(&video, |_, _, cx| cx.notify()).detach();
         let prefill = name.clone().unwrap_or_else(profile::os_name);
         let avatar = profile_path.as_deref().and_then(profile::load_avatar);
+        let log_level = profile_path
+            .as_deref()
+            .map(logging::load_level)
+            .unwrap_or_default();
         let first_avatar = avatar.clone();
         let form = cx.new(|cx| ProfileForm::new(prefill, first_avatar, cx));
         let invite_field =
@@ -217,10 +252,13 @@ impl RudaApp {
             profile_path,
             form,
             settings: None,
+            log_level,
             invite_field,
             invite_invalid: false,
             renaming: None,
             copied: false,
+            inviting: false,
+            confirm_leave: None,
             video,
             fullscreen: None,
             popouts: BTreeMap::new(),
@@ -288,6 +326,141 @@ impl RudaApp {
                 last_seen: format_date(k.last_seen),
             })
             .collect()
+    }
+
+    /// Known Peers the Room Owner can still invite: not in the Room yet.
+    pub fn invitable_peers(&self, cx: &App) -> Vec<InviteRow> {
+        let Some(room) = self.room(cx).filter(|r| r.owner) else {
+            return Vec::new();
+        };
+        let mut known = self.store.read(cx).snapshot().known.clone();
+        known.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then(a.name.cmp(&b.name)));
+        known
+            .into_iter()
+            .filter(|k| !room.member_ids.contains(&k.id))
+            .map(|k| InviteRow {
+                peer: k.id,
+                name: display_name(k.nickname.as_deref(), &k.name),
+                status: room.invites.iter().find(|(id, _)| *id == k.id).map(
+                    |(_, state)| match state {
+                        InviteState::Sending => fl!("invite-peer-sending"),
+                        InviteState::Sent => fl!("invite-peer-sent"),
+                        InviteState::Failed => fl!("invite-peer-failed"),
+                    },
+                ),
+            })
+            .collect()
+    }
+
+    /// Offers the Room Owner's Invite to a Known Peer.
+    pub fn invite_known_peer(&mut self, peer: EndpointId, cx: &mut Context<Self>) {
+        self.send(Intent::InviteKnownPeer(peer), cx);
+    }
+
+    /// Invites Known Peers offered this Peer, oldest first.
+    pub fn invite_offers(&self, cx: &App) -> Vec<OfferCard> {
+        self.store
+            .read(cx)
+            .snapshot()
+            .offers
+            .iter()
+            .map(|o| OfferCard {
+                from: o.from,
+                title: fl!("invite-offer-title", name = o.name.as_str()),
+                confirm_leave: self.confirm_leave == Some(o.from),
+            })
+            .collect()
+    }
+
+    /// Join knocks with the offered Invite. Inside a Room it asks first:
+    /// the second click leaves that Room and knocks.
+    pub fn join_offer(&mut self, from: EndpointId, cx: &mut Context<Self>) {
+        let Some(name) = self.name.clone() else {
+            return;
+        };
+        let Some(invite) = self
+            .store
+            .read(cx)
+            .snapshot()
+            .offers
+            .iter()
+            .find(|o| o.from == from)
+            .map(|o| o.invite.clone())
+        else {
+            return;
+        };
+        if self.room(cx).is_some() && self.confirm_leave != Some(from) {
+            self.confirm_leave = Some(from);
+            cx.notify();
+            return;
+        }
+        self.confirm_leave = None;
+        self.copied = false;
+        self.send(Intent::Join { invite, name }, cx);
+    }
+
+    pub fn dismiss_offer(&mut self, from: EndpointId, cx: &mut Context<Self>) {
+        if self.confirm_leave == Some(from) {
+            self.confirm_leave = None;
+        }
+        self.send(Intent::DismissInvite(from), cx);
+    }
+
+    /// The cards that float over Home and the Room for each offer.
+    fn offers_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let cards = self.invite_offers(cx);
+        if cards.is_empty() {
+            return None;
+        }
+        let items = cards.into_iter().enumerate().map(|(i, c)| {
+            let from = c.from;
+            let (label, hint) = if c.confirm_leave {
+                (
+                    fl!("invite-offer-leave-and-join"),
+                    fl!("invite-offer-leave-first"),
+                )
+            } else {
+                (fl!("invite-offer-join"), fl!("invite-offer-body"))
+            };
+            card()
+                .w(px(320.))
+                .child(title(c.title))
+                .child(muted(hint))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            button(("join-offer", i), label, Kind::Primary)
+                                .debug_selector(move || format!("join-offer-{i}"))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.join_offer(from, cx)),
+                                ),
+                        )
+                        .child(
+                            button(
+                                ("dismiss-offer", i),
+                                fl!("invite-offer-dismiss"),
+                                Kind::Ghost,
+                            )
+                            .debug_selector(move || format!("dismiss-offer-{i}"))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.dismiss_offer(from, cx)),
+                            ),
+                        ),
+                )
+        });
+        Some(
+            div()
+                .absolute()
+                .top_2()
+                .right_2()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(items)
+                .into_any_element(),
+        )
     }
 
     /// Gives a Known Peer a local Nickname; blank clears it.
@@ -477,8 +650,15 @@ impl RudaApp {
                 share_id: s.share_id,
                 name: s.name.clone(),
                 has_frame: video.frame(s.share_id).is_some(),
+                stall: s.stall,
             })
             .collect()
+    }
+
+    /// The note over tile `i`: "Reconnecting…" once it has dimmed.
+    pub fn tile_note(&self, i: usize, cx: &App) -> Option<String> {
+        let tile = self.tiles(cx).into_iter().nth(i)?;
+        tile.stall.dimmed().then(|| fl!("tile-reconnecting"))
     }
 
     /// The Share filling the Room window.
@@ -610,6 +790,36 @@ impl RudaApp {
         }
     }
 
+    /// Each Members row's link note, Room Owner first: `None` when fine.
+    pub fn member_links(&self, cx: &App) -> Vec<Option<String>> {
+        let Some(room) = self.room(cx) else {
+            return Vec::new();
+        };
+        room.members
+            .iter()
+            .enumerate()
+            .map(
+                |(i, name)| match room.links.get(i).copied().unwrap_or_default() {
+                    MemberLink::Ok => None,
+                    MemberLink::Reconnecting => Some(fl!("room-member-reconnecting")),
+                    MemberLink::CantReach => Some(fl!("room-cant-reach", name = name.as_str())),
+                },
+            )
+            .collect()
+    }
+
+    /// The Room-wide notice while links are down: the Room Owner's
+    /// countdown, or this Member reconnecting.
+    pub fn room_banner(&self, cx: &App) -> Option<String> {
+        let now = self.store.read(cx).now();
+        let room = self.room(cx)?;
+        if let Some(ends_at) = room.owner_away {
+            let time = countdown(ends_at.saturating_sub(now));
+            return Some(fl!("room-owner-away", time = time));
+        }
+        room.reconnecting.then(|| fl!("room-reconnecting"))
+    }
+
     pub fn waiting_card(&self, cx: &App) -> Option<WaitingCard> {
         let store = self.store.read(cx);
         match &store.snapshot().phase {
@@ -682,6 +892,52 @@ impl RudaApp {
         cx.notify();
     }
 
+    /// The level of the log file.
+    pub fn log_level(&self) -> LogLevel {
+        self.log_level
+    }
+
+    /// Changes the level of the running log and keeps it for next time.
+    pub fn set_log_level(&mut self, level: LogLevel, cx: &mut Context<Self>) {
+        self.log_level = level;
+        logging::set_level(level);
+        if let Some(path) = &self.profile_path
+            && let Err(e) = logging::save_level(path, level)
+        {
+            tracing::warn!("could not save the log level: {e}");
+        }
+        cx.notify();
+    }
+
+    /// The text of "Copy diagnostics". It stays on this device until the
+    /// user pastes it somewhere.
+    pub fn diagnostics_report(&self, cx: &App) -> String {
+        let store = self.store.read(cx);
+        let log_dir = self.profile_path.as_deref().map(logging::log_dir);
+        Report {
+            snapshot: store.snapshot().clone(),
+            glass_to_glass: store.glass_to_glass(),
+            log_level: self.log_level.as_str().into(),
+            log_dir: log_dir.as_ref().map(|d| d.display().to_string()),
+            log_tail: log_dir
+                .as_deref()
+                .and_then(logging::latest_log)
+                .unwrap_or_default(),
+        }
+        .to_text()
+    }
+
+    /// Puts the diagnostics report on the clipboard.
+    pub fn copy_diagnostics(&mut self, cx: &mut Context<Self>) {
+        let report = self.diagnostics_report(cx);
+        cx.write_to_clipboard(ClipboardItem::new_string(report));
+    }
+
+    /// Latest glass-to-glass of each watched Share, for the diagnostics view.
+    pub fn glass_to_glass(&self, cx: &App) -> Vec<(String, Duration)> {
+        self.store.read(cx).glass_to_glass()
+    }
+
     /// This Peer's saved Profile name, once it has one.
     pub fn profile_name(&self) -> Option<&str> {
         self.name.as_deref()
@@ -716,7 +972,7 @@ impl RudaApp {
         }
         let app = cx.entity();
         let avatar = self.avatar.clone();
-        let bounds = gpui::Bounds::centered(None, size(px(440.), px(460.)), cx);
+        let bounds = gpui::Bounds::centered(None, size(px(440.), px(600.)), cx);
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -726,7 +982,10 @@ impl RudaApp {
                 }),
                 ..Default::default()
             },
-            move |_, cx| cx.new(|cx| SettingsView::new(app, name, avatar, cx)),
+            move |window, cx| {
+                video::exclude_from_capture(window);
+                cx.new(|cx| SettingsView::new(app, name, avatar, cx))
+            },
         );
         cx.spawn(async move |this, cx| {
             if let Ok(handle) = opened.await {
@@ -849,7 +1108,7 @@ impl RudaApp {
         name: String,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let picture = share_picture(self.video.read(cx).frame(share_id));
+        let picture = share_picture(self.video.read(cx).picture(share_id));
         div()
             .size_full()
             .relative()
@@ -923,11 +1182,19 @@ impl RudaApp {
                 {
                     body = notice;
                 }
-                card.child(title(head)).child(muted(body)).child(back(
-                    fl!("join-back"),
-                    "dismiss-join",
-                    cx,
-                ))
+                let actions = back(fl!("join-back"), "dismiss-join", cx).when(
+                    outcome == JoinOutcome::Disconnected,
+                    |d| {
+                        d.gap_2().child(
+                            button("rejoin", fl!("join-rejoin"), Kind::Primary)
+                                .debug_selector(|| "rejoin".into())
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.send(Intent::Rejoin, cx)),
+                                ),
+                        )
+                    },
+                );
+                card.child(title(head)).child(muted(body)).child(actions)
             }
         }
         .into_any_element()
@@ -961,6 +1228,7 @@ impl RudaApp {
                 .child(avatar_view(name, id, jpeg.map(|a| &a[..]), 24.))
                 .child(div().flex_1().child(shown_name(name)))
         };
+        let notes = self.member_links(cx);
         let members =
             self.member_rows(cx)
                 .into_iter()
@@ -985,6 +1253,9 @@ impl RudaApp {
                             ),
                         ))
                         .child(div().flex_1().child(shown_name(&row.name)))
+                        .when_some(notes.get(i).cloned().flatten(), |d, note| {
+                            d.child(muted(note))
+                        })
                         .when(i == 0, |d| d.child(muted(fl!("room-owner"))))
                         .when(owner && i > 0 && ids.get(i).is_some(), |d| {
                             let target = ids.get(i).copied();
@@ -1066,6 +1337,48 @@ impl RudaApp {
                         })),
                 )
             })
+            .when(room.owner, |d| {
+                let rows = self.invitable_peers(cx);
+                let empty = rows.is_empty();
+                let sending = fl!("invite-peer-sending");
+                let list = rows.into_iter().enumerate().map(|(i, row)| {
+                    let peer = row.peer;
+                    let can_send = row.status.as_deref() != Some(sending.as_str());
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .py_1()
+                        .child(div().flex_1().child(shown_name(&row.name)))
+                        .when_some(row.status.clone(), |d, s| d.child(muted(s)))
+                        .when(can_send, |d| {
+                            d.child(
+                                button(("invite-peer", i), fl!("invite-peer-send"), Kind::Ghost)
+                                    .debug_selector(move || format!("invite-peer-{i}"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.invite_known_peer(peer, cx)
+                                    })),
+                            )
+                        })
+                });
+                d.child(
+                    button("invite-known-peer", fl!("invite-peer"), Kind::Ghost)
+                        .debug_selector(|| "invite-known-peer".into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.inviting = !this.inviting;
+                            cx.notify()
+                        })),
+                )
+                .when(self.inviting, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .when(empty, |d| d.child(muted(fl!("invite-peer-none"))))
+                            .children(list),
+                    )
+                })
+            })
             .child(
                 div()
                     .flex()
@@ -1101,7 +1414,22 @@ impl RudaApp {
         let video = self.video.read(cx);
         let mut elements = tiles.iter().enumerate().map(|(i, t)| {
             let share_id = t.share_id;
-            let picture = share_picture(video.frame(share_id));
+            // A stalled tile keeps its last frame: nothing new reaches the slot.
+            let dimmed = t.stall.dimmed();
+            let picture = div()
+                .size_full()
+                .when(dimmed, |d| d.opacity(0.4))
+                .child(share_picture(video.picture(share_id)));
+            let note = dimmed.then(|| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .debug_selector(move || format!("tile-reconnecting-{i}"))
+                    .child(fl!("tile-reconnecting"))
+            });
             let group = SharedString::from(format!("tile-{i}"));
             let controls = div()
                 .absolute()
@@ -1145,6 +1473,7 @@ impl RudaApp {
                 .rounded_md()
                 .overflow_hidden()
                 .child(picture)
+                .children(note)
                 .child(name_chip(&t.name))
                 .child(controls)
                 .into_any_element()
@@ -1186,7 +1515,13 @@ impl RudaApp {
             .child(share_button)
             .when_some(bar.error, |d, error| {
                 d.child(div().text_color(theme::danger()).child(error))
+                    .child(
+                        button("copy-diagnostics", fl!("diagnostics-copy"), Kind::Ghost)
+                            .debug_selector(|| "copy-diagnostics".into())
+                            .on_click(cx.listener(|this, _, _, cx| this.copy_diagnostics(cx))),
+                    )
             });
+        let banner = self.room_banner(cx);
         let notice = self.store.read(cx).snapshot().notice.clone();
         let content = if tile_elements.is_empty() {
             div()
@@ -1211,6 +1546,9 @@ impl RudaApp {
             .h_full()
             .flex()
             .flex_col()
+            .when_some(banner, |d, banner| {
+                d.child(div().text_color(theme::danger()).child(banner))
+            })
             .child(content.when_some(notice, |d, notice| {
                 d.child(div().text_color(theme::danger()).child(notice))
             }))
@@ -1304,9 +1642,9 @@ impl RudaApp {
 }
 
 /// A Share's picture, or a note while no frame has decoded yet.
-fn share_picture(frame: Option<&ruda_media::GpuFrame>) -> AnyElement {
-    match frame {
-        Some(frame) => video::surface(frame),
+fn share_picture(picture: Option<AnyElement>) -> AnyElement {
+    match picture {
+        Some(picture) => picture,
         None => div()
             .size_full()
             .flex()
@@ -1347,6 +1685,7 @@ fn outcome_text(outcome: JoinOutcome) -> (String, String) {
         JoinOutcome::RoomEnded => (fl!("join-room-ended"), fl!("join-room-ended-body")),
         JoinOutcome::Removed => (fl!("join-removed"), fl!("join-removed-body")),
         JoinOutcome::Refused => (fl!("join-refused"), fl!("join-refused-body")),
+        JoinOutcome::Disconnected => (fl!("join-disconnected"), fl!("join-disconnected-body")),
     }
 }
 
@@ -1382,10 +1721,12 @@ impl Render for RudaApp {
         if let Some(model) = self.waiting_card(cx) {
             return root.child(centered(self.waiting(model, cx)));
         }
+        let offers = self.offers_overlay(cx);
         match self.room(cx).cloned() {
             Some(room) => root.child(self.room_window(&room, cx)),
             None => root.child(centered(self.home(cx))),
         }
+        .when_some(offers, |d, o| d.child(o))
     }
 }
 

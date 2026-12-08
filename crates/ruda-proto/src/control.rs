@@ -70,7 +70,14 @@ pub enum HelloKind {
         #[n(1)]
         profile: Profile,
     },
-    // Index 1 is kept for `Resume`.
+    /// An admitted Member redials the Room Owner within the grace period.
+    /// No token: its key is already in the roster.
+    #[n(1)]
+    Resume {
+        /// Epoch of the latest roster the Member holds.
+        #[n(0)]
+        roster_epoch: u64,
+    },
     /// A Member dials another Member listed in the Room Owner's roster.
     #[n(2)]
     Mesh {

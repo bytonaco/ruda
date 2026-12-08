@@ -3,6 +3,7 @@
 //! Encoders take the capture crate's native `GpuFrame` and decoders give
 //! one back, so this crate shares that one type with `ruda-capture`.
 
+pub mod annexb;
 pub mod avcc;
 #[cfg(feature = "fake")]
 pub mod fake;

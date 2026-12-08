@@ -217,7 +217,18 @@ fn mesh_hello_carries_the_roster_epoch() {
         ..hello()
     };
     let bytes = encode_frame(&ControlMessage::Hello(mesh.clone()));
-    // Index 1 is kept for `Resume`: Mesh is variant 2.
+    // Index 1 is `Resume`: Mesh is variant 2.
     assert!(bytes.ends_with(&[0x82, 0x02, 0x81, 0x05]), "{bytes:02x?}");
     assert_eq!(decode_all(&bytes), vec![ControlMessage::Hello(mesh)]);
+}
+
+#[test]
+fn resume_hello_takes_index_one_and_carries_the_roster_epoch() {
+    let resume = Hello {
+        kind: HelloKind::Resume { roster_epoch: 7 },
+        ..hello()
+    };
+    let bytes = encode_frame(&ControlMessage::Hello(resume.clone()));
+    assert!(bytes.ends_with(&[0x82, 0x01, 0x81, 0x07]), "{bytes:02x?}");
+    assert_eq!(decode_all(&bytes), vec![ControlMessage::Hello(resume)]);
 }

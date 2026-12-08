@@ -10,6 +10,11 @@ use ruda_proto::CloseCode;
 pub use ruda_proto::EndpointId as PeerId;
 use std::time::Duration;
 
+/// A connection sends a keep-alive after this long without traffic.
+pub const KEEP_ALIVE: Duration = Duration::from_secs(2);
+/// A connection that hears nothing for this long is lost.
+pub const IDLE_TIMEOUT: Duration = Duration::from_secs(10);
+
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum Error {
     #[error("connection closed")]

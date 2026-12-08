@@ -4,6 +4,7 @@
 pub mod fake;
 #[cfg(target_os = "macos")]
 pub mod macos;
+pub mod pace;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
@@ -23,9 +24,35 @@ pub enum GpuFrame {
     /// No pixels: just enough to trace a frame end to end.
     #[cfg(feature = "fake")]
     Fake { frame_id: u64, capture_ts_us: u64 },
-    /// An NV12 full-range `CVPixelBuffer`.
+    /// An NV12 full-range `CVPixelBuffer` (macOS) or D3D11 texture
+    /// (Windows).
     #[cfg(target_os = "macos")]
     Native(macos::Frame),
+    #[cfg(target_os = "windows")]
+    Native(windows::Frame),
+}
+
+impl GpuFrame {
+    /// When the frame was captured, on the Sharer's pipeline clock. Decoded
+    /// frames carry the stamp of the video frame header they came from.
+    pub fn capture_ts_us(&self) -> u64 {
+        match self {
+            #[cfg(feature = "fake")]
+            GpuFrame::Fake { capture_ts_us, .. } => *capture_ts_us,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            GpuFrame::Native(frame) => frame.capture_ts_us,
+        }
+    }
+
+    /// Stamps a decoded frame with its capture time.
+    pub fn set_capture_ts_us(&mut self, ts: u64) {
+        match self {
+            #[cfg(feature = "fake")]
+            GpuFrame::Fake { capture_ts_us, .. } => *capture_ts_us = ts,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            GpuFrame::Native(frame) => frame.capture_ts_us = ts,
+        }
+    }
 }
 
 /// A running capture of one Source.

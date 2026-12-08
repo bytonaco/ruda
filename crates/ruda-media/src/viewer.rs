@@ -148,7 +148,8 @@ impl<D: Decoder> ShareReceiver<D> {
         }
         self.generation = header.generation;
         match self.decoder.decode(payload) {
-            Ok(frame) => {
+            Ok(mut frame) => {
+                frame.set_capture_ts_us(header.capture_ts_us);
                 if header.is_keyframe() {
                     self.asked_keyframe = false;
                 }

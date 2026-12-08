@@ -1,0 +1,118 @@
+//! Real Media Foundation. Run with `cargo test -p ruda-codec --features hw
+//! -- --ignored`; each test probes first and skips with a logged reason
+//! (CI runners have no GPU, so they skip).
+#![cfg(all(feature = "hw", target_os = "windows"))]
+
+use ruda_capture::windows::{Device, Frame};
+use ruda_codec::avcc::split_payload;
+use ruda_codec::windows::{MfDecoder, MfEncoder};
+use ruda_codec::{Decoder, EncodeConfig, Encoder, Error, GpuFrame};
+use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
+
+const BALANCED: EncodeConfig = EncodeConfig {
+    width: 1280,
+    height: 720,
+    fps: 30,
+    bitrate_bps: 5_000_000,
+};
+
+fn frame(frame_id: u64, luma: u8) -> GpuFrame {
+    let device = Device::shared().unwrap();
+    GpuFrame::Native(Frame {
+        texture: device
+            .grey((BALANCED.width, BALANCED.height), luma)
+            .unwrap(),
+        frame_id,
+        capture_ts_us: frame_id * 33_333,
+        image: None,
+    })
+}
+
+fn encoder() -> Option<MfEncoder> {
+    match MfEncoder::new(BALANCED) {
+        Ok(enc) => Some(enc),
+        Err(Error::NoHardware) => {
+            eprintln!("skipped: no hardware H.264 encoder");
+            None
+        }
+        Err(e) => panic!("encoder: {e}"),
+    }
+}
+
+fn decoder() -> Option<MfDecoder> {
+    match MfDecoder::new() {
+        Ok(dec) => Some(dec),
+        Err(Error::NoHardware) => {
+            eprintln!("skipped: no hardware H.264 decoder");
+            None
+        }
+        Err(e) => panic!("decoder: {e}"),
+    }
+}
+
+#[test]
+#[ignore = "hw: needs a hardware H.264 encoder"]
+fn idr_only_when_asked_and_keyframes_carry_avcc() {
+    let Some(mut enc) = encoder() else { return };
+    let mut keys = Vec::new();
+    for i in 0..12 {
+        let out = enc.encode(frame(i, 100), i == 0 || i == 8).unwrap();
+        assert_eq!(out.frame_id, i);
+        assert_eq!(out.capture_ts_us, i * 33_333);
+        let (params, _) = split_payload(&out.data).unwrap();
+        assert_eq!(params.is_some(), out.keyframe, "frame {i}");
+        keys.push(out.keyframe);
+    }
+    let expected: Vec<_> = (0..12).map(|i| i == 0 || i == 8).collect();
+    assert_eq!(keys, expected);
+}
+
+#[test]
+#[ignore = "hw: needs a hardware H.264 encoder and decoder"]
+fn round_trip_decodes_to_nv12_textures_and_a_readback() {
+    let Some(mut enc) = encoder() else { return };
+    let Some(mut dec) = decoder() else { return };
+    // The first frame is an IDR whatever was asked.
+    let first = enc.encode(frame(0, 60), false).unwrap();
+    assert!(first.keyframe);
+    let second = enc.encode(frame(1, 180), false).unwrap();
+    assert!(!second.keyframe);
+
+    assert!(matches!(dec.decode(&second.data), Err(Error::NeedKeyframe)));
+    for (out, luma) in [(&first, 60), (&second, 180)] {
+        let GpuFrame::Native(img) = dec.decode(&out.data).unwrap() else {
+            panic!("not a native frame")
+        };
+        assert_eq!(img.texture.format(), DXGI_FORMAT_NV12);
+        assert_eq!(img.texture.size, (BALANCED.width, BALANCED.height));
+        let image = img.image.expect("a readback for img()");
+        assert_eq!(
+            (image.width, image.height),
+            (BALANCED.width, BALANCED.height)
+        );
+        let got = image.mean_luma();
+        assert!(got.abs_diff(luma) < 12, "luma {got}, want {luma}");
+    }
+}
+
+/// Four frames from VideoToolbox (macOS), grey levels 60, 180, 180, 120,
+/// each led by its 4-byte big-endian length.
+const VIDEOTOOLBOX: &[u8] = include_bytes!("fixtures/videotoolbox_320x180.h264");
+
+#[test]
+#[ignore = "hw: needs a hardware H.264 decoder"]
+fn decodes_a_macos_share() {
+    let Some(mut dec) = decoder() else { return };
+    let mut bytes = VIDEOTOOLBOX;
+    for luma in [60u8, 180, 180, 120] {
+        let (len, rest) = bytes.split_first_chunk::<4>().unwrap();
+        let len = u32::from_be_bytes(*len) as usize;
+        let GpuFrame::Native(img) = dec.decode(&rest[..len]).unwrap() else {
+            panic!("not a native frame")
+        };
+        bytes = &rest[len..];
+        assert_eq!(img.texture.size, (320, 180));
+        let got = img.image.expect("a readback for img()").mean_luma();
+        assert!(got.abs_diff(luma) < 12, "luma {got}, want {luma}");
+    }
+}

@@ -4,8 +4,13 @@
 //! and ordered and pays the link delay. Frames share the link's bandwidth
 //! by priority, and are reset when they would miss their deadline.
 //! Datagrams pay the delay and are dropped at the link's loss rate.
+//! A link can be taken down: nothing crosses it, and a connection over it
+//! is lost once it has been down for [`IDLE_TIMEOUT`]. Dials over a down
+//! link are lost.
 
-use crate::{CloseReason, Connection, Error, FrameId, Path, PeerId, Priority, Stats, Transport};
+use crate::{
+    CloseReason, Connection, Error, FrameId, IDLE_TIMEOUT, Path, PeerId, Priority, Stats, Transport,
+};
 use ruda_proto::CloseCode;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, VecDeque};
@@ -43,6 +48,8 @@ struct Net {
     rng: u64,
     endpoints: BTreeMap<PeerId, VecDeque<(Duration, usize)>>,
     links: BTreeMap<(PeerId, PeerId), LinkConfig>,
+    /// Links that are down, and since when.
+    down: BTreeMap<(PeerId, PeerId), Duration>,
     conns: Vec<Conn>,
     next_frame: u64,
 }
@@ -81,11 +88,30 @@ struct Inbound {
 /// `ends[0]` dialed `ends[1]`. `out[s]` is what side `s` sends.
 struct Conn {
     ends: [PeerId; 2],
+    born: Duration,
+    /// Dialed over a down link: lost at this time.
+    doomed: Option<Duration>,
     out: [Outbound; 2],
     inb: [Inbound; 2],
 }
 
 impl Net {
+    fn down_since(&self, a: PeerId, b: PeerId) -> Option<Duration> {
+        self.down.get(&(a.min(b), a.max(b))).copied()
+    }
+
+    /// When the connection `key` is lost, if its link stays as it is.
+    fn lost_at(&self, key: usize) -> Option<Duration> {
+        let conn = &self.conns[key];
+        let idle = self
+            .down_since(conn.ends[0], conn.ends[1])
+            .map(|since| since.max(conn.born) + IDLE_TIMEOUT);
+        match (conn.doomed, idle) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
     fn link(&self, a: PeerId, b: PeerId) -> LinkConfig {
         self.links
             .get(&(a.min(b), a.max(b)))
@@ -184,6 +210,7 @@ impl MemNetwork {
             rng: seed,
             endpoints: BTreeMap::new(),
             links: BTreeMap::new(),
+            down: BTreeMap::new(),
             conns: Vec::new(),
             next_frame: 0,
         })))
@@ -198,6 +225,15 @@ impl MemNetwork {
         let mut net = self.0.borrow_mut();
         let t = t.max(net.now);
         for key in 0..net.conns.len() {
+            if net.lost_at(key).is_some_and(|at| at <= t) {
+                for inb in &mut net.conns[key].inb {
+                    inb.closed.get_or_insert(CloseReason::Lost);
+                }
+            }
+            let ends = net.conns[key].ends;
+            if net.down_since(ends[0], ends[1]).is_some() {
+                continue;
+            }
             for side in 0..2 {
                 net.pump(key, side, t);
                 net.deliver(key, side, t);
@@ -218,6 +254,18 @@ impl MemNetwork {
         MemEndpoint {
             net: self.clone(),
             id,
+        }
+    }
+
+    /// Takes the link between `a` and `b` down, or brings it back up.
+    pub fn set_down(&self, a: PeerId, b: PeerId, down: bool) {
+        let mut net = self.0.borrow_mut();
+        let now = net.now;
+        let key = (a.min(b), a.max(b));
+        if down {
+            net.down.entry(key).or_insert(now);
+        } else {
+            net.down.remove(&key);
         }
     }
 
@@ -254,16 +302,22 @@ impl Transport for MemEndpoint {
             return Err(Error::Unreachable);
         }
         let key = net.conns.len();
+        let ready = net.now + net.link(self.id, to).delay;
+        let down = net.down_since(self.id, to).is_some();
+        let now = net.now;
         net.conns.push(Conn {
             ends: [self.id, to],
+            born: now,
+            doomed: down.then_some(ready),
             out: Default::default(),
             inb: Default::default(),
         });
-        let ready = net.now + net.link(self.id, to).delay;
-        net.endpoints
-            .get_mut(&to)
-            .expect("checked above")
-            .push_back((ready, key));
+        if !down {
+            net.endpoints
+                .get_mut(&to)
+                .expect("checked above")
+                .push_back((ready, key));
+        }
         Ok(MemConnection {
             net: self.net.clone(),
             key,

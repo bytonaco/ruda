@@ -5,6 +5,7 @@
 //! [`Intent`]s back. Times are offsets from the driver's origin `Instant`.
 
 use ruda_proto::{CloseCode, EndpointId, Invite, ShareId};
+use ruda_transport::Path;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +45,8 @@ pub enum Intent {
     ResetInvite,
     /// Cancel a knock, leave or end the Room, or dismiss a join outcome.
     Leave,
+    /// Out of the Room after grace: knock again with the stored Invite.
+    Rejoin,
     /// Share the main Display with the Room.
     ShareScreen,
     StopSharing,
@@ -69,6 +72,8 @@ pub struct Snapshot {
     pub local: Option<EndpointId>,
     /// Invites Known Peers offered this Peer, newest last.
     pub offers: Vec<InviteOfferView>,
+    /// What Ping/Pong and the transport know of each linked Peer.
+    pub diagnostics: Vec<PeerDiag>,
 }
 
 /// An Invite a Known Peer sent this Peer in the app.
@@ -104,6 +109,17 @@ pub struct KnownPeerView {
     pub last_seen: u64,
 }
 
+/// How one linked Peer looks from here. Diagnostics only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PeerDiag {
+    pub peer: EndpointId,
+    pub path: Path,
+    /// From Ping/Pong; `None` until the first Pong.
+    pub rtt: Option<Duration>,
+    /// The Peer's clock minus ours, in microseconds; `None` until measured.
+    pub offset_us: Option<i64>,
+}
+
 impl Snapshot {
     /// The current Room's Invite text, if in a Room.
     pub fn invite(&self) -> Option<String> {
@@ -114,6 +130,8 @@ impl Snapshot {
     }
 }
 
+// One `Phase` lives in each snapshot, sent only when the Room changes.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Phase {
     #[default]
@@ -143,6 +161,9 @@ pub enum JoinOutcome {
     Removed,
     /// The Invite is wrong, reset or no longer usable.
     Refused,
+    /// This Member's link was down past grace: "Disconnected from Room",
+    /// with Rejoin.
+    Disconnected,
 }
 
 impl JoinOutcome {
@@ -156,10 +177,10 @@ impl JoinOutcome {
             CloseCode::RoomEnded => JoinOutcome::RoomEnded,
             CloseCode::Removed => JoinOutcome::Removed,
             CloseCode::Refused => JoinOutcome::Refused,
-            CloseCode::Leave
-            | CloseCode::DroppedAfterGrace
-            | CloseCode::Superseded
-            | CloseCode::InternalError => JoinOutcome::Unreachable,
+            CloseCode::DroppedAfterGrace => JoinOutcome::Disconnected,
+            CloseCode::Leave | CloseCode::Superseded | CloseCode::InternalError => {
+                JoinOutcome::Unreachable
+            }
         }
     }
 }
@@ -175,6 +196,13 @@ pub struct RoomView {
     pub invite: String,
     /// Pending join requests, oldest first. Only the Room Owner has any.
     pub requests: Vec<JoinRequest>,
+    /// How this Peer reaches each entry of `members`; itself is `Ok`.
+    pub links: Vec<MemberLink>,
+    /// The Room Owner's link is down: the Room ends at this time unless
+    /// it comes back.
+    pub owner_away: Option<Duration>,
+    /// Every link of this Member is down; silent redials are running.
+    pub reconnecting: bool,
     /// This Peer's own id.
     pub local: Option<EndpointId>,
     /// This Peer's Share is live.
@@ -187,6 +215,17 @@ pub struct RoomView {
     pub invites: Vec<(EndpointId, InviteState)>,
 }
 
+/// A Members sidebar row's link state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MemberLink {
+    #[default]
+    Ok,
+    /// Lost, within grace: redialing silently.
+    Reconnecting,
+    /// A Member↔Member link down past grace: "Can't reach <name>".
+    CantReach,
+}
+
 /// Another Member's live Share.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShareView {
@@ -196,6 +235,9 @@ pub struct ShareView {
     pub name: String,
     /// This Peer receives it.
     pub watching: bool,
+    /// What its tile shows while frames stop: frozen, then dimmed with
+    /// "Reconnecting…". Audio follows `stall.audio_muted()`.
+    pub stall: ruda_media::Tile,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -218,6 +260,7 @@ pub struct RoomStore {
     snapshot: Snapshot,
     clock: Box<dyn Fn() -> Duration>,
     intents: UnboundedSender<Intent>,
+    glass_to_glass: BTreeMap<ShareId, Duration>,
 }
 
 impl RoomStore {
@@ -227,7 +270,45 @@ impl RoomStore {
             snapshot: Snapshot::default(),
             clock: Box::new(clock),
             intents,
+            glass_to_glass: BTreeMap::new(),
         }
+    }
+
+    /// A decoded frame of `share_id`, captured at `capture_ts_us` on its
+    /// Sharer's clock, is shown now. Diagnostics only: needs the Sharer's
+    /// clock offset from Ping/Pong, and does nothing without it.
+    pub fn frame_shown(&mut self, share_id: ShareId, capture_ts_us: u64) {
+        let snapshot = &self.snapshot;
+        let Phase::Room(room) = &snapshot.phase else {
+            return;
+        };
+        let Some(sharer) = room.shares.iter().find(|s| s.share_id == share_id) else {
+            return;
+        };
+        let Some(offset) = snapshot
+            .diagnostics
+            .iter()
+            .find(|d| d.peer == sharer.sharer)
+            .and_then(|d| d.offset_us)
+        else {
+            return;
+        };
+        let shown_at = (self.clock)().as_micros() as u64;
+        self.glass_to_glass.insert(
+            share_id,
+            crate::diagnostics::glass_to_glass(capture_ts_us, shown_at, offset),
+        );
+    }
+
+    /// The latest glass-to-glass of each watched Share, by its Sharer's name.
+    pub fn glass_to_glass(&self) -> Vec<(String, Duration)> {
+        let Phase::Room(room) = &self.snapshot.phase else {
+            return Vec::new();
+        };
+        room.shares
+            .iter()
+            .filter_map(|s| Some((s.name.clone(), *self.glass_to_glass.get(&s.share_id)?)))
+            .collect()
     }
 
     pub fn snapshot(&self) -> &Snapshot {
@@ -235,6 +316,16 @@ impl RoomStore {
     }
 
     pub fn set_snapshot(&mut self, snapshot: Snapshot) {
+        let watching: Vec<_> = match &snapshot.phase {
+            Phase::Room(room) => room
+                .shares
+                .iter()
+                .filter(|s| s.watching)
+                .map(|s| s.share_id)
+                .collect(),
+            _ => Vec::new(),
+        };
+        self.glass_to_glass.retain(|id, _| watching.contains(id));
         self.snapshot = snapshot;
     }
 

@@ -47,6 +47,7 @@ pub(super) fn open(
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
+        super::video::exclude_from_capture(window);
         let window_handle = window.window_handle();
         let weak = app.clone();
         let opened = app.clone();
@@ -79,7 +80,7 @@ pub(super) fn open(
 impl Render for PopOutView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let share_id = self.share_id;
-        let picture = share_picture(self.video.read(cx).frame(share_id));
+        let picture = share_picture(self.video.read(cx).picture(share_id));
         let on_top = self.keep_on_top;
         let group = SharedString::from("popout");
         let controls = div()

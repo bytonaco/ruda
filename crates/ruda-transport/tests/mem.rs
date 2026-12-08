@@ -1,6 +1,8 @@
 use ruda_proto::{CloseCode, EndpointId};
 use ruda_transport::mem::{LinkConfig, MemConnection, MemNetwork};
-use ruda_transport::{CloseReason, Connection, Error, Path, Priority, Transport};
+use ruda_transport::{
+    CloseReason, Connection, Error, IDLE_TIMEOUT, KEEP_ALIVE, Path, Priority, Transport,
+};
 use std::time::Duration;
 
 const A: EndpointId = EndpointId([1; 32]);
@@ -189,4 +191,46 @@ fn stats_report_rtt_and_path() {
     assert_eq!(cb.stats().path, Path::Relayed);
     net.set_link(A, B, link(3));
     assert_eq!(ca.stats().path, Path::Direct);
+}
+
+#[test]
+fn a_brief_drop_delivers_late_and_keeps_the_connection() {
+    let (net, mut ca, mut cb) = pair(link(10));
+    net.set_down(A, B, true);
+    ca.send_control(b"held").unwrap();
+    net.advance_to(net.now() + IDLE_TIMEOUT - ms(1));
+    assert_eq!(cb.recv_control(), None);
+    net.set_down(A, B, false);
+    net.advance_to(net.now() + ms(10));
+    assert_eq!(cb.recv_control().as_deref(), Some(&b"held"[..]));
+    assert_eq!(ca.close_reason(), None);
+    assert_eq!(cb.close_reason(), None);
+}
+
+#[test]
+fn a_drop_past_the_idle_timeout_loses_the_connection_on_both_sides() {
+    let (net, ca, cb) = pair(link(10));
+    net.set_down(A, B, true);
+    net.advance_to(net.now() + IDLE_TIMEOUT);
+    assert_eq!(ca.close_reason(), Some(CloseReason::Lost));
+    assert_eq!(cb.close_reason(), Some(CloseReason::Lost));
+}
+
+#[test]
+fn dialing_over_a_down_link_is_lost_and_never_accepted() {
+    let net = MemNetwork::new(7);
+    let mut a = net.endpoint(A);
+    let mut b = net.endpoint(B);
+    net.set_link(A, B, link(10));
+    net.set_down(A, B, true);
+    let ca = a.connect(B, &b.relay_url()).unwrap();
+    net.advance_to(net.now() + ms(20));
+    assert_eq!(ca.close_reason(), Some(CloseReason::Lost));
+    assert!(b.accept().is_none());
+}
+
+#[test]
+fn keep_alive_and_idle_timeout_follow_the_failure_decision() {
+    assert_eq!(KEEP_ALIVE, Duration::from_secs(2));
+    assert_eq!(IDLE_TIMEOUT, Duration::from_secs(10));
 }

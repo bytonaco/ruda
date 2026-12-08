@@ -188,7 +188,8 @@ pub struct Frame {
     pub buffer: PixelBuffer,
     /// Counts captured frames; 0 on decoded ones.
     pub frame_id: u64,
-    /// Capture time on the pipeline clock; 0 on decoded ones.
+    /// Capture time on the Sharer's pipeline clock; decoders leave 0 and the
+    /// Viewer stamps it from the frame header.
     pub capture_ts_us: u64,
 }
 

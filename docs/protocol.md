@@ -48,6 +48,26 @@ reader skips any bytes past the fields it knows. `proto 1.0` writes 40 bytes:
 `header_len`, `share_id u64`, `generation u32`, `frame_id u64`, `layer u8`,
 `flags u8`, `capture_ts_us u64`, `send_ts_us u64`. New fields are appended.
 
+## Hello kinds
+
+| Index | `HelloKind` | Sent by                                                   |
+| ----- | ----------- | --------------------------------------------------------- |
+| 0     | `Knock`     | a joiner, with the Invite token and its `Profile`         |
+| 1     | `Resume`    | a Member redialing the Room Owner within grace, no token  |
+| 2     | `Mesh`      | the Member with the smaller EndpointId, to another Member |
+
+## Reconnect and grace
+
+Connections send a keep-alive every 2 s and are lost after 10 s idle. A lost
+link is redialed with backoff 0.5, 1, 2, 4, then 5 s: the Room Owner's link by
+the Member (`Resume { roster_epoch }`), a Member link by the smaller
+EndpointId (`Mesh`). Within 30 s the redial needs no admission; the Room Owner
+answers `Resume` with `Welcome` and its current `Roster`. After 30 s the Room
+Owner drops the Member, sends a new roster, and answers a late `Resume` with
+`3 DroppedAfterGrace`. A Member whose Room Owner stays away 30 s while its
+mesh holds treats the Room as ended. A newer connection to the same Peer
+closes the older with `9 Superseded`.
+
 ## Profile and avatar
 
 `Knock` carries the joiner's `Profile { name }`. After the handshake each side
@@ -74,8 +94,8 @@ A datagram starts with a type byte.
 | ---- | ---------- |
 | 0    | audio (reserved) |
 | 1    | `Feedback` |
-| 2    | ping (reserved) |
-| 3    | pong (reserved) |
+| 2    | `Ping`     |
+| 3    | `Pong`     |
 
 `Feedback` goes from a Viewer to the Sharer about every 50 ms while
 subscribed. After the type comes a little-endian header led by
@@ -86,6 +106,17 @@ subscribed. After the type comes a little-endian header led by
 bytes past the fields they know in the header and in each entry. At most
 42 entries, so it fits one datagram. The Sharer's `RateController`
 (`ruda-media`) turns it into a delay-based estimate per Viewer.
+
+`Ping` and `Pong` carry little-endian `u64` microseconds on the sender's own
+clock after the type byte: `Ping` is `t0`; `Pong` is `t0` echoed, `t1`, `t2`.
+Every 2 s each Member sends a `Ping` to every Member it has a link to. The
+answerer replies at once with a `Pong`: `t1` when the `Ping` arrived, `t2`
+when the `Pong` left, both on its clock. With `t3` the asker's clock on
+arrival, `offset = ((t1 - t0) + (t2 - t3)) / 2` and
+`rtt = (t3 - t0) - (t2 - t1)`. The offset feeds only the diagnostics
+glass-to-glass readout (a frame's `capture_ts_us` on the Sharer's clock
+against the Viewer's clock when it is shown); nothing else depends on it.
+Short, unknown or lost datagrams are ignored.
 
 ## Close codes
 

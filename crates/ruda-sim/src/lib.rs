@@ -5,6 +5,7 @@
 //! Scenarios run through [`check`], which prints the failing seed. Replay
 //! one with `RUDA_SIM_SEED=<seed>`; widen the sweep with `RUDA_SIM_SEEDS=<n>`.
 
+use ruda_media::Tile;
 use ruda_media::{FakeBackend, MediaEngine, MediaEvent, SEND_DEADLINE};
 use ruda_proto::{
     Caps, CloseCode, ControlMessage, EndpointId, FrameDecoder, Hello, HelloKind, Invite,
@@ -12,8 +13,8 @@ use ruda_proto::{
     encode_frame,
 };
 use ruda_room::{
-    Command, JoinEvent, JoinState, Joiner, MediaCommand, Member, MemberEvent, OwnerConfig,
-    OwnerEvent, OwnerRoom, Remote, ShareError, ShareEvent, Shares,
+    Command, JoinEvent, JoinState, Joiner, MediaCommand, Member, MemberEvent, MemberStatus,
+    OwnerConfig, OwnerEvent, OwnerRoom, PeerLink, Remote, ShareError, ShareEvent, Shares,
 };
 use ruda_transport::mem::{LinkConfig, MemConnection, MemEndpoint, MemNetwork};
 use ruda_transport::{CloseReason, Connection, Path, Transport};
@@ -114,8 +115,9 @@ struct Peer {
     notices: Vec<String>,
     shares: Shares,
     media: MediaEngine<FakeBackend>,
-    /// Roster epoch last given to `shares`.
-    /// Members last given to `shares`: those with a working link.
+    /// Roster last given to `shares`.
+    roster_seen: Vec<EndpointId>,
+    /// Members with a working link, as last given to `shares`.
     members_seen: Vec<EndpointId>,
     /// Shares this Peer watches.
     watched: BTreeSet<ShareId>,
@@ -193,6 +195,7 @@ impl Sim {
             notices: Vec::new(),
             shares: Shares::new(id),
             media: MediaEngine::new(FakeBackend),
+            roster_seen: Vec::new(),
             members_seen: Vec::new(),
             watched: BTreeSet::new(),
             shown: BTreeMap::new(),
@@ -275,6 +278,62 @@ impl Sim {
             .iter()
             .map(|(id, code)| (self.ix_of(*id), *code))
             .collect()
+    }
+
+    /// Takes the link between two Peers down, or brings it back up.
+    pub fn set_down(&mut self, a: PeerIx, b: PeerIx, down: bool) {
+        self.net.set_down(self.peers[a].id, self.peers[b].id, down);
+    }
+
+    /// Takes every link of a Peer down, or brings them back up, as when
+    /// its network drops.
+    pub fn set_offline(&mut self, ix: PeerIx, offline: bool) {
+        for other in 0..self.peers.len() {
+            if other != ix {
+                self.set_down(ix, other, offline);
+            }
+        }
+    }
+
+    /// A Member's standing in its Room; `None` before admission.
+    pub fn member_status(&self, ix: PeerIx) -> Option<MemberStatus> {
+        match &self.peers[ix].role {
+            Role::Joiner(_, Some(member)) => Some(member.status()),
+            _ => None,
+        }
+    }
+
+    /// How a Member sees its link to another Member, Room Owner included.
+    pub fn peer_link(&self, ix: PeerIx, other: PeerIx) -> Option<PeerLink> {
+        match &self.peers[ix].role {
+            Role::Joiner(_, Some(member)) => member.peer_link(self.peers[other].id),
+            _ => None,
+        }
+    }
+
+    /// Members the Room Owner keeps through their grace.
+    pub fn reconnecting(&self, owner: PeerIx) -> Vec<PeerIx> {
+        self.owner(owner)
+            .reconnecting()
+            .into_iter()
+            .map(|id| self.ix_of(id))
+            .collect()
+    }
+
+    /// What the Viewer's tile for a watched Share shows.
+    pub fn tile(&self, viewer: PeerIx, share: ShareId) -> Option<Tile> {
+        self.peers[viewer].media.tile(share, self.now())
+    }
+
+    /// A Member out of its Room after grace knocks again with its stored
+    /// Invite.
+    pub fn rejoin(&mut self, ix: PeerIx) {
+        assert_eq!(
+            self.member_status(ix),
+            Some(MemberStatus::Disconnected),
+            "Rejoin is offered once disconnected"
+        );
+        self.reknock(ix);
     }
 
     /// `from` opens a new connection to `to` and sends a mesh Hello with
@@ -581,9 +640,18 @@ impl Sim {
         }
     }
 
-    /// Gives the trusted roster to the Peer's share tracking.
+    /// Gives the trusted roster, and which of its links work, to the
+    /// Peer's share tracking.
     fn sync_members(&mut self, ix: PeerIx) {
+        let roster: Vec<_> = self
+            .roster(ix)
+            .map(|r| r.members.iter().map(|m| m.endpoint_id).collect())
+            .unwrap_or_default();
         let peer = &mut self.peers[ix];
+        if roster != peer.roster_seen {
+            peer.roster_seen = roster.clone();
+            peer.shares.handle(ShareEvent::Members(roster));
+        }
         let linked: Vec<_> = peer
             .links
             .keys()
@@ -591,8 +659,13 @@ impl Sim {
             .filter(|id| link_up(peer, *id))
             .collect();
         if linked != peer.members_seen {
-            peer.members_seen = linked.clone();
-            peer.shares.handle(ShareEvent::Members(linked));
+            let old = std::mem::replace(&mut peer.members_seen, linked.clone());
+            for id in old.iter().filter(|id| !linked.contains(id)) {
+                peer.shares.handle(ShareEvent::LinkDown(*id));
+            }
+            for id in linked.iter().filter(|id| !old.contains(id)) {
+                peer.shares.handle(ShareEvent::LinkUp(*id));
+            }
         }
     }
 
@@ -604,6 +677,9 @@ impl Sim {
                 decoder: FrameDecoder::default(),
             };
             replace_link(peer, link.conn.remote_id(), link);
+        }
+        if let Role::Joiner(_, Some(member)) = &mut peer.role {
+            member.tick(now);
         }
         let remotes: Vec<_> = peer.links.keys().copied().collect();
         for remote in remotes {
@@ -645,8 +721,10 @@ impl Sim {
                 self.disconnected(ix, remote, reason, now);
             }
         }
-        if let Role::Owner(room) = &mut self.peers[ix].role {
-            room.tick(now);
+        match &mut self.peers[ix].role {
+            Role::Owner(room) => room.tick(now),
+            Role::Joiner(_, Some(member)) => member.tick(now),
+            Role::Joiner(_, None) => {}
         }
         self.sync_members(ix);
         self.flush(ix);
@@ -692,7 +770,6 @@ impl Sim {
         if let CloseReason::Closed(code) = reason {
             self.peers[ix].closes.push((from, code));
         }
-        self.peers[ix].shares.handle(ShareEvent::Disconnected(from));
         match &mut self.peers[ix].role {
             Role::Owner(room) => room.handle(
                 now,
@@ -703,7 +780,10 @@ impl Sim {
             ),
             Role::Joiner(j, member) => {
                 if let Some(member) = member {
-                    member.handle(MemberEvent::Closed { from });
+                    member.handle(match reason {
+                        CloseReason::Closed(code) => MemberEvent::ClosedWith { from, code },
+                        CloseReason::Lost => MemberEvent::Closed { from },
+                    });
                 }
                 let code = match reason {
                     CloseReason::Closed(code) => Some(code),
@@ -774,7 +854,7 @@ impl Sim {
                     .push(ruda_proto::update_notice(&name, &app_version)),
                 // Avatars are the driver's: the simulation has no images.
                 Command::SendAvatar { .. } => {}
-                Command::Media(cmd) => apply_media(peer, cmd),
+                Command::Media(cmd) => apply_media(peer, cmd, now),
             }
         }
     }
@@ -788,16 +868,15 @@ fn link_up(peer: &Peer, to: EndpointId) -> bool {
         .links
         .get(&to)
         .is_some_and(|l| l.conn.close_reason().is_none());
-    let owner = peer.knock.as_ref().map(|(invite, _)| invite.owner);
     open && match &peer.role {
         Role::Owner(room) => room.members().iter().any(|m| m.endpoint_id == to),
-        Role::Joiner(_, Some(member)) => Some(to) == owner || member.connected().contains(&to),
+        Role::Joiner(_, Some(member)) => member.peer_link(to) == Some(PeerLink::Connected),
         Role::Joiner(_, None) => false,
     }
 }
 
 /// Runs a Room media command, then hands media's events back to the Room.
-fn apply_media(peer: &mut Peer, cmd: MediaCommand) {
+fn apply_media(peer: &mut Peer, cmd: MediaCommand, now: Duration) {
     let media = &mut peer.media;
     match cmd {
         MediaCommand::StartShare { share_id, preset } => {
@@ -808,6 +887,7 @@ fn apply_media(peer: &mut Peer, cmd: MediaCommand) {
         MediaCommand::AddViewer { share_id, viewer } => media.add_viewer(share_id, viewer),
         MediaCommand::RemoveViewer { share_id, viewer } => media.remove_viewer(share_id, viewer),
         MediaCommand::KeyframeRequest { share_id, .. } => media.keyframe_request(share_id),
+        MediaCommand::Stalled { share_id } => media.stalled(share_id, now),
     }
     while let Some(event) = peer.media.poll_event() {
         peer.shares.handle(match event {
