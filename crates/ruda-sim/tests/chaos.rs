@@ -5,7 +5,7 @@
 use ruda_media::preset_fps;
 use ruda_proto::Preset;
 use ruda_room::{JoinState, MAX_MEMBERS};
-use ruda_sim::{PeerIx, Sim, check};
+use ruda_sim::{PeerIx, check};
 use ruda_transport::mem::LinkConfig;
 use std::time::Duration;
 
@@ -36,7 +36,7 @@ fn frame_interval() -> Duration {
 #[test]
 fn random_drops_joins_and_loss_keep_the_invariants() {
     check("random_drops_joins_and_loss_keep_the_invariants", |sim| {
-        let mut dice = Dice(sim.seed() ^ 0xc4a0_5);
+        let mut dice = Dice(sim.seed() ^ 0x000c_4a05);
         let owner = sim.add_owner("Owner");
         let invite = sim.invite(owner);
         let mut joined: Vec<PeerIx> = Vec::new();
