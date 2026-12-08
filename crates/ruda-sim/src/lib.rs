@@ -131,8 +131,9 @@ struct Peer {
     requests: BTreeSet<EndpointId>,
     /// Every Peer the Room Owner was ever asked about.
     asked: BTreeSet<EndpointId>,
-    /// "uses Rudá X.Y · update" notices shown to the Room Owner.
-    notices: Vec<String>,
+    /// "<name> uses Rudá X.Y · update" notices shown to the Room Owner, as
+    /// the name and `X.Y`.
+    notices: Vec<(String, String)>,
     /// What this Peer's device can do, as its `Hello` says.
     caps: Caps,
     shares: Shares,
@@ -463,7 +464,7 @@ impl Sim {
     }
 
     /// Incompatible-version notices the Room Owner has been shown.
-    pub fn notices(&self, owner: PeerIx) -> &[String] {
+    pub fn notices(&self, owner: PeerIx) -> &[(String, String)] {
         &self.peers[owner].notices
     }
 
@@ -1158,7 +1159,7 @@ impl Sim {
                     name, app_version, ..
                 } => peer
                     .notices
-                    .push(ruda_proto::update_notice(&name, &app_version)),
+                    .push((name, ruda_proto::short_version(&app_version))),
                 // Avatars are the driver's: the simulation has no images.
                 Command::SendAvatar { .. } => {}
                 Command::Media(cmd) => apply_media(peer, cmd, now),

@@ -9,7 +9,7 @@ use crate::peers::{KnownPeers, display_name, system_today};
 use crate::state::{
     HevcView, Intent, InviteOfferView, InviteState, JoinOutcome, JoinRequest, Joining,
     KnownPeerView, MemberLink, PeerDiag, Phase, RoomView, ShareProblem, ShareView, Snapshot,
-    SourceView,
+    SourceView, UpdateNotice,
 };
 use ruda_media::{
     Backend, GpuFrame, MediaEngine, MediaEvent, NoMedia, SEND_DEADLINE, ShareSettings, Slot,
@@ -20,7 +20,7 @@ use ruda_proto::{
     HelloKind, Incompatible, Invite, InviteToken, PROTO, Profile, RoomId, STREAM_AVATAR, ShareId,
     ShareState, ShareStatus, Welcome, decode_datagram, encode_avatar_clear, encode_avatar_stream,
     encode_frame, encode_ping, encode_pong, is_avatar_clear, negotiate, normalize_name,
-    normalize_source_name, update_notice,
+    normalize_source_name,
 };
 use ruda_room::{
     ADMISSION_TIMEOUT, Command, JoinEnd, JoinEvent, JoinState, Joiner, MediaCommand, Member,
@@ -117,7 +117,7 @@ pub struct Session<T: Transport, B: Backend = NoMedia> {
     links: BTreeMap<EndpointId, (T::Connection, FrameDecoder)>,
     requests: Vec<JoinRequest>,
     /// Shown after a version refusal; cleared when the Peer leaves.
-    notice: Option<String>,
+    notice: Option<UpdateNotice>,
     /// The last Invite knocked with, and the name, for Rejoin.
     last_knock: Option<(Invite, String)>,
     media: Media<B>,
@@ -956,7 +956,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
             let _ = conn.send_control(&encode_frame(&msg));
             conn.close(CloseCode::ProtocolIncompatible);
             let name = normalize_name(&profile.name);
-            self.notice = Some(update_notice(&name, &hello.app_version));
+            self.notice = Some(UpdateNotice::new(Some(name), &hello.app_version));
             return;
         }
         let welcome = ControlMessage::Welcome(Welcome {
@@ -1622,7 +1622,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 if outcome == JoinOutcome::Incompatible
                     && let Some(theirs) = joiner.incompatible()
                 {
-                    self.notice = Some(update_notice("The Room Owner", &theirs.app_version));
+                    self.notice = Some(UpdateNotice::new(None, &theirs.app_version));
                 }
                 // The Room is over for this Peer: let go of the mesh too.
                 if let Some(member) = member {
@@ -1692,7 +1692,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 Command::DropRequest { peer } => self.requests.retain(|r| r.peer != peer),
                 Command::NotifyIncompatible {
                     name, app_version, ..
-                } => self.notice = Some(update_notice(&name, &app_version)),
+                } => self.notice = Some(UpdateNotice::new(Some(name), &app_version)),
                 Command::SendAvatar { to } => self.send_avatar(to),
                 Command::Media(cmd) => self.apply_media(cmd),
             }

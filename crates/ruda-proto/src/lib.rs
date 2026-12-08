@@ -19,7 +19,7 @@ pub use avatar::{
     encode_avatar_stream, is_avatar_clear,
 };
 pub use close::CloseCode;
-pub use compat::{Compat, negotiate, update_notice};
+pub use compat::{Compat, negotiate, short_version};
 pub use control::{
     Admitted, Caps, Codec, ControlMessage, Delivery, Hello, HelloKind, Incompatible,
     KeyframeReason, PROTO, PauseReason, Preset, Profile, ProtoVersion, Roster, RosterEntry,

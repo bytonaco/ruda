@@ -83,13 +83,41 @@ pub enum Intent {
     },
 }
 
+/// Who must update after a version refusal, worded by the UI language.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdateNotice {
+    /// The Peer's Profile name; `None` for the Room Owner, whose name a
+    /// refused joiner never learns.
+    pub name: Option<String>,
+    /// The Peer's app version cut to `X.Y`.
+    pub version: String,
+}
+
+impl UpdateNotice {
+    pub fn new(name: Option<String>, peer_app_version: &str) -> Self {
+        UpdateNotice {
+            name,
+            version: ruda_proto::short_version(peer_app_version),
+        }
+    }
+
+    /// "<name> uses Rudá X.Y · update".
+    pub fn text(&self) -> String {
+        let version = self.version.as_str();
+        match &self.name {
+            Some(name) => crate::fl!("update-notice", name = name.as_str(), version = version),
+            None => crate::fl!("update-notice-owner", version = version),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Snapshot {
     pub phase: Phase,
     /// The transport could not start.
     pub offline: Option<String>,
     /// "<name> uses Rudá X.Y · update", after a version refusal on either side.
-    pub notice: Option<String>,
+    pub notice: Option<UpdateNotice>,
     /// Avatars received so far (JPEG bytes) by Peer, for Members and for
     /// join requests. A Peer without one shows its initials.
     /// Known Peers' avatars are included, so Home can show them too.

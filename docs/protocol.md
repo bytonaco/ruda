@@ -239,7 +239,7 @@ Sent as the QUIC application close code. No reason text travels.
 
 - **Major mismatch.** The acceptor sends `Incompatible { proto, app_version }`
   and closes with `4 ProtocolIncompatible`. Both sides show
-  "<name> uses Rudá X.Y · update" (`ruda_proto::update_notice`). The dialer's
+  "<name> uses Rudá X.Y · update" (`X.Y` from `ruda_proto::short_version`; the app words it per locale). The dialer's
   name comes from its `Hello`. The dialer only learns the acceptor's version.
 - **Minor is additive.** A pair speaks `min(minor)` (`ruda_proto::negotiate`).
   A feature gates on a `caps` flag both sides set, never on a version number

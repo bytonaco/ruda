@@ -66,7 +66,7 @@ pub enum Command {
     /// Remove a join request from the Room Owner's view.
     DropRequest { peer: EndpointId },
     /// A knock was refused for its protocol major; show
-    /// `ruda_proto::update_notice(name, app_version)`.
+    /// "<name> uses Rudá X.Y · update", `X.Y` from `ruda_proto::short_version`.
     NotifyIncompatible {
         peer: EndpointId,
         name: String,

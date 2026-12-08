@@ -87,7 +87,7 @@ struct Peer {
     role: Role,
     links: BTreeMap<EndpointId, (IrohConnection, FrameDecoder)>,
     asked: Vec<EndpointId>,
-    notices: Vec<String>,
+    notices: Vec<(String, String)>,
 }
 
 impl Peer {
@@ -166,7 +166,7 @@ impl Peer {
                     name, app_version, ..
                 } => {
                     self.notices
-                        .push(ruda_proto::update_notice(&name, &app_version));
+                        .push((name, ruda_proto::short_version(&app_version)));
                 }
                 Command::DropRequest { .. } | Command::SendAvatar { .. } | Command::Media(_) => {}
             }
@@ -508,7 +508,7 @@ async fn newer_major_is_refused_with_incompatible_over_iroh() {
             app_version: "0.1.0".into(),
         })]
     );
-    assert_eq!(ana.notices, ["Bia uses Rudá 2.0 · update"]);
+    assert_eq!(ana.notices, [("Bia".to_string(), "2.0".to_string())]);
     let Role::Owner(room) = &ana.role else {
         unreachable!()
     };

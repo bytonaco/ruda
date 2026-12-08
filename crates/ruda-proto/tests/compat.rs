@@ -1,6 +1,6 @@
 use ruda_proto::{
     Caps, Compat, ControlMessage, FrameDecoder, Incompatible, ProtoVersion, encode_frame,
-    negotiate, update_notice,
+    negotiate, short_version,
 };
 
 const fn v(major: u16, minor: u16) -> ProtoVersion {
@@ -50,11 +50,8 @@ fn incompatible_round_trips_through_a_frame() {
 }
 
 #[test]
-fn update_notice_names_the_peer_and_its_version() {
-    assert_eq!(update_notice("Ana", "2.0.1"), "Ana uses Rudá 2.0 · update");
-    assert_eq!(update_notice("Ana", "1.12"), "Ana uses Rudá 1.12 · update");
-    assert_eq!(
-        update_notice("Ana", "weird"),
-        "Ana uses Rudá weird · update"
-    );
+fn the_notice_version_is_cut_to_major_minor() {
+    assert_eq!(short_version("2.0.1"), "2.0");
+    assert_eq!(short_version("1.12"), "1.12");
+    assert_eq!(short_version("weird"), "weird");
 }

@@ -96,7 +96,7 @@ impl Joiner {
     }
 
     /// The Room Owner's version, when it refused this one as incompatible.
-    /// Show `ruda_proto::update_notice` with it.
+    /// Show "uses Rudá X.Y · update" with it (`ruda_proto::short_version`).
     pub fn incompatible(&self) -> Option<&Incompatible> {
         self.incompatible.as_ref()
     }

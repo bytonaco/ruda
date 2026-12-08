@@ -24,13 +24,12 @@ pub fn negotiate(local: ProtoVersion, peer: ProtoVersion) -> Compat {
     }
 }
 
-/// "<name> uses Rudá X.Y · update", shown by both sides of a refusal.
-/// `X.Y` is the Peer's app version cut to major.minor.
-pub fn update_notice(name: &str, peer_app_version: &str) -> String {
+/// A Peer's app version cut to `X.Y` (major.minor) for the "<name> uses
+/// Rudá X.Y · update" notice both sides of a refusal show. The UI words it.
+pub fn short_version(peer_app_version: &str) -> String {
     let mut parts = peer_app_version.split('.');
-    let short = match (parts.next(), parts.next()) {
+    match (parts.next(), parts.next()) {
         (Some(major), Some(minor)) => format!("{major}.{minor}"),
         _ => peer_app_version.to_string(),
-    };
-    format!("{name} uses Rudá {short} · update")
+    }
 }

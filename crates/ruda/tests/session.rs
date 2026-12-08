@@ -183,7 +183,7 @@ fn owner_is_told_which_newer_version_knocked() {
     w.run(200);
 
     assert_eq!(
-        w.ana.snapshot().notice.as_deref(),
+        w.ana.snapshot().notice.map(|n| n.text()).as_deref(),
         Some("Caio uses Rudá 2.0 · update")
     );
     let mut dec = FrameDecoder::default();
@@ -230,7 +230,7 @@ fn joiner_is_told_which_newer_version_refused_it() {
     let snap = w.bia.snapshot();
     assert_eq!(snap.phase, Phase::JoinEnded(JoinOutcome::Incompatible));
     assert_eq!(
-        snap.notice.as_deref(),
+        snap.notice.map(|n| n.text()).as_deref(),
         Some("The Room Owner uses Rudá 2.0 · update")
     );
 }

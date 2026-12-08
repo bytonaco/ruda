@@ -1460,7 +1460,13 @@ impl RudaApp {
             WaitingCard::Ended(outcome) => {
                 let (head, mut body) = outcome_text(outcome);
                 if outcome == JoinOutcome::Incompatible
-                    && let Some(notice) = self.store.read(cx).snapshot().notice.clone()
+                    && let Some(notice) = self
+                        .store
+                        .read(cx)
+                        .snapshot()
+                        .notice
+                        .as_ref()
+                        .map(|n| n.text())
                 {
                     body = notice;
                 }
@@ -1982,7 +1988,13 @@ impl RudaApp {
                 .child(format!("{text} ✕"))
                 .on_click(cx.listener(|this, _, _, cx| this.send(Intent::DismissAudioStopped, cx)))
         });
-        let notice = self.store.read(cx).snapshot().notice.clone();
+        let notice = self
+            .store
+            .read(cx)
+            .snapshot()
+            .notice
+            .as_ref()
+            .map(|n| n.text());
         let content = if tile_elements.is_empty() {
             div()
                 .flex_1()
