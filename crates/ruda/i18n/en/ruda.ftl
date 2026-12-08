@@ -54,6 +54,19 @@ known-peers-save = Save
 known-peers-forget = Forget
 known-peers-nickname-placeholder = Nickname
 
+invite-peer = Invite Known Peer
+invite-peer-none = No Known Peers to invite.
+invite-peer-send = Invite
+invite-peer-sending = Inviting…
+invite-peer-sent = Invited
+invite-peer-failed = Could not reach them
+invite-offer-title = { $name } invited you to a Room
+invite-offer-body = Joining asks the Room Owner to let you in.
+invite-offer-join = Join
+invite-offer-dismiss = Dismiss
+invite-offer-leave-first = Joining leaves your current Room first.
+invite-offer-leave-and-join = Leave and join
+
 waiting-title = Waiting to be let in…
 waiting-body = The Room Owner decides who joins.
 waiting-knocking = Reaching the Room…
