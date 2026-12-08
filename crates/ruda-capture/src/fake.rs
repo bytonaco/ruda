@@ -2,7 +2,7 @@
 
 use crate::{Capture, Error, GpuFrame, Source, SourceStatus};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
 
 /// Failures a test or the simulation scripts into fake capture and codecs.
@@ -15,6 +15,7 @@ struct Script {
     encodes: AtomicU32,
     decodes: AtomicU32,
     device: AtomicU64,
+    audio: AtomicBool,
 }
 
 impl FakeFaults {
@@ -30,6 +31,17 @@ impl FakeFaults {
     /// The next `n` decodes fail with a backend error.
     pub fn fail_decodes(&self, n: u32) {
         self.0.decodes.store(n, Ordering::SeqCst);
+    }
+
+    /// Audio capture fails: a running one at its next poll, a new one at
+    /// once. The loopback went away.
+    pub fn fail_audio(&self) {
+        self.0.audio.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether audio capture is scripted to fail.
+    pub fn audio_fails(&self) -> bool {
+        self.0.audio.load(Ordering::SeqCst)
     }
 
     /// The graphics device is lost: every capture, encoder and decoder
@@ -163,11 +175,20 @@ impl Capture for FakeCapture {
 pub struct FakeAudioCapture {
     /// Samples per channel delivered so far.
     delivered: u64,
+    faults: FakeFaults,
 }
 
 impl FakeAudioCapture {
     pub fn new() -> Self {
-        FakeAudioCapture { delivered: 0 }
+        Self::with_faults(FakeFaults::new())
+    }
+
+    /// A capture that fails as `faults` scripts.
+    pub fn with_faults(faults: FakeFaults) -> Self {
+        FakeAudioCapture {
+            delivered: 0,
+            faults,
+        }
     }
 }
 
@@ -180,6 +201,9 @@ impl Default for FakeAudioCapture {
 impl crate::audio::AudioCapture for FakeAudioCapture {
     fn poll(&mut self, now: Duration) -> Result<Vec<crate::audio::PcmChunk>, Error> {
         use crate::audio::{CHANNELS, PcmChunk, SAMPLE_RATE};
+        if self.faults.audio_fails() {
+            return Err(Error::Backend("fake audio loopback lost".into()));
+        }
         let due = (now.as_micros() as u64) * u64::from(SAMPLE_RATE) / 1_000_000;
         if due <= self.delivered {
             return Ok(Vec::new());

@@ -65,6 +65,8 @@ pub enum Intent {
     RetryWatch(ShareId),
     /// Mute or unmute a watched Share's audio, for this Peer only.
     MuteShare(ShareId, bool),
+    /// Close the "Audio stopped" toast.
+    DismissAudioStopped,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -233,6 +235,9 @@ pub struct RoomView {
     pub muted_shares: Vec<ShareId>,
     /// Why the last Share or Watch failed.
     pub share_error: Option<ShareProblem>,
+    /// This Peer's Share lost its audio (the loopback failed) and went on
+    /// with video: the "Audio stopped" toast, until dismissed.
+    pub audio_stopped: bool,
     /// The settings of this Peer's live Share.
     pub share_settings: Option<ShareSettings>,
     /// What this Peer's live Share captures.

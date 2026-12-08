@@ -99,9 +99,61 @@ impl Resampler {
     }
 }
 
+/// How a device packs one sample of interleaved stereo.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SampleFormat {
+    /// 32-bit float, little-endian.
+    F32,
+    /// 16-bit signed integer, little-endian.
+    I16,
+}
+
+impl SampleFormat {
+    /// Bytes per sample (one channel).
+    pub fn bytes(self) -> usize {
+        match self {
+            SampleFormat::F32 => 4,
+            SampleFormat::I16 => 2,
+        }
+    }
+
+    /// Reads interleaved stereo `bytes` as `f32` in -1..1. A trailing
+    /// partial sample is ignored.
+    pub fn decode(self, bytes: &[u8]) -> Vec<f32> {
+        match self {
+            SampleFormat::F32 => bytes
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|b| f32::from_le_bytes(*b))
+                .collect(),
+            SampleFormat::I16 => bytes
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|b| f32::from(i16::from_le_bytes(*b)) / 32_768.0)
+                .collect(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn samples_decode_to_the_same_floats_from_either_packing() {
+        let floats = [0.0f32, 0.5, -0.5, -1.0];
+        let f32_bytes: Vec<u8> = floats.iter().flat_map(|f| f.to_le_bytes()).collect();
+        let i16_bytes: Vec<u8> = [0i16, 16_384, -16_384, -32_768]
+            .iter()
+            .flat_map(|i| i.to_le_bytes())
+            .collect();
+        assert_eq!(SampleFormat::F32.decode(&f32_bytes), floats);
+        assert_eq!(SampleFormat::I16.decode(&i16_bytes), floats);
+        // A torn trailing sample is dropped, not read as garbage.
+        assert_eq!(SampleFormat::I16.decode(&i16_bytes[..7]).len(), 3);
+    }
 
     fn ramp(frames: usize) -> Vec<f32> {
         (0..frames).flat_map(|i| [i as f32, -(i as f32)]).collect()

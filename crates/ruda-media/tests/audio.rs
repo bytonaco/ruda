@@ -1,7 +1,9 @@
 //! Share audio between two stepped engines: the Sharer's capture and Opus,
 //! datagrams over a pretend link, the Viewer's jitter buffer and mix.
 
-use ruda_media::{FakeBackend, MediaEngine, MediaEvent, ShareSettings};
+use ruda_media::{
+    FakeBackend, FakeFaults, MediaEngine, MediaEvent, ScriptedBackend, ShareSettings,
+};
 use ruda_proto::{DATAGRAM_AUDIO, EndpointId, Preset, ShareId, decode_audio};
 use std::time::Duration;
 
@@ -168,4 +170,60 @@ fn audio_packets_carry_the_capture_clock() {
         .collect();
     assert_eq!(stamps.len(), 10);
     assert!(stamps.windows(2).all(|w| w[1] - w[0] == 10_000));
+}
+
+fn scripted(faults: &FakeFaults) -> MediaEngine<ScriptedBackend> {
+    let mut sharer = MediaEngine::new(ScriptedBackend::new(faults.clone()));
+    sharer.start_share_with(SHARE, &settings(true)).unwrap();
+    sharer.add_viewer(SHARE, VIEWER);
+    sharer
+}
+
+fn drain(sharer: &mut MediaEngine<ScriptedBackend>) -> Vec<MediaEvent> {
+    std::iter::from_fn(|| sharer.poll_event()).collect()
+}
+
+#[test]
+fn a_loopback_error_drops_audio_and_says_so_while_video_goes_on() {
+    let faults = FakeFaults::new();
+    let mut sharer = scripted(&faults);
+    // The test plays the transport: it takes video as it is made, so the
+    // first IDR is not overwritten by a delta.
+    for t in (0..40).step_by(5) {
+        sharer.step(ms(t)).unwrap();
+        assert!(!sharer.outgoing(ms(t)).is_empty() || t > 0);
+    }
+    assert!(sharer.share().unwrap().state().has_audio);
+    drain(&mut sharer);
+
+    faults.fail_audio();
+    sharer.step(40 * MS).unwrap();
+    let events = drain(&mut sharer);
+    assert!(
+        events.contains(&MediaEvent::AudioStopped { share_id: SHARE }),
+        "{events:?}"
+    );
+    // The Share is told it has no audio any more.
+    assert!(!sharer.share().unwrap().state().has_audio);
+    // The toast fires once.
+    sharer.step(45 * MS).unwrap();
+    assert!(!drain(&mut sharer).contains(&MediaEvent::AudioStopped { share_id: SHARE }));
+    // Video carries on; audio does not.
+    let mut video = 0;
+    for t in (50..400).step_by(5) {
+        sharer.step(ms(t)).unwrap();
+        video += sharer.outgoing(ms(t)).len();
+    }
+    assert!(video > 0, "no video after the audio stopped");
+    assert!(sharer.outgoing_audio().is_empty());
+}
+
+#[test]
+fn audio_that_cannot_start_says_so_too() {
+    let faults = FakeFaults::new();
+    faults.fail_audio();
+    let mut sharer = MediaEngine::new(ScriptedBackend::new(faults));
+    sharer.start_share_with(SHARE, &settings(true)).unwrap();
+    assert!(drain(&mut sharer).contains(&MediaEvent::AudioStopped { share_id: SHARE }));
+    assert!(!sharer.share().unwrap().state().has_audio);
 }

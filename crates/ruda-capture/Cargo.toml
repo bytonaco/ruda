@@ -31,6 +31,7 @@ objc2-core-audio-types.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows.workspace = true
+windows-core.workspace = true
 
 [dev-dependencies]
 ruda-capture = { path = ".", features = ["fake"] }

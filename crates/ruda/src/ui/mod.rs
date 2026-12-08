@@ -715,6 +715,13 @@ impl RudaApp {
         })
     }
 
+    /// The "Audio stopped" toast: the Share's audio was lost, video goes on.
+    pub fn audio_toast(&self, cx: &App) -> Option<String> {
+        self.room(cx)
+            .filter(|room| room.audio_stopped)
+            .map(|_| fl!("audio-stopped"))
+    }
+
     pub fn tiles(&self, cx: &App) -> Vec<Tile> {
         let Some(room) = self.room(cx) else {
             return Vec::new();
@@ -1930,6 +1937,17 @@ impl RudaApp {
                     )
             });
         let banner = self.room_banner(cx);
+        let toast = self.audio_toast(cx).map(|text| {
+            div()
+                .id("audio-stopped-toast")
+                .debug_selector(|| "audio-stopped-toast".into())
+                .cursor_pointer()
+                .px_3()
+                .py_1()
+                .text_color(theme::danger())
+                .child(format!("{text} ✕"))
+                .on_click(cx.listener(|this, _, _, cx| this.send(Intent::DismissAudioStopped, cx)))
+        });
         let notice = self.store.read(cx).snapshot().notice.clone();
         let content = if tile_elements.is_empty() {
             div()
@@ -1960,6 +1978,7 @@ impl RudaApp {
             .when_some(banner, |d, banner| {
                 d.child(div().text_color(theme::danger()).child(banner))
             })
+            .when_some(toast, |d, toast| d.child(toast))
             .child(content.when_some(notice, |d, notice| {
                 d.child(div().text_color(theme::danger()).child(notice))
             }))

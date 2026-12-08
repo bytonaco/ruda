@@ -391,3 +391,19 @@ fn a_tile_without_audio_has_no_mute_button(cx: &mut TestAppContext) {
     h.cx.run_until_parked();
     assert!(h.cx.debug_bounds("mute-0").is_none());
 }
+
+#[gpui::test]
+fn a_lost_loopback_toasts_audio_stopped_and_a_click_dismisses_it(cx: &mut TestAppContext) {
+    let mut view = room(true, false, None);
+    view.audio_stopped = true;
+    let mut h = open(cx, view);
+    let toast = h.app.read_with(h.cx, |app, cx| app.audio_toast(cx));
+    assert_eq!(toast.as_deref(), Some("Audio stopped"));
+    // Video is untouched: no error, still sharing.
+    assert!(h.bar().unwrap().error.is_none());
+    h.click("audio-stopped-toast");
+    assert_eq!(h.sent(), [Intent::DismissAudioStopped]);
+
+    let h = open(cx, room(true, false, None));
+    assert_eq!(h.app.read_with(h.cx, |app, cx| app.audio_toast(cx)), None);
+}

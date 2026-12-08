@@ -692,6 +692,11 @@ impl Sim {
         self.peers[peer].faults.fail_decodes(n);
     }
 
+    /// The Peer's audio loopback fails: its Share loses audio, video goes on.
+    pub fn fail_audio(&mut self, peer: PeerIx) {
+        self.peers[peer].faults.fail_audio();
+    }
+
     /// The Peer's graphics device is lost; everything made on it fails
     /// until recreated.
     pub fn lose_device(&mut self, peer: PeerIx) {
@@ -1258,7 +1263,7 @@ fn media_events(peer: &mut Peer) {
             },
             MediaEvent::LtrAck { share_id, frame_id } => ShareEvent::LtrAck { share_id, frame_id },
             MediaEvent::DecodeFailed { .. } => ShareEvent::DecodeFailed,
-            MediaEvent::SharerHint(_) => continue,
+            MediaEvent::SharerHint(_) | MediaEvent::AudioStopped { .. } => continue,
             MediaEvent::ShareFailed { reason, .. } => {
                 peer.share_failure = Some(reason);
                 continue;

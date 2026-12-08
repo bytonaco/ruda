@@ -6,6 +6,7 @@
 //! `WDA_EXCLUDEFROMCAPTURE`. Capture is borderless where Windows allows it
 //! (Windows 11); elsewhere Windows draws its yellow border.
 
+pub mod audio;
 mod d3d;
 mod picking;
 
