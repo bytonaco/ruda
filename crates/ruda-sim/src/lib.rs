@@ -6,7 +6,9 @@
 //! one with `RUDA_SIM_SEED=<seed>`; widen the sweep with `RUDA_SIM_SEEDS=<n>`.
 
 use ruda_media::Tile;
-use ruda_media::{FakeBackend, MediaEngine, MediaEvent, SEND_DEADLINE, SharerHint};
+use ruda_media::{
+    Backend, FakeBackend, MediaEngine, MediaEvent, SEND_DEADLINE, ShareSettings, SharerHint,
+};
 use ruda_proto::{
     Caps, CloseCode, ControlMessage, Delivery, EndpointId, FrameDecoder, Hello, HelloKind, Invite,
     InviteToken, KeyframeReason, PROTO, Preset, Profile, RoomId, Roster, ShareId, ShareState,
@@ -21,6 +23,66 @@ use ruda_transport::{CloseReason, Connection, Path, Transport};
 use std::collections::{BTreeMap, BTreeSet};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::time::Duration;
+
+/// Fake media whose encoder marks and recovers from LTR frames, or not.
+#[derive(Default)]
+struct SimBackend {
+    ltr: bool,
+}
+
+impl Backend for SimBackend {
+    type Capture = <FakeBackend as Backend>::Capture;
+    type Encoder = <FakeBackend as Backend>::Encoder;
+    type Decoder = <FakeBackend as Backend>::Decoder;
+
+    fn capture(&mut self, preset: Preset) -> Result<Self::Capture, ruda_media::Error> {
+        FakeBackend.capture(preset)
+    }
+
+    fn encoder(
+        &mut self,
+        preset: Preset,
+        size: (u32, u32),
+    ) -> Result<Self::Encoder, ruda_media::Error> {
+        self.encoder_with(&ShareSettings::from_preset(preset), size)
+    }
+
+    fn decoder(&mut self) -> Result<Self::Decoder, ruda_media::Error> {
+        FakeBackend.decoder()
+    }
+
+    fn capture_with(
+        &mut self,
+        settings: &ShareSettings,
+    ) -> Result<Self::Capture, ruda_media::Error> {
+        FakeBackend.capture_with(settings)
+    }
+
+    fn encoder_with(
+        &mut self,
+        settings: &ShareSettings,
+        size: (u32, u32),
+    ) -> Result<Self::Encoder, ruda_media::Error> {
+        let encoder = FakeBackend.encoder_with(settings, size)?;
+        Ok(if self.ltr {
+            encoder.with_ltr()
+        } else {
+            encoder
+        })
+    }
+}
+
+/// Which frames the next send to a Viewer drops before the transport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lose {
+    /// The next base-layer delta frame.
+    Base,
+    /// The next enhancement-layer frame.
+    Enhancement,
+    /// Every video frame, IDRs too, until [`Sim::restore_video`]; the
+    /// connection itself stays up.
+    All,
+}
 
 /// Index of a Peer in the simulation, in the order it was added.
 pub type PeerIx = usize;
@@ -114,7 +176,12 @@ struct Peer {
     /// "uses Rudá X.Y · update" notices shown to the Room Owner.
     notices: Vec<String>,
     shares: Shares,
-    media: MediaEngine<FakeBackend>,
+    media: MediaEngine<SimBackend>,
+    /// Frames to drop on their way to a Viewer.
+    lose: BTreeMap<EndpointId, Vec<Lose>>,
+    /// Recovery messages this Peer sent: `KeyframeRequest` and
+    /// `LtrRecovery`, with when.
+    recoveries_sent: Vec<(Duration, ControlMessage)>,
     /// Roster last given to `shares`.
     roster_seen: Vec<EndpointId>,
     /// Members with a working link, as last given to `shares`.
@@ -194,7 +261,9 @@ impl Sim {
             asked: BTreeSet::new(),
             notices: Vec::new(),
             shares: Shares::new(id),
-            media: MediaEngine::new(FakeBackend),
+            media: MediaEngine::new(SimBackend::default()),
+            lose: BTreeMap::new(),
+            recoveries_sent: Vec::new(),
             roster_seen: Vec::new(),
             members_seen: Vec::new(),
             watched: BTreeSet::new(),
@@ -471,6 +540,41 @@ impl Sim {
         self.flush(viewer);
     }
 
+    /// Whether the Peer's next Share has an encoder with LTR and acks.
+    pub fn set_ltr(&mut self, peer: PeerIx, on: bool) {
+        self.peers[peer].media.backend_mut().ltr = on;
+    }
+
+    /// Drops the next frame of that kind from `sharer` to `viewer`, as if
+    /// the transport lost it.
+    pub fn lose_next(&mut self, sharer: PeerIx, viewer: PeerIx, what: Lose) {
+        let to = self.peers[viewer].id;
+        self.peers[sharer].lose.entry(to).or_default().push(what);
+    }
+
+    /// Delivers video from `sharer` to `viewer` again after
+    /// [`Lose::All`].
+    pub fn restore_video(&mut self, sharer: PeerIx, viewer: PeerIx) {
+        let to = self.peers[viewer].id;
+        if let Some(queue) = self.peers[sharer].lose.get_mut(&to) {
+            queue.retain(|l| *l != Lose::All);
+        }
+    }
+
+    /// `KeyframeRequest` and `LtrRecovery` messages the Peer sent, with
+    /// when.
+    pub fn recoveries_sent(&self, peer: PeerIx) -> &[(Duration, ControlMessage)] {
+        &self.peers[peer].recoveries_sent
+    }
+
+    /// LTR-P frames the Peer's Share encoded.
+    pub fn ltr_recoveries(&self, sharer: PeerIx) -> u64 {
+        self.peers[sharer]
+            .media
+            .share()
+            .map_or(0, |h| h.ltr_recoveries())
+    }
+
     pub fn request_keyframe(&mut self, viewer: PeerIx, share: ShareId, reason: KeyframeReason) {
         self.peers[viewer]
             .shares
@@ -613,6 +717,9 @@ impl Sim {
             peer.keyframe_times.push(now);
         }
         for (to, out) in peer.media.outgoing(now) {
+            if lost(&mut peer.lose, to, &out.bytes) {
+                continue;
+            }
             if let Some(link) = peer.links.get_mut(&to)
                 && link
                     .conn
@@ -625,6 +732,11 @@ impl Sim {
         for (to, link) in &peer.links {
             peer.media.link_stats(now, *to, link.conn.stats());
         }
+        for &share in &peer.watched {
+            let expect = peer.shares.expects_frames(share);
+            peer.media.expect_frames(share, expect, now);
+        }
+        peer.media.tick(now);
         media_events(peer);
         let sharers: BTreeMap<ShareId, EndpointId> = peer
             .shares
@@ -850,6 +962,12 @@ impl Sim {
                     Err(_) => self.disconnected(ix, to, CloseReason::Lost, now),
                 },
                 Command::Send { to, msg } => {
+                    if matches!(
+                        msg,
+                        ControlMessage::KeyframeRequest { .. } | ControlMessage::LtrRecovery { .. }
+                    ) {
+                        peer.recoveries_sent.push((now, msg.clone()));
+                    }
                     if let Some(link) = peer.links.get_mut(&to) {
                         // A closed link drops the message, as a real one would.
                         let _ = link.conn.send_control(&encode_frame(&msg));
@@ -896,6 +1014,34 @@ fn link_up(peer: &Peer, to: EndpointId) -> bool {
     }
 }
 
+/// Whether to drop this frame to `to`, by the queued losses.
+fn lost(lose: &mut BTreeMap<EndpointId, Vec<Lose>>, to: EndpointId, bytes: &[u8]) -> bool {
+    let Some(queue) = lose.get_mut(&to) else {
+        return false;
+    };
+    let Ok((h, _)) = ruda_proto::decode_video_frame(bytes) else {
+        return false;
+    };
+    if queue.contains(&Lose::All) {
+        return true;
+    }
+    if h.is_keyframe() || h.is_probe() {
+        return false;
+    }
+    let kind = if h.layer == 0 {
+        Lose::Base
+    } else {
+        Lose::Enhancement
+    };
+    match queue.iter().position(|l| *l == kind) {
+        Some(i) => {
+            queue.remove(i);
+            true
+        }
+        None => false,
+    }
+}
+
 /// Runs a Room media command, then hands media's events back to the Room.
 fn apply_media(peer: &mut Peer, cmd: MediaCommand, now: Duration) {
     let media = &mut peer.media;
@@ -909,6 +1055,12 @@ fn apply_media(peer: &mut Peer, cmd: MediaCommand, now: Duration) {
         MediaCommand::RemoveViewer { share_id, viewer } => media.remove_viewer(share_id, viewer),
         MediaCommand::KeyframeRequest { share_id, .. } => media.keyframe_request(share_id),
         MediaCommand::Stalled { share_id } => media.stalled(share_id, now),
+        MediaCommand::LtrRecovery { share_id } => media.ltr_recovery(share_id),
+        MediaCommand::LtrAck {
+            share_id,
+            viewer,
+            frame_id,
+        } => media.ltr_ack(share_id, viewer, frame_id),
     }
     media_events(peer);
 }
@@ -931,6 +1083,14 @@ fn media_events(peer: &mut Peer) {
                 viewer,
                 delivery,
             },
+            MediaEvent::LtrRecovery {
+                share_id,
+                last_good_frame_id,
+            } => ShareEvent::LtrRecovery {
+                share_id,
+                last_good_frame_id,
+            },
+            MediaEvent::LtrAck { share_id, frame_id } => ShareEvent::LtrAck { share_id, frame_id },
             MediaEvent::SharerHint(_) => continue,
         });
     }

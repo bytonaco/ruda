@@ -321,6 +321,11 @@ impl<B: Backend> MediaEngine<B> {
         engine
     }
 
+    /// The backend new Shares and decodes come from.
+    pub fn backend_mut(&mut self) -> &mut B {
+        &mut self.backend
+    }
+
     /// Calls `notify` on the encode thread after each encoded frame, so the
     /// driver can send it at once. Threaded engines only.
     pub fn on_encoded(&mut self, notify: Notify) {

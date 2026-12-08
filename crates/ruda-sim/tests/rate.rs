@@ -62,13 +62,18 @@ fn a_bandwidth_capped_viewer_sets_the_share_bitrate_and_keeps_its_fps() {
                 "{rate}"
             );
 
-            // Only quality dropped: both Viewers still show 30 fps.
+            // Only quality dropped: both Viewers still show about 30 fps.
+            // On the capped link an enhancement frame often lands after the
+            // next base frame; it is dropped rather than shown back in time.
             let before = [fast, slow].map(|v| sim.shown(v, share).len());
             sim.run_for(5 * SECOND);
             for (v, n) in [fast, slow].into_iter().zip(before) {
-                let fps = (sim.shown(v, share).len() - n) / 5;
-                assert!(fps >= 28, "Viewer {v} shows {fps} fps");
+                let shown = &sim.shown(v, share)[n..];
+                let fps = shown.len() / 5;
+                assert!(fps >= 25, "Viewer {v} shows {fps} fps");
+                assert!(shown.windows(2).all(|w| w[0] < w[1]), "{shown:?}");
             }
+            assert!(sim.recoveries_sent(slow).is_empty());
             let (_, state) = sim.shares_seen(slow)[0];
             assert_eq!(state.fps, 30);
             assert_eq!(sim.decode_errors(slow), 0);
