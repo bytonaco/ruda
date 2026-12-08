@@ -6,7 +6,9 @@ use std::time::Duration;
 
 /// Gap between update checks (after the one at launch).
 pub const CHECK_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
-/// How often a switched-off or finished scheduler looks again.
+/// How often the sleeping checker wakes to re-read the toggle and clock.
+/// Not an extra check: it only lets "off" and the 6 h due time take effect
+/// without waking a parked thread.
 pub const RECHECK: Duration = Duration::from_secs(60);
 
 /// What the background checker does next.
