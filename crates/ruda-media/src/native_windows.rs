@@ -1,7 +1,8 @@
-//! Windows media: Windows.Graphics.Capture of the primary monitor and
+//! Windows media: Windows.Graphics.Capture of a monitor or window and
 //! Media Foundation hardware H.264, sized by the Quality Preset.
 
 use crate::{Backend, Error, ShareSettings, encode_config};
+use ruda_capture::Source;
 use ruda_capture::windows::ScreenCapture;
 use ruda_codec::windows::{MfDecoder, MfEncoder, hardware_encode_available};
 use ruda_proto::Preset;
@@ -34,11 +35,20 @@ impl Backend for NativeBackend {
     }
 
     fn capture_with(&mut self, settings: &ShareSettings) -> Result<ScreenCapture, Error> {
+        self.capture_source(settings, None)
+    }
+
+    fn capture_source(
+        &mut self,
+        settings: &ShareSettings,
+        source: Option<&Source>,
+    ) -> Result<ScreenCapture, Error> {
         if !hardware_encode_available() {
             return Err(ruda_codec::Error::NoHardware.into());
         }
-        let config = settings.encode_config(ScreenCapture::main_display_size()?);
-        Ok(ScreenCapture::start_with(
+        let config = settings.encode_config(ScreenCapture::source_size(source)?);
+        Ok(ScreenCapture::start_source(
+            source,
             config.width,
             config.height,
             config.fps,

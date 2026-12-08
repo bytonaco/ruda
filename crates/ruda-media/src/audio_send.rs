@@ -10,7 +10,7 @@ use ruda_capture::audio::{AudioCapture, CHANNELS, PcmChunk, SAMPLE_RATE};
 use ruda_codec::audio::{FRAME_LEN, FRAME_US, OpusEncoderStream};
 use ruda_proto::{AudioPacket, ShareId, encode_audio};
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -48,7 +48,7 @@ pub struct AudioSend {
     capture: Box<dyn AudioCapture>,
     encoder: OpusEncoderStream,
     share_id: ShareId,
-    generation: u32,
+    generation: Arc<AtomicU32>,
     seq: u32,
     pending: Vec<f32>,
     /// Capture time of the first sample in `pending`.
@@ -67,12 +67,17 @@ impl AudioSend {
             capture,
             encoder: OpusEncoderStream::new(bitrate_bps)?,
             share_id,
-            generation,
+            generation: Arc::new(AtomicU32::new(generation)),
             seq: 0,
             pending: Vec::new(),
             pending_ts_us: 0,
             outbox: AudioOutbox::default(),
         })
+    }
+
+    /// The generation stamped on packets; Change Source raises it.
+    pub fn generation_handle(&self) -> Arc<AtomicU32> {
+        self.generation.clone()
     }
 
     pub fn outbox(&self) -> AudioOutbox {
@@ -89,7 +94,7 @@ impl AudioSend {
             self.pending.drain(..FRAME_LEN);
             self.outbox.put(encode_audio(&AudioPacket {
                 share_id: self.share_id,
-                generation: self.generation,
+                generation: self.generation.load(Ordering::Relaxed),
                 seq: self.seq,
                 capture_ts_us: self.pending_ts_us,
                 opus: packet,

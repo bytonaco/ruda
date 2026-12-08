@@ -56,6 +56,30 @@ impl GpuFrame {
     }
 }
 
+/// What a Source is: a whole Display or one window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SourceKind {
+    Display,
+    Window,
+}
+
+/// What a Sharer captures: one Display or one window (never an app or a
+/// region). Plain data: the picker and the grid hand it around, and the
+/// platform capture turns it back into a handle.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Source {
+    pub kind: SourceKind,
+    /// The platform handle: `CGDirectDisplayID` or `CGWindowID` on macOS,
+    /// `HMONITOR` or `HWND` on Windows.
+    pub id: u64,
+    /// The window title, or the Display's name.
+    pub name: String,
+    /// The app that owns a window.
+    pub app: Option<String>,
+    /// Native size in pixels.
+    pub size: (u32, u32),
+}
+
 /// A running capture of one Source.
 pub trait Capture: Send {
     /// Source size in pixels.

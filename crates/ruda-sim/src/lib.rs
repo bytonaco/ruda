@@ -483,6 +483,27 @@ impl Sim {
         self.peers[viewer].media.audio_stats(share)
     }
 
+    /// The Peer changes what its live Share captures, without ending it.
+    pub fn change_source(&mut self, peer: PeerIx, source: ruda_media::Source) {
+        let p = &mut self.peers[peer];
+        if let Some(handle) = p.media.share() {
+            let share_id = handle.state().share_id;
+            p.media
+                .change_source(share_id, &source)
+                .expect("fake capture");
+        }
+        media_events(p);
+        self.flush(peer);
+    }
+
+    /// What `sharer`'s Share captures, as `peer` was told.
+    pub fn source_seen(&self, peer: PeerIx, sharer: PeerIx) -> Option<ruda_proto::ShareSource> {
+        self.peers[peer]
+            .shares
+            .source_of(self.peers[sharer].id)
+            .cloned()
+    }
+
     pub fn stop_share(&mut self, peer: PeerIx) {
         self.peers[peer].shares.handle(ShareEvent::Stop);
         self.flush(peer);
@@ -963,6 +984,11 @@ fn media_events(peer: &mut Peer) {
     while let Some(event) = peer.media.poll_event() {
         peer.shares.handle(match event {
             MediaEvent::ShareState(state) => ShareEvent::MediaState(state),
+            MediaEvent::ShareSource {
+                share_id,
+                generation,
+                source,
+            } => ShareEvent::MediaSource(ruda_media::share_source(share_id, generation, &source)),
             MediaEvent::KeyframeNeeded { share_id, reason } => {
                 ShareEvent::RequestKeyframe { share_id, reason }
             }
