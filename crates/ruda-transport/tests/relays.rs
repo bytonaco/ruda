@@ -49,7 +49,10 @@ fn the_portmapper_toggle_maps_to_the_endpoint_config() {
         ..Settings::default()
     };
     assert!(format!("{:?}", off.portmapper_config()).contains("Disabled"));
-    assert!(matches!(off.portmapper_config(), PortmapperConfig::Disabled));
+    assert!(matches!(
+        off.portmapper_config(),
+        PortmapperConfig::Disabled
+    ));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

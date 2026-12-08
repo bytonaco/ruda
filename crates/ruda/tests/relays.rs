@@ -5,8 +5,8 @@
 use ruda::session::Session;
 use ruda::state::{Intent, JoinOutcome, Phase};
 use ruda_proto::{EndpointId, Invite};
-use ruda_transport::mem::{LinkConfig, MemEndpoint, MemNetwork};
 use ruda_transport::Path;
+use ruda_transport::mem::{LinkConfig, MemEndpoint, MemNetwork};
 use std::time::Duration;
 
 const ANA: EndpointId = EndpointId([1; 32]);
@@ -152,8 +152,7 @@ fn an_unreachable_own_relay_is_in_the_snapshot_until_it_comes_back() {
 fn a_join_that_cannot_dial_fails_after_15_seconds_as_cant_reach_this_room() {
     let mut w = world();
     let now = w.now();
-    w.ana
-        .handle(now, Intent::CreateRoom { name: "Ana".into() });
+    w.ana.handle(now, Intent::CreateRoom { name: "Ana".into() });
     let invite = Invite::parse(&w.ana.snapshot().invite().unwrap()).unwrap();
     // The dial takes a minute to land: as with a dead Invite Relay and no
     // address lookup answer.

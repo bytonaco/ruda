@@ -327,20 +327,17 @@ async fn drive(
 ) {
     let (conn, dialer) = match dial {
         Dial::Ready(conn) => (conn, false),
-        Dial::Connect(addr, timeout) => match tokio::time::timeout(
-            timeout,
-            ep.connect(addr, ALPN),
-        )
-        .await
-        {
-            Ok(Ok(conn)) => (conn, true),
-            Ok(Err(_)) | Err(_) => {
-                let mut s = lock(&shared);
-                s.closed.get_or_insert(CloseReason::Lost);
-                s.control_done = true;
-                return;
+        Dial::Connect(addr, timeout) => {
+            match tokio::time::timeout(timeout, ep.connect(addr, ALPN)).await {
+                Ok(Ok(conn)) => (conn, true),
+                Ok(Err(_)) | Err(_) => {
+                    let mut s = lock(&shared);
+                    s.closed.get_or_insert(CloseReason::Lost);
+                    s.control_done = true;
+                    return;
+                }
             }
-        },
+        }
     };
     conn_tx.send_replace(Some(conn.clone()));
     if lock(&shared).remote_relay_url.is_empty()

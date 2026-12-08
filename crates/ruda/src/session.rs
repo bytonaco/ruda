@@ -325,7 +325,11 @@ impl<T: Transport, B: Backend> Session<T, B> {
         }
         view.hint = self.media.engine.hint();
         let relayed = self.relayed_peers();
-        view.relayed = view.member_ids.iter().map(|id| relayed.contains(id)).collect();
+        view.relayed = view
+            .member_ids
+            .iter()
+            .map(|id| relayed.contains(id))
+            .collect();
         view
     }
 
@@ -1158,7 +1162,8 @@ impl<T: Transport, B: Backend> Session<T, B> {
         else {
             return;
         };
-        if *joiner.state() != JoinState::Knocking || now.saturating_sub(*started) < JOIN_DIAL_TIMEOUT
+        if *joiner.state() != JoinState::Knocking
+            || now.saturating_sub(*started) < JOIN_DIAL_TIMEOUT
         {
             return;
         }

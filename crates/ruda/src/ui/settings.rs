@@ -1,5 +1,6 @@
 //! The settings window. For now it holds the Profile section.
 
+use super::field::TextField;
 use super::language;
 use super::profile_form::ProfileForm;
 use super::{Kind, RudaApp, button, card, muted, title};
@@ -14,6 +15,12 @@ pub struct SettingsView {
     app: Entity<RudaApp>,
     form: Entity<ProfileForm>,
     saved: bool,
+    /// Own Relay URLs, one or more, separated by spaces.
+    relays: Entity<TextField>,
+    /// The Relay entry that was refused, until the next save.
+    relay_error: Option<String>,
+    /// Relays or the portmapper changed; they apply after a restart.
+    restart_note: bool,
     _ticker: gpui::Task<()>,
     /// The window title now shown, so a language change retitles it.
     window_title: String,
@@ -41,10 +48,16 @@ impl SettingsView {
                 }
             }
         });
+        let text = app.read(cx).connection().relays_text();
+        let relays =
+            cx.new(|cx| TextField::localized(text, || fl!("settings-relays-placeholder"), cx));
         SettingsView {
             app,
             form,
             saved: false,
+            relays,
+            relay_error: None,
+            restart_note: false,
             _ticker: ticker,
             window_title: String::new(),
         }
@@ -63,6 +76,35 @@ impl SettingsView {
         self.app
             .update(cx, |app, cx| app.save_profile(name, avatar, cx));
         self.saved = true;
+        cx.notify();
+    }
+
+    /// Saves the own Relays in the field and the portmapper choice. A bad
+    /// URL is named and nothing changes.
+    pub fn save_relays(&mut self, cx: &mut Context<Self>) {
+        let text = self.relays.read(cx).text().to_string();
+        let portmapper = self.app.read(cx).connection().portmapper;
+        let result = self
+            .app
+            .update(cx, |app, cx| app.set_connection(&text, portmapper, cx));
+        match result {
+            Ok(()) => {
+                self.relay_error = None;
+                self.restart_note = true;
+            }
+            Err(e) => self.relay_error = Some(e.0),
+        }
+        cx.notify();
+    }
+
+    /// Turns the portmapper on or off.
+    pub fn toggle_portmapper(&mut self, cx: &mut Context<Self>) {
+        let text = self.app.read(cx).connection().relays_text();
+        let on = !self.app.read(cx).connection().portmapper;
+        let result = self
+            .app
+            .update(cx, |app, cx| app.set_connection(&text, on, cx));
+        self.restart_note = result.is_ok();
         cx.notify();
     }
 
@@ -95,6 +137,7 @@ impl Render for SettingsView {
         let auto_update = self.auto_update(cx);
         let level = self.app.read(cx).log_level();
         let readout = self.app.read(cx).glass_to_glass(cx);
+        let portmapper = self.app.read(cx).connection().portmapper;
         let levels = LogLevel::ALL.map(|l| {
             let id = format!("log-level-{}", l.as_str());
             let selector = id.clone();
@@ -200,6 +243,56 @@ impl Render for SettingsView {
                 card()
                     .mt_3()
                     .child(title(fl!("settings-advanced")))
+                    .child(muted(fl!("settings-relays")))
+                    .child(muted(fl!("settings-relays-help")))
+                    .child(self.relays.clone())
+                    .when_some(self.relay_error.clone(), |d, url| {
+                        d.child(
+                            div()
+                                .text_color(theme::danger())
+                                .child(fl!("settings-relays-invalid", url = url.as_str())),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .when(self.restart_note, |d| {
+                                d.child(muted(fl!("settings-restart-note")))
+                            })
+                            .child(
+                                button("save-relays", fl!("settings-save"), Kind::Ghost)
+                                    .debug_selector(|| "save-relays".into())
+                                    .on_click(cx.listener(|this, _, _, cx| this.save_relays(cx))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(muted(fl!("settings-portmapper")))
+                            .child(
+                                button(
+                                    "toggle-portmapper",
+                                    if portmapper {
+                                        fl!("settings-on")
+                                    } else {
+                                        fl!("settings-off")
+                                    },
+                                    if portmapper {
+                                        Kind::Primary
+                                    } else {
+                                        Kind::Ghost
+                                    },
+                                )
+                                .debug_selector(|| "toggle-portmapper".into())
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_portmapper(cx))),
+                            ),
+                    )
                     .child(muted(fl!("settings-log-level")))
                     .child(div().flex().gap_1().children(levels))
                     .child(muted(fl!("diagnostics-no-telemetry")))
