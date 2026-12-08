@@ -111,6 +111,21 @@ unsafe extern "C" {
     ) -> OSStatus;
 }
 
+#[link(name = "CoreFoundation", kind = "framework")]
+unsafe extern "C" {
+    static kCFTypeArrayCallBacks: c_void;
+    fn CFArrayCreate(
+        alloc: CFTypeRef,
+        values: *const CFTypeRef,
+        count: isize,
+        callbacks: *const c_void,
+    ) -> CFTypeRef;
+    fn CFNumberGetValue(n: CFTypeRef, ty: isize, out: *mut c_void) -> u8;
+}
+
+/// `kCFNumberSInt64Type`.
+const CF_SINT64: isize = 4;
+
 #[link(name = "CoreVideo", kind = "framework")]
 unsafe extern "C" {
     static kCVImageBufferYCbCrMatrix_ITU_R_601_4: CFStringRef;
@@ -131,6 +146,10 @@ unsafe extern "C" {
     static kVTCompressionPropertyKey_BaseLayerBitRateFraction: CFStringRef;
     static kVTCompressionPropertyKey_YCbCrMatrix: CFStringRef;
     static kVTEncodeFrameOptionKey_ForceKeyFrame: CFStringRef;
+    static kVTCompressionPropertyKey_EnableLTR: CFStringRef;
+    static kVTEncodeFrameOptionKey_AcknowledgedLTRTokens: CFStringRef;
+    static kVTEncodeFrameOptionKey_ForceLTRRefresh: CFStringRef;
+    static kVTSampleAttachmentKey_RequireLTRAcknowledgementToken: CFStringRef;
     static kVTProfileLevel_H264_ConstrainedHigh_AutoLevel: CFStringRef;
     static kVTDecompressionPropertyKey_RealTime: CFStringRef;
 
@@ -194,7 +213,11 @@ struct Meta {
     capture_ts_us: u64,
 }
 
-struct Sink(Mutex<mpsc::Sender<Result<EncodedFrame, Error>>>);
+/// An encoded frame, and the LTR token VideoToolbox gave it if it is an
+/// LTR frame.
+type Encoded = Result<(EncodedFrame, Option<i64>), Error>;
+
+struct Sink(Mutex<mpsc::Sender<Encoded>>);
 
 extern "C" fn on_encoded(
     refcon: *mut c_void,
@@ -213,12 +236,7 @@ extern "C" fn on_encoded(
     let _ = sink.0.lock().unwrap_or_else(|e| e.into_inner()).send(out);
 }
 
-fn encoded(
-    meta: Option<Box<Meta>>,
-    status: OSStatus,
-    info: u32,
-    sbuf: *mut c_void,
-) -> Result<EncodedFrame, Error> {
+fn encoded(meta: Option<Box<Meta>>, status: OSStatus, info: u32, sbuf: *mut c_void) -> Encoded {
     if status != 0 {
         return Err(backend("encode", status));
     }
@@ -229,6 +247,7 @@ fn encoded(
     // SAFETY: a valid sample buffer for the duration of the callback.
     unsafe {
         let (keyframe, droppable) = sync_flags(sbuf);
+        let token = ltr_token(sbuf);
         let bb = CMSampleBufferGetDataBuffer(sbuf);
         let len = CMBlockBufferGetDataLength(bb);
         let mut au = vec![0u8; len];
@@ -241,13 +260,38 @@ fn encoded(
         } else {
             au
         };
-        Ok(EncodedFrame {
+        let frame = EncodedFrame {
             frame_id: meta.frame_id,
             capture_ts_us: meta.capture_ts_us,
             layer: u8::from(droppable && !keyframe),
             keyframe,
+            ltr_mark: token.is_some(),
             data,
-        })
+            ..Default::default()
+        };
+        Ok((frame, token))
+    }
+}
+
+/// The token a Viewer must ack before an LTR-P frame may refer to this
+/// one; `None` if it is no LTR frame.
+///
+/// # Safety
+/// `sbuf` is a valid sample buffer.
+unsafe fn ltr_token(sbuf: *mut c_void) -> Option<i64> {
+    // SAFETY: per the caller; attachments are borrowed.
+    unsafe {
+        let atts = CMSampleBufferGetSampleAttachmentsArray(sbuf, 0);
+        if atts.is_null() || cf::CFArrayGetCount(atts) == 0 {
+            return None;
+        }
+        let d = cf::CFArrayGetValueAtIndex(atts, 0);
+        let n = cf::CFDictionaryGetValue(d, kVTSampleAttachmentKey_RequireLTRAcknowledgementToken);
+        if n.is_null() {
+            return None;
+        }
+        let mut token = 0i64;
+        (CFNumberGetValue(n, CF_SINT64, (&raw mut token).cast()) != 0).then_some(token)
     }
 }
 
@@ -309,8 +353,18 @@ unsafe fn parameter_sets(sbuf: *mut c_void) -> Result<ParameterSets, Error> {
 pub struct VtEncoder {
     session: *mut c_void,
     sink: *mut Sink,
-    results: mpsc::Receiver<Result<EncodedFrame, Error>>,
+    results: mpsc::Receiver<Encoded>,
     config: EncodeConfig,
+    /// The session took `EnableLTR`.
+    ltr: bool,
+    /// LTR frames since the last IDR: (frame id, token).
+    ltr_tokens: Vec<(u64, i64)>,
+    /// Acked tokens not yet passed to VideoToolbox.
+    acks: Vec<i64>,
+    /// Some LTR frame was acked since the last IDR.
+    acked: bool,
+    /// The next frame is an LTR-P frame.
+    refresh: bool,
 }
 
 // SAFETY: the session is used from one thread at a time; VideoToolbox
@@ -356,11 +410,16 @@ impl VtEncoder {
                     backend("VTCompressionSessionCreate", st)
                 });
             }
-            let enc = VtEncoder {
+            let mut enc = VtEncoder {
                 session,
                 sink,
                 results,
                 config,
+                ltr: false,
+                ltr_tokens: Vec::new(),
+                acks: Vec::new(),
+                acked: false,
+                refresh: false,
             };
             let bitrate = cf::num_i32(config.bitrate_bps as i32);
             let fps = cf::num_i32(config.fps as i32);
@@ -400,8 +459,41 @@ impl VtEncoder {
             if let Some(st) = failed {
                 return Err(backend("configure encoder", st));
             }
+            // LTR with acks where the hardware has it; else loss recovers
+            // with an IDR.
+            enc.ltr =
+                VTSessionSetProperty(session, kVTCompressionPropertyKey_EnableLTR, cf::yes()) == 0;
             VTCompressionSessionPrepareToEncodeFrames(session);
             Ok(enc)
+        }
+    }
+}
+
+impl VtEncoder {
+    /// Acked LTR tokens as a CFArray of numbers for the next frame's
+    /// options, or null if there are none.
+    fn take_acks(&mut self) -> CFTypeRef {
+        if self.acks.is_empty() {
+            return ptr::null();
+        }
+        let nums: Vec<CFTypeRef> = self
+            .acks
+            .drain(..)
+            .map(|t| {
+                // SAFETY: a plain number from an i64 we own.
+                unsafe { cf::CFNumberCreate(ptr::null(), CF_SINT64, (&raw const t).cast()) }
+            })
+            .collect();
+        // SAFETY: the array retains each number, which we then release.
+        unsafe {
+            let array = CFArrayCreate(
+                ptr::null(),
+                nums.as_ptr(),
+                nums.len() as isize,
+                (&raw const kCFTypeArrayCallBacks).cast(),
+            );
+            cf::release(&nums);
+            array
         }
     }
 }
@@ -417,11 +509,25 @@ impl Encoder for VtEncoder {
         else {
             return Err(Error::Backend("not a native frame".into()));
         };
-        let props = if keyframe {
-            // SAFETY: a process-wide constant key.
-            cf::dict(&[(unsafe { kVTEncodeFrameOptionKey_ForceKeyFrame }, cf::yes())])
-        } else {
+        let refresh = !keyframe && std::mem::take(&mut self.refresh);
+        let acks = self.take_acks();
+        let mut options = Vec::new();
+        // SAFETY: process-wide constant keys.
+        unsafe {
+            if keyframe {
+                options.push((kVTEncodeFrameOptionKey_ForceKeyFrame, cf::yes()));
+            }
+            if refresh {
+                options.push((kVTEncodeFrameOptionKey_ForceLTRRefresh, cf::yes()));
+            }
+            if !acks.is_null() {
+                options.push((kVTEncodeFrameOptionKey_AcknowledgedLTRTokens, acks));
+            }
+        }
+        let props = if options.is_empty() {
             ptr::null()
+        } else {
+            cf::dict(&options)
         };
         let meta = Box::into_raw(Box::new(Meta {
             frame_id,
@@ -440,15 +546,42 @@ impl Encoder for VtEncoder {
                 ptr::null_mut(),
             )
         };
-        cf::release(&[props]);
+        cf::release(&[props, acks]);
         if st != 0 {
             // SAFETY: VideoToolbox refused the frame and will not call back.
             drop(unsafe { Box::from_raw(meta) });
             return Err(backend("VTCompressionSessionEncodeFrame", st));
         }
-        self.results
+        let (mut out, token) = self
+            .results
             .recv_timeout(ENCODE_TIMEOUT)
-            .map_err(|_| Error::Backend("encoder stalled".into()))?
+            .map_err(|_| Error::Backend("encoder stalled".into()))??;
+        if out.keyframe {
+            // An IDR drops every long-term reference.
+            self.ltr_tokens.clear();
+            self.acked = false;
+        }
+        out.refs_ltr = refresh && !out.keyframe;
+        if let Some(token) = token {
+            self.ltr_tokens.push((out.frame_id, token));
+        }
+        Ok(out)
+    }
+
+    fn ltr(&self) -> bool {
+        self.ltr
+    }
+
+    fn ack_ltr(&mut self, frame_id: u64) {
+        if let Some((_, token)) = self.ltr_tokens.iter().find(|(id, _)| *id == frame_id) {
+            self.acks.push(*token);
+            self.acked = true;
+        }
+    }
+
+    fn refresh_ltr(&mut self) -> bool {
+        self.refresh = self.ltr && self.acked;
+        self.refresh
     }
 
     /// The session is opened with two layers or not at all.

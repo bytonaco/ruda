@@ -10,8 +10,8 @@
 use crate::audio_out::{AudioOutput, SharedMixer};
 use crate::audio_send::{AudioOutbox, AudioSend, AudioThread};
 use crate::share::{Clock, Factory, Notify, Share, ShareHandle, ShareThreads};
-use crate::viewer::{Outgoing, ReceiverThread, ShareReceiver, ViewerSender, Wake};
-use crate::{AudioMixer, Error, ShareSettings, Slot, StallWatch, Tile, audio_bitrate};
+use crate::viewer::{Outgoing, ReceiveOutcome, ReceiverThread, ShareReceiver, ViewerSender, Wake};
+use crate::{AudioMixer, Error, ShareSettings, Slot, StallRecovery, StallWatch, Tile, audio_bitrate};
 use crate::{LayerSelector, PathSample, RateController, SharerHint};
 use ruda_capture::audio::AudioCapture;
 #[cfg(feature = "fake")]
@@ -113,12 +113,14 @@ pub struct FakeBackend;
 #[derive(Clone, Default)]
 pub struct ScriptedBackend {
     faults: FakeFaults,
+    /// Its encoders mark LTR frames and recover from acked ones.
+    pub ltr: bool,
 }
 
 #[cfg(feature = "fake")]
 impl ScriptedBackend {
     pub fn new(faults: FakeFaults) -> Self {
-        ScriptedBackend { faults }
+        ScriptedBackend { faults, ltr: false }
     }
 }
 
@@ -137,10 +139,7 @@ impl Backend for ScriptedBackend {
 
     /// Frames are padded to the preset's bitrate, so links feel it.
     fn encoder(&mut self, preset: Preset, size: (u32, u32)) -> Result<Self::Encoder, Error> {
-        Ok(ruda_codec::fake::FakeEncoder::with_faults(
-            Some(crate::encode_config(preset, size)),
-            self.faults.clone(),
-        ))
+        self.encoder_with(&ShareSettings::from_preset(preset), size)
     }
 
     fn decoder(&mut self) -> Result<Self::Decoder, Error> {
@@ -165,10 +164,15 @@ impl Backend for ScriptedBackend {
         settings: &ShareSettings,
         size: (u32, u32),
     ) -> Result<Self::Encoder, Error> {
-        Ok(ruda_codec::fake::FakeEncoder::with_faults(
+        let encoder = ruda_codec::fake::FakeEncoder::with_faults(
             Some(settings.encode_config(size)),
             self.faults.clone(),
-        ))
+        );
+        Ok(if self.ltr {
+            encoder.with_ltr()
+        } else {
+            encoder
+        })
     }
 
     fn capture_source(
@@ -373,6 +377,41 @@ pub enum MediaEvent {
     /// failing past the recovery budget. The Room is told it ended in a
     /// `ShareState` event too.
     ShareFailed { share_id: ShareId, reason: String },
+    /// A watched Share lost a base frame: ask its Sharer for an LTR-P
+    /// frame (`LtrRecovery`).
+    LtrRecovery {
+        share_id: ShareId,
+        last_good_frame_id: u64,
+    },
+    /// A watched Share's LTR frame decoded: ack it to the Sharer.
+    LtrAck { share_id: ShareId, frame_id: u64 },
+}
+
+impl MediaEvent {
+    /// What a receive outcome asks of the Room, in order.
+    fn from_outcome(share_id: ShareId, out: ReceiveOutcome) -> Vec<MediaEvent> {
+        let mut events = Vec::new();
+        if let Some(frame_id) = out.ltr_ack {
+            events.push(MediaEvent::LtrAck { share_id, frame_id });
+        }
+        if let Some(last_good_frame_id) = out.ltr_recovery {
+            events.push(MediaEvent::LtrRecovery {
+                share_id,
+                last_good_frame_id,
+            });
+        }
+        if let Some(reason) = out.keyframe_needed {
+            events.push(MediaEvent::KeyframeNeeded { share_id, reason });
+        }
+        events
+    }
+}
+
+/// The stall rule of one watched Share, with the display puts it has seen.
+#[derive(Default)]
+struct Stall {
+    rule: StallRecovery,
+    puts: u64,
 }
 
 /// Probe frame ids: apart from every id the encoder gives out.
@@ -443,6 +482,8 @@ pub struct MediaEngine<B: Backend> {
     receivers: BTreeMap<ShareId, Decode<B::Decoder>>,
     /// Stall UI per watched Share.
     stalls: BTreeMap<ShareId, StallWatch>,
+    /// Stall IDR rule per watched Share.
+    stall_idr: BTreeMap<ShareId, Stall>,
     /// Bitrate policy of the local Share.
     rate: Option<RateController>,
     /// Settings and Source of the local Share, kept for a Change Source.
@@ -484,6 +525,7 @@ impl<B: Backend> MediaEngine<B> {
             senders: BTreeMap::new(),
             receivers: BTreeMap::new(),
             stalls: BTreeMap::new(),
+            stall_idr: BTreeMap::new(),
             rate: None,
             live: None,
             layers: None,
@@ -516,6 +558,11 @@ impl<B: Backend> MediaEngine<B> {
         engine
     }
 
+    /// The backend new Shares and decodes come from.
+    pub fn backend_mut(&mut self) -> &mut B {
+        &mut self.backend
+    }
+
     /// Calls `notify` on the encode thread after each encoded frame, so the
     /// driver can send it at once. Threaded engines only.
     pub fn on_encoded(&mut self, notify: Notify) {
@@ -543,13 +590,10 @@ impl<B: Backend> MediaEngine<B> {
             }
         }
         for (share_id, decode) in &self.receivers {
-            if let Decode::Thread(t) = decode
-                && let Some(reason) = t.poll_keyframe_needed()
-            {
-                self.events.push_back(MediaEvent::KeyframeNeeded {
-                    share_id: *share_id,
-                    reason,
-                });
+            if let Decode::Thread(t) = decode {
+                while let Some(out) = t.poll_outcome() {
+                    self.events.extend(MediaEvent::from_outcome(*share_id, out));
+                }
             }
         }
         self.events.pop_front()
@@ -865,6 +909,53 @@ impl<B: Backend> MediaEngine<B> {
         }
     }
 
+    /// A Viewer of the local Share lost a base frame and asks for an
+    /// LTR-P frame; an IDR if the encoder has no LTR frame every Viewer
+    /// acked.
+    pub fn ltr_recovery(&mut self, share_id: ShareId) {
+        if let Some(handle) = self.own(share_id) {
+            handle.ltr_recovery();
+        }
+    }
+
+    /// `viewer` decoded the local Share's LTR frame `frame_id`.
+    pub fn ltr_ack(&mut self, share_id: ShareId, viewer: EndpointId, frame_id: u64) {
+        if let Some(handle) = self.own(share_id) {
+            handle.ltr_ack(viewer, frame_id);
+        }
+    }
+
+    /// Whether a watched Share's frames should be arriving: it is live,
+    /// its Sharer's link is up and this Viewer is not paused. Only then
+    /// does a stall ask for an IDR.
+    pub fn expect_frames(&mut self, share_id: ShareId, on: bool, now: Duration) {
+        if let Some(stall) = self.stall_idr.get_mut(&share_id) {
+            stall.rule.expect(now, on);
+        }
+    }
+
+    /// Runs the timers of watched Shares: a Share expected to be live
+    /// with no decodable frame for [`STALL_IDR_AFTER`](crate::STALL_IDR_AFTER)
+    /// asks its Sharer for one `Stall` IDR.
+    pub fn tick(&mut self, now: Duration) {
+        for (share_id, stall) in &mut self.stall_idr {
+            let Some(decode) = self.receivers.get(share_id) else {
+                continue;
+            };
+            let puts = decode.display().stats().puts;
+            if puts > stall.puts {
+                stall.puts = puts;
+                stall.rule.decoded(now);
+            }
+            if stall.rule.poll(now) {
+                self.events.push_back(MediaEvent::KeyframeNeeded {
+                    share_id: *share_id,
+                    reason: KeyframeReason::Stall,
+                });
+            }
+        }
+    }
+
     /// Runs the local Share's capture and encode once, on this thread. A
     /// threaded engine's Share runs by itself.
     pub fn step(&mut self, now: Duration) -> Result<(), Error> {
@@ -1042,6 +1133,7 @@ impl<B: Backend> MediaEngine<B> {
             let decode = self.new_decode(share_id)?;
             self.receivers.insert(share_id, decode);
             self.reports.insert(share_id, Report::default());
+            self.stall_idr.insert(share_id, Stall::default());
         }
         // Subscribing implies audio.
         self.mixer
@@ -1109,6 +1201,7 @@ impl<B: Backend> MediaEngine<B> {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(share_id);
+        self.stall_idr.remove(&share_id);
         self.reports.remove(&share_id);
         if let Some(r) = self.receivers.remove(&share_id) {
             self.past_wait = self.past_wait.max(r.display().stats().max_wait);
@@ -1149,17 +1242,13 @@ impl<B: Backend> MediaEngine<B> {
         }
         match self.receivers.get_mut(&header.share_id) {
             Some(Decode::Inline(receiver)) => {
-                let errors = receiver.decode_errors();
+                let puts = receiver.display().stats().puts;
                 let outcome = receiver.receive(now, bytes);
-                if outcome.keyframe_needed.is_none() && receiver.decode_errors() == errors {
+                if receiver.display().stats().puts > puts {
                     self.stalls.entry(header.share_id).or_default().frame(now);
                 }
-                if let Some(reason) = outcome.keyframe_needed {
-                    self.events.push_back(MediaEvent::KeyframeNeeded {
-                        share_id: header.share_id,
-                        reason,
-                    });
-                }
+                self.events
+                    .extend(MediaEvent::from_outcome(header.share_id, outcome));
             }
             Some(Decode::Thread(thread)) => {
                 // Decoded off-thread: a frame arriving ends the gap.

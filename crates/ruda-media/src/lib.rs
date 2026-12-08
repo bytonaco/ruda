@@ -11,6 +11,7 @@ mod audio_send;
 mod engine;
 mod keyframe;
 mod layers;
+mod loss;
 #[cfg(target_os = "macos")]
 #[path = "native_macos.rs"]
 mod native;
@@ -40,6 +41,7 @@ pub use layers::{
     LayerSelector, PAUSE_AFTER, PAUSE_DELAY, PROBE_ON_TIME, PathSample, RECOVER_AFTER,
     RESUME_AFTER, SharerHint, VERY_WEAK_FOR, WEAK_AFTER,
 };
+pub use loss::{LossRecovery, Recovery, STALL_IDR_AFTER, StallRecovery, Verdict};
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use native::NativeBackend;
 pub use rate::{RateController, preset_floor};

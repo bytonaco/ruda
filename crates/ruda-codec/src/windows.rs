@@ -258,6 +258,32 @@ struct Meta {
     pts: i64,
     frame_id: u64,
     capture_ts_us: u64,
+    /// LTR slot this frame was marked into.
+    ltr_slot: Option<u32>,
+    /// Encoded as an LTR-P frame.
+    refs_ltr: bool,
+}
+
+/// LTR slots the encoder keeps: marked in turn.
+const LTR_SLOTS: u32 = 2;
+/// Frames between LTR marks, counted from each IDR. Even, so marks land
+/// on the base layer.
+const LTR_EVERY: u64 = 16;
+
+/// App-managed LTR on an MFT: which frame sits in each slot, which a
+/// Viewer acked, and what the next frame should do.
+#[derive(Default)]
+struct Ltr {
+    on: bool,
+    /// Frame id held by each slot since the last IDR.
+    slots: [Option<u64>; LTR_SLOTS as usize],
+    /// Slots every Viewer acked.
+    acked: [bool; LTR_SLOTS as usize],
+    next_slot: u32,
+    /// Frames since the last IDR.
+    since_keyframe: u64,
+    /// Use only this slot for the next frame.
+    refresh: Option<u32>,
 }
 
 /// Hardware H.264 encoder MFT in low-latency mode.
@@ -274,6 +300,7 @@ pub struct MfEncoder {
     config: EncodeConfig,
     /// 2 if the MFT took the temporal layer count, else 1.
     layers: u8,
+    ltr: Ltr,
 }
 
 // SAFETY: MF hardware MFTs are free threaded; the encoder is used from
@@ -339,6 +366,16 @@ impl MfEncoder {
             } else {
                 1
             };
+            // LTR with acks where the MFT has it: two slots, trust mode 1
+            // (the app says which acked slot a frame may refer to).
+            let ltr = Ltr {
+                on: set(
+                    &api,
+                    &CODECAPI_AVEncVideoLTRBufferControl,
+                    VARIANT::from((1u32 << 16) | LTR_SLOTS),
+                ),
+                ..Ltr::default()
+            };
             let output = video_type(&MFVideoFormat_H264, &config).map_err(fail("output type"))?;
             output
                 .SetUINT32(&MF_MT_AVG_BITRATE, config.bitrate_bps)
@@ -366,6 +403,7 @@ impl MfEncoder {
                 packetizer: Packetizer::default(),
                 config,
                 layers,
+                ltr,
             };
             encoder.read_sequence_header();
             for message in [
@@ -380,6 +418,40 @@ impl MfEncoder {
             }
             Ok(encoder)
         }
+    }
+
+    /// Sets the LTR controls for the next input: marks it into a slot
+    /// every [`LTR_EVERY`] frames from an IDR, or limits it to the acked
+    /// slot after a refresh. Returns (marked slot, is LTR-P).
+    fn ltr_controls(&mut self, keyframe: bool) -> (Option<u32>, bool) {
+        if !self.ltr.on {
+            return (None, false);
+        }
+        if keyframe {
+            self.ltr.since_keyframe = 0;
+        }
+        let refresh = self.ltr.refresh.take().filter(|_| !keyframe);
+        if let Some(slot) = refresh {
+            // Low bits: the slots it may refer to; high bits: use only them.
+            set(
+                &self.api,
+                &CODECAPI_AVEncVideoUseLTRFrame,
+                VARIANT::from((1u32 << 16) | (1 << slot)),
+            );
+        }
+        let mark = self.ltr.since_keyframe.is_multiple_of(LTR_EVERY) || refresh.is_some();
+        self.ltr.since_keyframe += 1;
+        let slot = mark.then(|| {
+            let slot = self.ltr.next_slot;
+            self.ltr.next_slot = (slot + 1) % LTR_SLOTS;
+            set(
+                &self.api,
+                &CODECAPI_AVEncVideoMarkLTRFrame,
+                VARIANT::from(slot),
+            )
+            .then_some(slot)
+        });
+        (slot.flatten(), refresh.is_some())
     }
 
     /// The SPS and PPS from the output type, for IDRs sent without them.
@@ -477,12 +549,24 @@ impl MfEncoder {
             .pending
             .pop_front()
             .ok_or_else(|| Error::Backend("encoded frame without metadata".into()))?;
+        if packed.keyframe {
+            // An IDR drops every long-term reference.
+            self.ltr.slots = Default::default();
+            self.ltr.acked = Default::default();
+        }
+        if let Some(slot) = meta.ltr_slot {
+            self.ltr.slots[slot as usize] = Some(meta.frame_id);
+            self.ltr.acked[slot as usize] = false;
+        }
         Ok(EncodedFrame {
             frame_id: meta.frame_id,
             capture_ts_us: meta.capture_ts_us,
             layer: packed.layer,
             keyframe: packed.keyframe,
+            ltr_mark: meta.ltr_slot.is_some(),
+            refs_ltr: meta.refs_ltr && !packed.keyframe,
             data: packed.data,
+            ..Default::default()
         })
     }
 }
@@ -513,6 +597,7 @@ impl Encoder for MfEncoder {
         // Sample times must rise even if the pipeline clock repeats.
         let pts = (capture_ts_us as i64 * 10).max(self.last_pts + 1);
         self.last_pts = pts;
+        let (ltr_slot, refs_ltr) = self.ltr_controls(keyframe);
         // SAFETY: the texture outlives the encode, which waits for its
         // output; the sample holds its own reference to it.
         unsafe {
@@ -545,6 +630,8 @@ impl Encoder for MfEncoder {
             pts,
             frame_id,
             capture_ts_us,
+            ltr_slot,
+            refs_ltr,
         });
         loop {
             match self.next_event(deadline)? {
@@ -566,6 +653,25 @@ impl Encoder for MfEncoder {
 
     fn temporal_layers(&self) -> u8 {
         self.layers
+    }
+
+    fn ltr(&self) -> bool {
+        self.ltr.on
+    }
+
+    fn ack_ltr(&mut self, frame_id: u64) {
+        if let Some(i) = self.ltr.slots.iter().position(|s| *s == Some(frame_id)) {
+            self.ltr.acked[i] = true;
+        }
+    }
+
+    fn refresh_ltr(&mut self) -> bool {
+        // The acked slot holding the newest frame.
+        let newest = (0..LTR_SLOTS)
+            .filter(|&i| self.ltr.acked[i as usize])
+            .max_by_key(|&i| self.ltr.slots[i as usize]);
+        self.ltr.refresh = newest.filter(|_| self.ltr.on);
+        self.ltr.refresh.is_some()
     }
 
     /// CBR's mean bitrate, which MF encoders take while streaming.

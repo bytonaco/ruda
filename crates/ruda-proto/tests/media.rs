@@ -106,3 +106,19 @@ fn bad_video_frames_are_rejected() {
     other[0] = 0x01;
     assert_eq!(decode_video_frame(&other), Err(MediaError::NotVideo));
 }
+
+#[test]
+fn base_seq_rides_in_the_high_flag_bits() {
+    let flags = FrameFlags::REFS_LTR.with_base_seq(11);
+    assert_eq!(flags.0, 0b1011_0100);
+    assert_eq!(flags.base_seq(), 11);
+    assert!(flags.contains(FrameFlags::REFS_LTR));
+    // Only four bits: the sequence wraps at 16.
+    assert_eq!(FrameFlags::KEYFRAME.with_base_seq(17).base_seq(), 1);
+    let h = VideoFrameHeader {
+        flags: FrameFlags::LTR_MARK.with_base_seq(3),
+        ..header()
+    };
+    assert!(h.is_ltr_mark() && !h.refs_ltr() && !h.is_keyframe());
+    assert_eq!(h.base_seq(), 3);
+}

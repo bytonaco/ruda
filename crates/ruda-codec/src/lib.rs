@@ -53,13 +53,21 @@ pub struct EncodeConfig {
 }
 
 /// One encoder output. Shared by every Viewer as an `Arc`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EncodedFrame {
     pub frame_id: u64,
     pub capture_ts_us: u64,
     /// Temporal layer: 0 base, 1 enhancement.
     pub layer: u8,
     pub keyframe: bool,
+    /// The encoder keeps this frame as a long-term reference (LTR) until
+    /// the next IDR. A Viewer acks it once decoded.
+    pub ltr_mark: bool,
+    /// An LTR-P frame: it refers only to an acked LTR frame.
+    pub refs_ltr: bool,
+    /// Base-layer frames since the last IDR, mod 16; set by the Share
+    /// pipeline, not the encoder.
+    pub base_seq: u8,
     /// AVCC/HVCC access unit.
     pub data: Vec<u8>,
 }
@@ -81,6 +89,26 @@ pub trait Encoder: Send {
     /// layer, leaving deadline drops as the only relief.
     fn temporal_layers(&self) -> u8 {
         1
+    }
+
+    /// Whether the encoder marks long-term reference frames and can
+    /// recover from an acked one ("LTR with acks"). Without it, loss
+    /// recovers with an IDR.
+    fn ltr(&self) -> bool {
+        false
+    }
+
+    /// Every Viewer has decoded the LTR frame `frame_id`: a recovery may
+    /// refer to it. Acks of frames before the last IDR mean nothing.
+    fn ack_ltr(&mut self, frame_id: u64) {
+        let _ = frame_id;
+    }
+
+    /// Makes the next frame an LTR-P frame that refers only to the newest
+    /// acked LTR frame. `false` if there is none: the caller asks for an
+    /// IDR instead.
+    fn refresh_ltr(&mut self) -> bool {
+        false
     }
 }
 

@@ -32,6 +32,17 @@ pub enum MediaCommand {
     Stalled {
         share_id: ShareId,
     },
+    /// A Viewer of the local Share lost a base frame: an LTR-P frame, or
+    /// an IDR where the encoder has no LTR frame every Viewer acked.
+    LtrRecovery {
+        share_id: ShareId,
+    },
+    /// `viewer` decoded the local Share's LTR frame `frame_id`.
+    LtrAck {
+        share_id: ShareId,
+        viewer: EndpointId,
+        frame_id: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -69,6 +80,16 @@ pub enum ShareEvent {
         share_id: ShareId,
         viewer: EndpointId,
         delivery: Delivery,
+    },
+    /// The local decoder lost a base frame of a watched Share.
+    LtrRecovery {
+        share_id: ShareId,
+        last_good_frame_id: u64,
+    },
+    /// The local decoder decoded an LTR frame of a watched Share.
+    LtrAck {
+        share_id: ShareId,
+        frame_id: u64,
     },
 }
 
@@ -175,6 +196,18 @@ impl Shares {
             .unwrap_or_default()
     }
 
+    /// Whether a watched Share's frames should be arriving: it is live,
+    /// its Sharer's link is up and the Sharer has not paused this
+    /// Member's path. Only then may a stall ask for an IDR.
+    pub fn expects_frames(&self, share_id: ShareId) -> bool {
+        self.sharer_of(share_id).is_some_and(|sharer| {
+            self.is_watching(share_id)
+                && !self.down.contains(&sharer)
+                && self.remote[&sharer].state == ShareStatus::Live
+                && self.delivery(share_id) != Delivery::Paused
+        })
+    }
+
     fn media(&mut self, cmd: MediaCommand) {
         self.commands.push_back(Command::Media(cmd));
     }
@@ -229,11 +262,23 @@ impl Shares {
                 }
             }
             ShareEvent::RequestKeyframe { share_id, reason } => {
-                if self.watching.contains(&share_id)
-                    && let Some(sharer) = self.sharer_of(share_id)
-                {
-                    self.send(sharer, ControlMessage::KeyframeRequest { share_id, reason });
-                }
+                self.send_to_sharer(
+                    share_id,
+                    ControlMessage::KeyframeRequest { share_id, reason },
+                );
+            }
+            ShareEvent::LtrRecovery {
+                share_id,
+                last_good_frame_id,
+            } => self.send_to_sharer(
+                share_id,
+                ControlMessage::LtrRecovery {
+                    share_id,
+                    last_good_frame_id,
+                },
+            ),
+            ShareEvent::LtrAck { share_id, frame_id } => {
+                self.send_to_sharer(share_id, ControlMessage::LtrAck { share_id, frame_id });
             }
             ShareEvent::Delivery {
                 share_id,
@@ -244,6 +289,15 @@ impl Shares {
                     self.send(viewer, ControlMessage::Delivery { share_id, delivery });
                 }
             }
+        }
+    }
+
+    /// Sends `msg` to the Sharer of a watched Share.
+    fn send_to_sharer(&mut self, share_id: ShareId, msg: ControlMessage) {
+        if self.watching.contains(&share_id)
+            && let Some(sharer) = self.sharer_of(share_id)
+        {
+            self.send(sharer, msg);
         }
     }
 
@@ -345,6 +399,20 @@ impl Shares {
                 if self.my_share(share_id).is_some() && self.viewers().contains(&from) =>
             {
                 self.media(MediaCommand::KeyframeRequest { share_id, reason });
+            }
+            ControlMessage::LtrRecovery { share_id, .. }
+                if self.my_share(share_id).is_some() && self.viewers().contains(&from) =>
+            {
+                self.media(MediaCommand::LtrRecovery { share_id });
+            }
+            ControlMessage::LtrAck { share_id, frame_id }
+                if self.my_share(share_id).is_some() && self.viewers().contains(&from) =>
+            {
+                self.media(MediaCommand::LtrAck {
+                    share_id,
+                    viewer: from,
+                    frame_id,
+                });
             }
             ControlMessage::Delivery { share_id, delivery }
                 if self.sharer_of(share_id) == Some(from) =>

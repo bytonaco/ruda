@@ -31,6 +31,8 @@ index.
 | 10    | `Delivery`       | Sharer to one Viewer       |
 | 11    | `ShareSource`    | Sharer to every Member     |
 | 12    | `RelayChanged`   | Member to Room Owner       |
+| 13    | `LtrRecovery`    | Viewer to Sharer           |
+| 14    | `LtrAck`         | Viewer to Sharer           |
 
 `ShareSource { share_id, generation, kind: Display | Window, name }` follows
 the `ShareState` of the same generation, on start and on every Change Source.
@@ -65,9 +67,11 @@ payload. The header begins with `header_len: u16` (counting itself), so a
 reader skips any bytes past the fields it knows. `proto 1.0` writes 40 bytes:
 `header_len`, `share_id u64`, `generation u32`, `frame_id u64`, `layer u8`,
 `flags u8`, `capture_ts_us u64`, `send_ts_us u64`. New fields are appended.
-Flag bits: 0 keyframe, 1 LTR mark, 2 refers to LTR, 3 probe. A probe frame
-is padding a Sharer sends a paused Viewer to measure its path; the Viewer
-reports it in `Feedback` and never decodes it.
+Flag bits: 0 keyframe, 1 LTR mark, 2 refers to LTR, 3 probe, 4–7 base
+sequence. A probe frame is padding a Sharer sends a paused Viewer to measure
+its path; the Viewer reports it in `Feedback` and never decodes it. The base
+sequence counts base-layer frames mod 16 from the last IDR (which is 0); an
+enhancement frame carries the sequence of the base frame it refers to.
 
 ## Temporal layers and Delivery
 
@@ -88,6 +92,31 @@ that Viewer `Delivery` on each change:
 `Weak` returns to `Full` after the estimate holds at 1.2 × floor for 5 s
 (doubling after each relapse). A paused Viewer gets probe bursts and returns
 to base layer with a fresh IDR once probes arrive on time for 5 s.
+
+## Loss and stall recovery
+
+The GOP is infinite: IDRs come on subscribe, after real loss, or after a
+stall, merged to at most one per 500 ms on both sides. A Viewer sees loss
+only as a gap in the base sequence, never as a frame-id gap: over reliable
+streams ids jump whenever the Sharer skips frames, and a `Weak` Viewer gets
+no enhancement frames at all. A path change asks for nothing.
+
+- Enhancement frame whose base frame is missing (or already passed): dropped,
+  nothing asked. Nothing refers to enhancement frames.
+- Base frame after a gap: dropped, and so is every frame after it until an
+  IDR or an LTR-P frame. If the Viewer acked an LTR frame since the last
+  IDR it sends `LtrRecovery { share_id, last_good_frame_id }` (newest frame
+  it decoded); otherwise, or when that went unanswered for 500 ms,
+  `KeyframeRequest { reason: Loss }`.
+- A Viewer acks each decoded LTR-marked frame (flag 1) with
+  `LtrAck { share_id, frame_id }`. The Sharer's encoder may refer to an LTR
+  frame only once every current Viewer acked it, since one encode serves all
+  of them. On `LtrRecovery` it sends an LTR-P frame (flag 2) that refers only
+  to the newest such frame, or an IDR if there is none. An IDR voids every
+  LTR frame and ack before it.
+- A live Share on a link that is up, with the Viewer not `Paused`, that
+  decodes nothing for 1 s sends one `KeyframeRequest { reason: Stall }`,
+  and no other until a frame decodes again.
 
 ## Hello kinds
 

@@ -138,10 +138,9 @@ fn a_decoder_that_keeps_failing_fails_only_its_tile_and_retry_brings_it_back() {
     let faults = FakeFaults::new();
     let mut p = Pair::new(&faults);
     p.run(200 * MS);
-    for _ in 0..4 {
-        faults.fail_decodes(1);
-        p.run(200 * MS);
-    }
+    faults.fail_decodes(1000);
+    p.run(Duration::from_secs(4));
+    faults.fail_decodes(0);
     assert!(p.viewer.decode_failed(SHARE));
     assert!(!p.viewer.decode_failed(OTHER));
     assert!(p.sharer.share().is_some(), "the Sharer is unaffected");

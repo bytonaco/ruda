@@ -372,3 +372,123 @@ fn a_viewer_learns_what_its_path_gets_from_that_sharer_only() {
     s.handle(ShareEvent::Watch(theirs));
     assert_eq!(s.delivery(theirs), Delivery::Full);
 }
+
+/// Watching peer 1's live Share 7, its link up.
+fn watching() -> (Shares, ShareId) {
+    let mut s = room();
+    let theirs = ShareId(7);
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: ControlMessage::ShareState(state(theirs, ShareStatus::Live)),
+    });
+    s.handle(ShareEvent::LinkUp(peer(1)));
+    s.handle(ShareEvent::Watch(theirs));
+    drain(&mut s);
+    (s, theirs)
+}
+
+#[test]
+fn ltr_recovery_and_acks_go_to_the_sharer() {
+    let (mut s, theirs) = watching();
+    s.handle(ShareEvent::LtrAck {
+        share_id: theirs,
+        frame_id: 8,
+    });
+    s.handle(ShareEvent::LtrRecovery {
+        share_id: theirs,
+        last_good_frame_id: 19,
+    });
+    // Not watched: nothing goes out.
+    s.handle(ShareEvent::LtrAck {
+        share_id: ShareId(99),
+        frame_id: 1,
+    });
+    assert_eq!(
+        drain(&mut s),
+        [
+            ControlMessage::LtrAck {
+                share_id: theirs,
+                frame_id: 8
+            },
+            ControlMessage::LtrRecovery {
+                share_id: theirs,
+                last_good_frame_id: 19
+            },
+        ]
+        .map(|msg| Command::Send { to: peer(1), msg })
+    );
+}
+
+#[test]
+fn ltr_messages_from_viewers_reach_media() {
+    let mut s = sharing();
+    let ack = ControlMessage::LtrAck {
+        share_id: MINE,
+        frame_id: 8,
+    };
+    // Not a Viewer yet: ignored.
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: ack.clone(),
+    });
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: ControlMessage::Subscribe { share_id: MINE },
+    });
+    drain(&mut s);
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: ack,
+    });
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: ControlMessage::LtrRecovery {
+            share_id: MINE,
+            last_good_frame_id: 19,
+        },
+    });
+    assert_eq!(
+        drain(&mut s),
+        [
+            media(MediaCommand::LtrAck {
+                share_id: MINE,
+                viewer: peer(1),
+                frame_id: 8
+            }),
+            media(MediaCommand::LtrRecovery { share_id: MINE }),
+        ]
+    );
+}
+
+#[test]
+fn frames_are_expected_only_from_a_live_reachable_unpaused_share() {
+    let (mut s, theirs) = watching();
+    assert!(s.expects_frames(theirs));
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: ControlMessage::Delivery {
+            share_id: theirs,
+            delivery: Delivery::Paused,
+        },
+    });
+    assert!(!s.expects_frames(theirs), "paused Viewer");
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: ControlMessage::Delivery {
+            share_id: theirs,
+            delivery: Delivery::Weak,
+        },
+    });
+    assert!(s.expects_frames(theirs));
+    s.handle(ShareEvent::LinkDown(peer(1)));
+    assert!(!s.expects_frames(theirs), "link down");
+    s.handle(ShareEvent::LinkUp(peer(1)));
+    assert!(s.expects_frames(theirs));
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: ControlMessage::ShareState(state(theirs, ShareStatus::Minimised)),
+    });
+    assert!(!s.expects_frames(theirs), "not live");
+    s.handle(ShareEvent::Unwatch(theirs));
+    assert!(!s.expects_frames(theirs));
+}

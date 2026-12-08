@@ -147,6 +147,22 @@ fn control_vectors() -> Vec<(&'static str, ControlMessage, &'static str)> {
             },
             "15820c817168747470733a2f2f722e6578616d706c65",
         ),
+        (
+            "ltr_recovery",
+            ControlMessage::LtrRecovery {
+                share_id,
+                last_good_frame_id: 9,
+            },
+            "05820d820709",
+        ),
+        (
+            "ltr_ack",
+            ControlMessage::LtrAck {
+                share_id,
+                frame_id: 8,
+            },
+            "05820e820708",
+        ),
     ]
 }
 
@@ -192,6 +208,8 @@ fn control_message_indices_are_frozen() {
             ("profile", 9),
             ("delivery", 10),
             ("relay_changed", 12),
+            ("ltr_recovery", 13),
+            ("ltr_ack", 14),
         ]
     );
 }

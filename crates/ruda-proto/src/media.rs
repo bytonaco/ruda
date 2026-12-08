@@ -40,6 +40,19 @@ impl FrameFlags {
     pub fn contains(self, other: FrameFlags) -> bool {
         self.0 & other.0 == other.0
     }
+
+    /// The base sequence in bits 4–7: base-layer frames counted mod 16
+    /// from the last IDR (which is 0). An enhancement frame carries the
+    /// sequence of the base frame it refers to. A Viewer that sees a gap
+    /// in it has lost a base frame.
+    pub fn base_seq(self) -> u8 {
+        self.0 >> 4
+    }
+
+    /// These flags with `seq` mod 16 as the base sequence.
+    pub fn with_base_seq(self, seq: u8) -> FrameFlags {
+        FrameFlags((self.0 & 0x0F) | ((seq & 0x0F) << 4))
+    }
 }
 
 /// Header of one video frame. Append-only: new fields go at the end.
@@ -62,6 +75,20 @@ impl VideoFrameHeader {
 
     pub fn is_probe(&self) -> bool {
         self.flags.contains(FrameFlags::PROBE)
+    }
+
+    /// The Sharer keeps this frame as a long-term reference.
+    pub fn is_ltr_mark(&self) -> bool {
+        self.flags.contains(FrameFlags::LTR_MARK)
+    }
+
+    /// An LTR-P frame: it refers only to an LTR frame every Viewer acked.
+    pub fn refs_ltr(&self) -> bool {
+        self.flags.contains(FrameFlags::REFS_LTR)
+    }
+
+    pub fn base_seq(&self) -> u8 {
+        self.flags.base_seq()
     }
 }
 
