@@ -239,3 +239,14 @@ share-upload-estimate = Envio: { $rate }
 share-cancel = Cancelar
 share-start = Começar a compartilhar
 share-apply = Aplicar
+
+member-relayed-tip = Conectado por um Relé: mais lento, e seu endereço IP fica oculto para este Membro
+relay-unreachable = Seu relé está inacessível · Configurações
+tile-relay-hint = Esta conexão passa por um Relé · Use o seu nas Configurações
+home-join-ip-warning = Os Membros de uma Sala podem ver os endereços IP uns dos outros.
+settings-relays = Seus próprios Relés
+settings-relays-help = Uma ou mais URLs de iroh-relay, separadas por espaços. Elas substituem os Relés padrão, sem alternativa. Deixe em branco para usar os padrão.
+settings-relays-placeholder = https://relay.example
+settings-relays-invalid = Não é uma URL de Relé válida: { $url }
+settings-portmapper = Mapeamento de portas (UPnP, NAT-PMP)
+settings-restart-note = Vale depois de reiniciar o Rudá.

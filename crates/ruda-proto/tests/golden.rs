@@ -141,12 +141,19 @@ fn control_vectors() -> Vec<(&'static str, ControlMessage, &'static str)> {
             "05820a820701",
         ),
         (
+            "relay_changed",
+            ControlMessage::RelayChanged {
+                url: "https://r.example".into(),
+            },
+            "15820c817168747470733a2f2f722e6578616d706c65",
+        ),
+        (
             "ltr_recovery",
             ControlMessage::LtrRecovery {
                 share_id,
                 last_good_frame_id: 9,
             },
-            "05820c820709",
+            "05820d820709",
         ),
         (
             "ltr_ack",
@@ -154,7 +161,7 @@ fn control_vectors() -> Vec<(&'static str, ControlMessage, &'static str)> {
                 share_id,
                 frame_id: 8,
             },
-            "05820d820708",
+            "05820e820708",
         ),
     ]
 }
@@ -200,8 +207,9 @@ fn control_message_indices_are_frozen() {
             ("incompatible", 8),
             ("profile", 9),
             ("delivery", 10),
-            ("ltr_recovery", 12),
-            ("ltr_ack", 13),
+            ("relay_changed", 12),
+            ("ltr_recovery", 13),
+            ("ltr_ack", 14),
         ]
     );
 }

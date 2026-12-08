@@ -1,0 +1,23 @@
+[package]
+name = "ruda-patchbay"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Nightly NAT and link-condition tests of ruda-transport on patchbay (Linux network namespaces)."
+
+# Not a member of the root workspace: Linux only, run by the nightly job
+# (`.github/workflows/nightly.yml`, docs/testing.md).
+[workspace]
+
+[dependencies]
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+ruda-transport = { path = ".." }
+iroh = { version = "1.6", features = ["test-utils"] }
+iroh-base = { version = "1.6", features = ["key", "relay"] }
+iroh-relay = { version = "1.6", default-features = false, features = ["test-utils", "server"] }
+patchbay = "0.8"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+ctor = "1.0"
+testdir = "0.10"
+anyhow = "1"

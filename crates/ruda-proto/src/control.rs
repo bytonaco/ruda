@@ -200,10 +200,17 @@ pub enum ControlMessage {
     /// `ShareState` of the same generation.
     #[n(11)]
     ShareSource(#[n(0)] ShareSource),
+    /// A Member's home Relay changed: sent to the Room Owner, which
+    /// updates the roster entry and resends the roster.
+    #[n(12)]
+    RelayChanged {
+        #[n(0)]
+        url: String,
+    },
     /// A Viewer lost a base-layer frame and asks for an LTR-P frame that
     /// refers only to an LTR frame it has acked. `last_good_frame_id` is
     /// the newest frame it decoded.
-    #[n(12)]
+    #[n(13)]
     LtrRecovery {
         #[n(0)]
         share_id: ShareId,
@@ -212,7 +219,7 @@ pub enum ControlMessage {
     },
     /// A Viewer decoded an LTR-marked frame; the Sharer may refer to it in
     /// a recovery once every Viewer has acked it.
-    #[n(13)]
+    #[n(14)]
     LtrAck {
         #[n(0)]
         share_id: ShareId,

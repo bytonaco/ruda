@@ -30,8 +30,9 @@ index.
 | 9     | `Profile`        | either side, any link      |
 | 10    | `Delivery`       | Sharer to one Viewer       |
 | 11    | `ShareSource`    | Sharer to every Member     |
-| 12    | `LtrRecovery`    | Viewer to Sharer           |
-| 13    | `LtrAck`         | Viewer to Sharer           |
+| 12    | `RelayChanged`   | Member to Room Owner       |
+| 13    | `LtrRecovery`    | Viewer to Sharer           |
+| 14    | `LtrAck`         | Viewer to Sharer           |
 
 `ShareSource { share_id, generation, kind: Display | Window, name }` follows
 the `ShareState` of the same generation, on start and on every Change Source.

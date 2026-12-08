@@ -206,7 +206,12 @@ async fn drive(
     snapshots: UnboundedSender<Snapshot>,
     frames: UnboundedSender<Decoded>,
 ) {
-    let transport = match bind().await {
+    let settings = profile::default_path()
+        .as_deref()
+        .map(ruda::network::Connection::load)
+        .unwrap_or_default()
+        .to_settings();
+    let transport = match bind(&settings).await {
         Ok(t) => t,
         Err(e) => {
             let _ = snapshots.send(Snapshot {
@@ -256,10 +261,10 @@ async fn drive(
     session.handle(origin.elapsed(), Intent::Leave);
 }
 
-async fn bind() -> Result<IrohTransport, String> {
+async fn bind(settings: &Settings) -> Result<IrohTransport, String> {
     let store = KeyringStore::new().map_err(|e| e.to_string())?;
     let identity = DeviceIdentity::load_or_create(&store).map_err(|e| e.to_string())?;
-    let transport = IrohTransport::bind(&identity, &Settings::default())
+    let transport = IrohTransport::bind(&identity, settings)
         .await
         .map_err(|e| e.to_string())?;
     // The Invite carries the home Relay, so wait for it before going on.
