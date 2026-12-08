@@ -191,6 +191,7 @@ fn control_message_indices_are_frozen() {
             ("incompatible", 8),
             ("profile", 9),
             ("delivery", 10),
+            ("relay_changed", 11),
         ]
     );
 }
