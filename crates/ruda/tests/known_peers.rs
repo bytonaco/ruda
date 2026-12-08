@@ -277,6 +277,67 @@ fn the_snapshot_knows_the_local_peer() {
 }
 
 #[test]
+fn a_peer_forgotten_at_home_is_known_again_after_the_next_room() {
+    let mut w = World::new();
+    w.profile("Ana", "Bia");
+    w.meet();
+    w.bia.handle(w.now(), Intent::Leave);
+    w.ana.handle(w.now(), Intent::Leave);
+    w.run(100);
+    w.ana.handle(w.now(), Intent::Forget(BIA));
+    assert_eq!(known(&w.ana.snapshot()), []);
+    w.meet();
+    assert_eq!(known(&w.ana.snapshot()).len(), 1);
+}
+
+#[test]
+fn a_member_never_reached_is_not_a_known_peer() {
+    const CID: EndpointId = EndpointId([3; 32]);
+    let mut w = World::new();
+    w.profile("Ana", "Bia");
+    let mut cid = Session::new(w.net.endpoint(CID), Box::new(|| [9; 16]))
+        .with_known_peers(KnownPeers::new(|| 20_000));
+    cid.handle(
+        w.now(),
+        Intent::SetProfile {
+            name: "Cid".into(),
+            avatar: None,
+        },
+    );
+    w.net.set_down(BIA, CID, true);
+    w.meet();
+    let invite = Invite::parse(&w.ana.snapshot().invite().unwrap()).unwrap();
+    cid.handle(
+        w.now(),
+        Intent::Join {
+            invite,
+            name: "Cid".into(),
+        },
+    );
+    let mut step = |w: &mut World, cid: &mut Session<MemEndpoint>, ms: u64| {
+        let end = w.net.now() + Duration::from_millis(ms);
+        while w.net.now() < end {
+            let t = w.net.now() + Duration::from_millis(5);
+            w.net.advance_to(t);
+            w.ana.poll(t);
+            w.bia.poll(t);
+            cid.poll(t);
+        }
+    };
+    step(&mut w, &mut cid, 200);
+    w.ana.handle(w.now(), Intent::Admit(CID));
+    step(&mut w, &mut cid, 1_000);
+    // Bia sees Cid in the roster but never reached them.
+    assert_eq!(members(&w.bia.snapshot()).len(), 3);
+    let names: Vec<_> = known(&w.bia.snapshot())
+        .into_iter()
+        .map(|k| k.name)
+        .collect();
+    assert_eq!(names, ["Ana"]);
+    assert_eq!(known(&w.ana.snapshot()).len(), 2);
+}
+
+#[test]
 fn a_cleared_avatar_is_gone_for_the_room_and_the_record() {
     let mut w = World::new();
     w.profile("Ana", "Bia");

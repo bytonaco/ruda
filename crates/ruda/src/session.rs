@@ -252,10 +252,12 @@ impl<T: Transport, B: Backend> Session<T, B> {
         all.into_iter().filter(|(id, _)| *id != local).collect()
     }
 
-    /// Every Peer in the Room is a Known Peer with its latest Profile.
+    /// Every Peer in the Room this one reached is a Known Peer with its
+    /// latest Profile; roster entries never connected to are not.
     fn sync_known(&mut self) {
+        let linked = self.linked();
         for (id, name) in self.roster_names() {
-            if !self.forgotten.contains(&id) {
+            if linked.contains(&id) && !self.forgotten.contains(&id) {
                 let avatar = self.avatars.get(&id).map(Vec::as_slice);
                 self.known.record(id, &name, avatar);
             }
