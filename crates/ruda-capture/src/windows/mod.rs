@@ -246,6 +246,12 @@ impl ScreenCapture {
     /// Starts capturing the primary monitor scaled to `width` x `height`
     /// at up to `fps`, leaving out every window of this process.
     pub fn start(width: u32, height: u32, fps: u32) -> Result<Self, Error> {
+        Self::start_with(width, height, fps, true)
+    }
+
+    /// Like [`start`](Self::start), drawing the mouse cursor only if
+    /// `cursor`.
+    pub fn start_with(width: u32, height: u32, fps: u32, cursor: bool) -> Result<Self, Error> {
         Self::probe()?;
         exclude_own_windows();
         request_borderless();
@@ -267,7 +273,7 @@ impl ScreenCapture {
         let session = pool
             .CreateCaptureSession(&item)
             .map_err(fail("CreateCaptureSession"))?;
-        let _ = session.SetIsCursorCaptureEnabled(true);
+        let _ = session.SetIsCursorCaptureEnabled(cursor);
         // Windows 11: no yellow border (needs the Borderless access).
         let _ = session.SetIsBorderRequired(false);
         let latest = Shared::default();

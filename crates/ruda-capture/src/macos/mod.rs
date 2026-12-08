@@ -313,6 +313,12 @@ impl ScreenCapture {
     /// Starts capturing the main Display scaled to `width` x `height` at
     /// up to `fps`, leaving out every window of this app.
     pub fn start(width: u32, height: u32, fps: u32) -> Result<Self, Error> {
+        Self::start_with(width, height, fps, true)
+    }
+
+    /// Like [`start`](Self::start), drawing the mouse cursor only if
+    /// `cursor`.
+    pub fn start_with(width: u32, height: u32, fps: u32, cursor: bool) -> Result<Self, Error> {
         let content = shareable_content()?;
         let latest = Shared::default();
         let output = Output::new(latest.clone());
@@ -345,7 +351,7 @@ impl ScreenCapture {
                 epoch: 0,
             });
             cfg.setQueueDepth(4);
-            cfg.setShowsCursor(true);
+            cfg.setShowsCursor(cursor);
             let stream = SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),
                 &filter,
