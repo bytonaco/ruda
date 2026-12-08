@@ -1,6 +1,6 @@
 use crate::Command;
 use ruda_proto::{
-    ControlMessage, Delivery, EndpointId, KeyframeReason, Preset, ShareId, ShareState, ShareStatus,
+    Caps, Codec, ControlMessage, Delivery, EndpointId, KeyframeReason, Preset, ShareId, ShareState, ShareStatus,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -10,6 +10,13 @@ pub enum MediaCommand {
     StartShare {
         share_id: ShareId,
         preset: Preset,
+        /// What the Room decided: HEVC only when every Member decodes it.
+        codec: Codec,
+    },
+    /// Switch the live Share to `codec` with a new generation and an IDR.
+    SwitchCodec {
+        share_id: ShareId,
+        codec: Codec,
     },
     StopShare {
         share_id: ShareId,
@@ -51,6 +58,14 @@ pub enum ShareEvent {
     LinkDown(EndpointId),
     /// The media engine reports the local Share.
     MediaState(ShareState),
+    /// A Member's capabilities, from its `Hello` or `Welcome`, which can
+    /// arrive before it is in the roster.
+    Caps {
+        from: EndpointId,
+        caps: Caps,
+    },
+    /// The local decoder gave up on HEVC: tell every Member.
+    DecodeFailed,
     /// The local Member stops sharing.
     Stop,
     /// The local Member starts watching a Share.
@@ -77,6 +92,7 @@ pub enum ShareError {
 
 struct Mine {
     share_id: ShareId,
+    codec: Codec,
     state: Option<ShareState>,
     viewers: BTreeSet<EndpointId>,
 }
@@ -85,6 +101,9 @@ struct Mine {
 /// the Shares other Members announce. A Member has at most one Share.
 pub struct Shares {
     local: EndpointId,
+    local_caps: Caps,
+    /// What each Peer said it can do; none until its first `Hello`/`Welcome`.
+    caps: BTreeMap<EndpointId, Caps>,
     members: BTreeSet<EndpointId>,
     mine: Option<Mine>,
     /// Live Shares by Sharer.
@@ -99,8 +118,15 @@ pub struct Shares {
 
 impl Shares {
     pub fn new(local: EndpointId) -> Self {
+        Self::with_caps(local, Caps::empty())
+    }
+
+    /// `caps` are what this device can do: the launch-time probe.
+    pub fn with_caps(local: EndpointId, caps: Caps) -> Self {
         Shares {
             local,
+            local_caps: caps,
+            caps: BTreeMap::new(),
             members: BTreeSet::new(),
             mine: None,
             remote: BTreeMap::new(),
@@ -115,18 +141,96 @@ impl Shares {
         self.commands.pop_front()
     }
 
-    /// Starts the local Member's Share.
+    /// Starts the local Member's Share on H.264.
     pub fn start_share(&mut self, share_id: ShareId, preset: Preset) -> Result<(), ShareError> {
+        self.start_share_codec(share_id, preset, Codec::H264)
+    }
+
+    /// Starts the local Member's Share on `wanted`. HEVC falls back to
+    /// H.264 unless [`can_offer_hevc`](Self::can_offer_hevc).
+    pub fn start_share_codec(
+        &mut self,
+        share_id: ShareId,
+        preset: Preset,
+        wanted: Codec,
+    ) -> Result<(), ShareError> {
         if self.mine.is_some() {
             return Err(ShareError::AlreadySharing);
         }
+        let codec = if wanted == Codec::Hevc && self.can_offer_hevc() {
+            Codec::Hevc
+        } else {
+            Codec::H264
+        };
         self.mine = Some(Mine {
             share_id,
+            codec,
             state: None,
             viewers: BTreeSet::new(),
         });
-        self.media(MediaCommand::StartShare { share_id, preset });
+        self.media(MediaCommand::StartShare {
+            share_id,
+            preset,
+            codec,
+        });
         Ok(())
+    }
+
+    /// What this device can do now.
+    pub fn local_caps(&self) -> Caps {
+        self.local_caps
+    }
+
+    /// Other Members who keep HEVC from being offered: their caps lack HW
+    /// HEVC decode, or are not known yet.
+    pub fn hevc_blockers(&self) -> Vec<EndpointId> {
+        self.members
+            .iter()
+            .filter(|id| {
+                self.caps
+                    .get(id)
+                    .is_none_or(|c| !c.contains(Caps::HEVC_DECODE))
+            })
+            .copied()
+            .collect()
+    }
+
+    /// Whether this Sharer encodes HEVC and every other Member decodes it.
+    pub fn can_offer_hevc(&self) -> bool {
+        self.local_caps.contains(Caps::HEVC_ENCODE) && self.hevc_blockers().is_empty()
+    }
+
+    /// A Member known to lack HEVC decode, which a live HEVC Share cannot
+    /// serve. Members whose caps are not known yet are given the benefit of
+    /// the doubt: their `Hello` comes before their first `Subscribe`.
+    fn knows_a_blocker(&self) -> bool {
+        self.members.iter().any(|id| {
+            self.caps
+                .get(id)
+                .is_some_and(|c| !c.contains(Caps::HEVC_DECODE))
+        })
+    }
+
+    fn check_codec(&mut self) {
+        let blocked = self.knows_a_blocker();
+        let Some(mine) = &mut self.mine else { return };
+        if mine.codec == Codec::Hevc && blocked {
+            mine.codec = Codec::H264;
+            let share_id = mine.share_id;
+            self.media(MediaCommand::SwitchCodec {
+                share_id,
+                codec: Codec::H264,
+            });
+        }
+    }
+
+    fn set_caps(&mut self, from: EndpointId, caps: Caps) {
+        if self.caps.len() >= 4 * crate::MAX_MEMBERS && !self.caps.contains_key(&from) {
+            let members = &self.members;
+            self.caps.retain(|id, _| members.contains(id));
+        }
+        self.caps.insert(from, caps);
+        self.check_codec();
     }
 
     /// Members watching the local Share.
@@ -192,6 +296,14 @@ impl Shares {
             ShareEvent::LinkUp(id) => self.link_up(id),
             ShareEvent::LinkDown(id) => self.link_down(id),
             ShareEvent::MediaState(state) => self.on_media_state(state),
+            ShareEvent::Caps { from, caps } => self.set_caps(from, caps),
+            ShareEvent::DecodeFailed => {
+                self.local_caps = Caps(self.local_caps.0 & !Caps::HEVC_DECODE.0);
+                let caps = self.local_caps;
+                for id in self.members.clone() {
+                    self.send(id, ControlMessage::CapsChanged { caps });
+                }
+            }
             ShareEvent::Stop => {
                 if let Some(mine) = &self.mine {
                     let share_id = mine.share_id;
@@ -307,6 +419,7 @@ impl Shares {
             {
                 self.media(MediaCommand::KeyframeRequest { share_id, reason });
             }
+            ControlMessage::CapsChanged { caps } => self.set_caps(from, caps),
             ControlMessage::Delivery { share_id, delivery }
                 if self.sharer_of(share_id) == Some(from) =>
             {
@@ -327,6 +440,7 @@ impl Shares {
 
     fn member_gone(&mut self, id: EndpointId) {
         self.down.remove(&id);
+        self.caps.remove(&id);
         self.remove_viewer(id);
         if let Some(old) = self.remote.remove(&id) {
             self.watching.remove(&old.share_id);
