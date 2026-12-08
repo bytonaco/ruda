@@ -79,6 +79,9 @@ pub struct Snapshot {
     pub offers: Vec<InviteOfferView>,
     /// What Ping/Pong and the transport know of each linked Peer.
     pub diagnostics: Vec<PeerDiag>,
+    /// The user's own Relays are set and none is reachable: "Your relay is
+    /// unreachable · Settings". n0's Relays are never a fallback.
+    pub relay_unreachable: bool,
 }
 
 /// An Invite a Known Peer sent this Peer in the app.
@@ -203,6 +206,9 @@ pub struct RoomView {
     pub requests: Vec<JoinRequest>,
     /// How this Peer reaches each entry of `members`; itself is `Ok`.
     pub links: Vec<MemberLink>,
+    /// Whether the connection to each entry of `members` goes through a
+    /// Relay; itself and Members not yet linked are `false`.
+    pub relayed: Vec<bool>,
     /// The Room Owner's link is down: the Room ends at this time unless
     /// it comes back.
     pub owner_away: Option<Duration>,

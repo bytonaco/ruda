@@ -50,6 +50,10 @@ struct OutgoingOffer<C> {
     dec: FrameDecoder,
     deadline: Duration,
 }
+/// How long a joiner may dial before it gives up: "Can't reach this Room".
+/// The transport falls back to address lookup within this time.
+pub const JOIN_DIAL_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// How often each linked Peer is sent a Ping.
 pub const PING_EVERY: Duration = Duration::from_secs(2);
 
@@ -63,6 +67,8 @@ enum Role {
         owner: EndpointId,
         invite: String,
         deadline: Option<Duration>,
+        /// When the first knock went out.
+        started: Duration,
     },
     Ended(JoinOutcome),
 }
@@ -124,6 +130,8 @@ pub struct Session<T: Transport, B: Backend = NoMedia> {
     /// Clock offset and round trip per Peer, from Ping/Pong.
     clocks: BTreeMap<EndpointId, ClockSync>,
     next_ping: Duration,
+    /// The home Relay last seen, to notice iroh re-homing.
+    home_relay: String,
 }
 
 impl<T: Transport> Session<T> {
@@ -155,6 +163,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
             invites: BTreeMap::new(),
             clocks: BTreeMap::new(),
             next_ping: Duration::ZERO,
+            home_relay: String::new(),
             media: Media {
                 engine,
                 shares: None,
@@ -220,6 +229,40 @@ impl<T: Transport, B: Backend> Session<T, B> {
         }
     }
 
+    /// The home Relay the Room's roster lists for `id`.
+    pub fn home_relay_of(&self, id: EndpointId) -> Option<String> {
+        let find = |members: &[ruda_proto::RosterEntry]| {
+            members
+                .iter()
+                .find(|m| m.endpoint_id == id)
+                .map(|m| m.relay_url.clone())
+        };
+        match &self.role {
+            Role::Owner(room) => find(room.members()),
+            Role::Joiner {
+                member: Some(member),
+                ..
+            } => find(&member.roster().members),
+            Role::Joiner { joiner, .. } => match joiner.state() {
+                JoinState::Admitted(roster) => find(&roster.members),
+                _ => None,
+            },
+            Role::Idle | Role::Ended(_) => None,
+        }
+    }
+
+    /// Peers whose connection to this Peer goes through a Relay.
+    fn relayed_peers(&self) -> BTreeSet<EndpointId> {
+        self.linked()
+            .into_iter()
+            .filter(|id| {
+                self.links
+                    .get(id)
+                    .is_some_and(|(conn, _)| conn.stats().path == ruda_transport::Path::Relayed)
+            })
+            .collect()
+    }
+
     /// Decoded frames of a watched Share, newest wins.
     pub fn display(&self, share_id: ShareId) -> Option<Arc<Slot<GpuFrame>>> {
         self.media.engine.display(share_id)
@@ -281,6 +324,8 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 .collect();
         }
         view.hint = self.media.engine.hint();
+        let relayed = self.relayed_peers();
+        view.relayed = view.member_ids.iter().map(|id| relayed.contains(id)).collect();
         view
     }
 
@@ -432,6 +477,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 })
                 .collect(),
             diagnostics: self.diagnostics(),
+            relay_unreachable: self.transport.relay_unreachable(),
         }
     }
 
@@ -483,6 +529,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
                     owner,
                     invite: text,
                     deadline: None,
+                    started: now,
                 };
             }
             Intent::Admit(id) => self.owner_event(now, OwnerEvent::Admit(id)),
@@ -1014,6 +1061,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
         {
             member.tick(now);
         }
+        self.watch_home_relay(now);
         self.poll_incoming(now);
         self.poll_outgoing(now);
         let ids: Vec<_> = self.links.keys().copied().collect();
@@ -1073,6 +1121,55 @@ impl<T: Transport, B: Backend> Session<T, B> {
         self.flush();
         self.sync_known();
         self.end_if_out();
+        self.end_if_dial_stuck(now);
+    }
+
+    /// When iroh re-homes this Peer, the Room hears of it: a Member tells
+    /// the Room Owner, which resends the roster.
+    fn watch_home_relay(&mut self, now: Duration) {
+        let url = self.transport.relay_url();
+        if url.is_empty() || url == self.home_relay {
+            return;
+        }
+        let first = self.home_relay.is_empty();
+        self.home_relay = url.clone();
+        if first {
+            return;
+        }
+        match &mut self.role {
+            Role::Owner(room) => room.handle(now, OwnerEvent::RelayChanged(url)),
+            Role::Joiner {
+                member: Some(member),
+                ..
+            } => member.handle(MemberEvent::RelayChanged(url)),
+            _ => {}
+        }
+    }
+
+    /// A knock that got no `Welcome` within [`JOIN_DIAL_TIMEOUT`] ends as
+    /// "Can't reach this Room".
+    fn end_if_dial_stuck(&mut self, now: Duration) {
+        let Role::Joiner {
+            joiner,
+            member: None,
+            started,
+            ..
+        } = &self.role
+        else {
+            return;
+        };
+        if *joiner.state() != JoinState::Knocking || now.saturating_sub(*started) < JOIN_DIAL_TIMEOUT
+        {
+            return;
+        }
+        if let Role::Joiner { joiner, .. } = &mut self.role {
+            joiner.handle(JoinEvent::Cancel);
+        }
+        self.flush();
+        for (_, (mut conn, _)) in std::mem::take(&mut self.links) {
+            conn.close(CloseCode::Leave);
+        }
+        self.role = Role::Ended(JoinOutcome::Unreachable);
     }
 
     /// Ends the Room for this Member once its state machine is out of it:

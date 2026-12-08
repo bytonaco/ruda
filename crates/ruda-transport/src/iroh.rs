@@ -14,7 +14,7 @@ use ::iroh::endpoint::{
     ConnectionError, IdleTimeout, PortmapperConfig, QuicTransportConfig, ReadToEndError,
     RecvStream, SendStream, VarInt, presets,
 };
-use ::iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, RelayUrl, TransportAddr};
+use ::iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, TransportAddr};
 use ruda_proto::{CloseCode, MAX_VIDEO_FRAME, RecvLimits, Verdict};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -24,6 +24,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 /// The one ALPN Rudá speaks.
 pub const ALPN: &[u8] = b"ruda";
+
+pub use ::iroh::RelayUrl;
 
 /// How long a closing side waits for its control bytes to be acknowledged.
 const CLOSE_FLUSH: Duration = Duration::from_secs(2);
