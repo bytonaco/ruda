@@ -112,3 +112,46 @@ fn two_temporal_layers_and_the_base_layer_decodes_alone() {
         );
     }
 }
+
+#[test]
+#[ignore = "hw: probes HEVC hardware"]
+fn hevc_probe_matches_what_a_session_does() {
+    use ruda_codec::Kind;
+    use ruda_codec::macos::{hardware_decode_available_for, hardware_encode_available_for};
+    let (dec, enc) = (
+        hardware_decode_available_for(Kind::Hevc),
+        hardware_encode_available_for(Kind::Hevc),
+    );
+    eprintln!("HEVC hardware: decode {dec}, encode {enc}");
+    assert_eq!(enc, VtEncoder::with_kind(BALANCED, Kind::Hevc).is_ok());
+}
+
+#[test]
+#[ignore = "hw: needs a hardware HEVC encoder and decoder"]
+fn hevc_round_trip_decodes_and_keyframes_carry_parameter_sets() {
+    use ruda_codec::{Kind, hevc};
+    let Ok(mut enc) = VtEncoder::with_kind(BALANCED, Kind::Hevc) else {
+        eprintln!("skipped: no hardware HEVC encoder");
+        return;
+    };
+    let mut dec = VtDecoder::with_kind(Kind::Hevc);
+    let first = enc.encode(frame(0, 60), false).unwrap();
+    assert!(first.keyframe);
+    let (params, _) = hevc::split_payload(&first.data).unwrap();
+    let params = params.expect("keyframes lead with the parameter sets");
+    assert!(!params.vps.is_empty() && !params.sps.is_empty() && !params.pps.is_empty());
+    let second = enc.encode(frame(1, 180), false).unwrap();
+    assert!(!second.keyframe);
+    assert!(matches!(
+        VtDecoder::with_kind(Kind::Hevc).decode(&second.data),
+        Err(Error::NeedKeyframe)
+    ));
+    for (out, luma) in [(&first, 60), (&second, 180)] {
+        let GpuFrame::Native(img) = dec.decode(&out.data).unwrap() else {
+            panic!("not a native frame")
+        };
+        assert_eq!(img.buffer.size(), (BALANCED.width, BALANCED.height));
+        let got = img.buffer.mean_luma().unwrap();
+        assert!(got.abs_diff(luma) < 12, "luma {got}, want {luma}");
+    }
+}

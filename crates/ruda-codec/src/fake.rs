@@ -1,9 +1,18 @@
 //! Fake codec: the "bitstream" is the frame's id, capture time, layer and
 //! keyframe flag, so a decoder can read back exactly what was encoded.
 
-use crate::{Decoder, EncodeConfig, EncodedFrame, Encoder, Error, GpuFrame};
+use crate::{Decoder, EncodeConfig, EncodedFrame, Encoder, Error, GpuFrame, Kind};
 
 const MAGIC: &[u8; 4] = b"FAKE";
+/// HEVC's "bitstream": a decoder of the other codec refuses it.
+const MAGIC_HEVC: &[u8; 4] = b"FAKH";
+
+fn magic(kind: Kind) -> &'static [u8; 4] {
+    match kind {
+        Kind::H264 => MAGIC,
+        Kind::Hevc => MAGIC_HEVC,
+    }
+}
 const LEN: usize = 4 + 8 + 8 + 1 + 1;
 
 /// Two temporal layers: base on every other frame, counted from each IDR.
@@ -11,6 +20,7 @@ const LEN: usize = 4 + 8 + 8 + 1 + 1;
 /// the bitrate: base frames carry 60% of it, enhancement frames 40%.
 #[derive(Default)]
 pub struct FakeEncoder {
+    kind: Kind,
     since_keyframe: u64,
     /// (bits per second, frames per second)
     rate: Option<(u32, u32)>,
@@ -19,8 +29,19 @@ pub struct FakeEncoder {
 impl FakeEncoder {
     pub fn new(config: EncodeConfig) -> Self {
         FakeEncoder {
+            kind: Kind::H264,
             since_keyframe: 0,
             rate: Some((config.bitrate_bps, config.fps.max(1))),
+        }
+    }
+}
+
+impl FakeEncoder {
+    /// An encoder of `kind`.
+    pub fn with_kind(config: EncodeConfig, kind: Kind) -> Self {
+        FakeEncoder {
+            kind,
+            ..Self::new(config)
         }
     }
 }
@@ -41,7 +62,7 @@ impl Encoder for FakeEncoder {
         let layer = (self.since_keyframe % 2) as u8;
         self.since_keyframe += 1;
         let mut data = Vec::with_capacity(LEN);
-        data.extend(MAGIC);
+        data.extend(magic(self.kind));
         data.extend(frame_id.to_le_bytes());
         data.extend(capture_ts_us.to_le_bytes());
         data.push(layer);
@@ -76,12 +97,23 @@ impl Encoder for FakeEncoder {
 /// Refuses delta frames until it has seen a keyframe.
 #[derive(Default)]
 pub struct FakeDecoder {
+    kind: Kind,
     has_reference: bool,
+}
+
+impl FakeDecoder {
+    /// A decoder of `kind`.
+    pub fn with_kind(kind: Kind) -> Self {
+        FakeDecoder {
+            kind,
+            has_reference: false,
+        }
+    }
 }
 
 impl Decoder for FakeDecoder {
     fn decode(&mut self, data: &[u8]) -> Result<GpuFrame, Error> {
-        if data.len() < LEN || &data[..4] != MAGIC {
+        if data.len() < LEN || &data[..4] != magic(self.kind) {
             return Err(Error::Backend("not a fake access unit".into()));
         }
         let u64_at = |i: usize| u64::from_le_bytes(data[i..i + 8].try_into().expect("8 bytes"));

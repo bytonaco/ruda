@@ -112,7 +112,7 @@ impl Packetizer {
             // A sub-layer non-reference picture (even type up to 14) on a
             // temporal layer above the base: nothing refers to it.
             let tid = (nal[1] & 7).saturating_sub(1);
-            if kind <= 14 && kind % 2 == 0 && tid > 0 {
+            if kind <= 14 && kind.is_multiple_of(2) && tid > 0 {
                 referenced = false;
             }
             au.extend_from_slice(&(nal.len() as u32).to_be_bytes());
