@@ -38,7 +38,8 @@ allow = [
   # webpki-roots (Mozilla CA root data, pulled in by iroh's relay TLS).
   "CDLA-Permissive-2.0",
   # File-level copyleft, used unmodified: dwrote, option-ext and cbindgen
-  # (a build tool) come in through GPUI.
+  # (a build tool) come in through GPUI. Source links ship with the app in
+  # packaging/THIRD-PARTY-NOTICES.txt; update it when this list changes.
   "MPL-2.0",
 ]
 # LGPL (and any other license not listed) is rejected.

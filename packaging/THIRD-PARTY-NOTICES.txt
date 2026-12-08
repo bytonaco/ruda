@@ -1,0 +1,14 @@
+Rudá includes the following components under the Mozilla Public License 2.0
+(https://mozilla.org/MPL/2.0/). They are used unmodified. Their Source Code
+Form is available at the links below.
+
+- dwrote 0.11.5: https://crates.io/crates/dwrote/0.11.5
+  https://github.com/servo/dwrote-rs
+- option-ext 0.2.0: https://crates.io/crates/option-ext/0.2.0
+  https://github.com/soc/option-ext
+
+cbindgen (MPL-2.0) is a build tool only and is not part of the app.
+
+Every other dependency is under a permissive license (MIT, Apache-2.0,
+BSD, ISC, Zlib, Unicode-3.0, CC0-1.0, BlueOak-1.0.0, CDLA-Permissive-2.0);
+see deny.toml in the source repository for the allowed list.
