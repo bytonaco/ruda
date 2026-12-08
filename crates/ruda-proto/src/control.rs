@@ -196,6 +196,25 @@ pub enum ControlMessage {
         #[n(1)]
         delivery: Delivery,
     },
+    /// A Viewer lost a base-layer frame and asks for an LTR-P frame that
+    /// refers only to an LTR frame it has acked. `last_good_frame_id` is
+    /// the newest frame it decoded.
+    #[n(11)]
+    LtrRecovery {
+        #[n(0)]
+        share_id: ShareId,
+        #[n(1)]
+        last_good_frame_id: u64,
+    },
+    /// A Viewer decoded an LTR-marked frame; the Sharer may refer to it in
+    /// a recovery once every Viewer has acked it.
+    #[n(12)]
+    LtrAck {
+        #[n(0)]
+        share_id: ShareId,
+        #[n(1)]
+        frame_id: u64,
+    },
 }
 
 /// How much of a Share one Viewer gets, as its Sharer measures the path.
