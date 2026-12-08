@@ -30,13 +30,11 @@ pub const PAUSE_AFTER: Duration = Duration::from_secs(2);
 pub const PROBE_ON_TIME: Duration = Duration::from_millis(200);
 /// Probes on time this long resubscribe a paused Viewer.
 pub const RESUME_AFTER: Duration = Duration::from_secs(5);
-/// A probe burst starts this often.
+/// A probe burst starts this often. Probes are how the spec's "path is
+/// probed" works: a paused Viewer gets no video to measure the path with.
 const PROBE_EVERY: Duration = Duration::from_secs(1);
 /// Base-layer-sized probes per burst, at the base layer's frame rate.
 const PROBE_BURST: u8 = 4;
-/// Falling back within this of a recovery doubles the next wait.
-const RELAPSE_WINDOW: Duration = Duration::from_secs(30);
-const MAX_RELAPSES: u32 = 4;
 
 /// Whether a Viewer on `delivery` gets frames of `layer`.
 pub(crate) fn carries(delivery: Delivery, layer: u8) -> bool {
@@ -76,8 +74,6 @@ struct ViewerLayers {
     since: Since,
     resets: Option<u64>,
     last_reset: Option<Duration>,
-    recovered_at: Option<Duration>,
-    relapses: u32,
     next_probe: Duration,
     burst_left: u8,
 }
@@ -147,8 +143,6 @@ impl LayerSelector {
             since: Since::default(),
             resets: None,
             last_reset: None,
-            recovered_at: None,
-            relapses: 0,
             next_probe: Duration::ZERO,
             burst_left: PROBE_BURST,
         });
@@ -189,22 +183,15 @@ impl LayerSelector {
                 // Strictly over 2 s.
                 let over = WEAK_AFTER + Duration::from_nanos(1);
                 if held(&mut v.since.below_floor, estimate < floor, now, over) {
-                    if v.recovered_at.is_some_and(|at| now < at + RELAPSE_WINDOW) {
-                        v.relapses = (v.relapses + 1).min(MAX_RELAPSES);
-                    } else {
-                        v.relapses = 0;
-                    }
                     v.enter(Delivery::Weak, now);
                 }
             }
             Delivery::Weak | Delivery::VeryWeak => {
                 let queueing = sample.queue_delay > PAUSE_DELAY;
-                let wait = RECOVER_AFTER * (1 << v.relapses);
                 let recovered = estimate * 10 >= floor * RECOVER_TENTHS;
                 if held(&mut v.since.queueing, queueing, now, PAUSE_AFTER) {
                     v.enter(Delivery::Paused, now);
-                } else if held(&mut v.since.recovered, recovered, now, wait) {
-                    v.recovered_at = Some(now);
+                } else if held(&mut v.since.recovered, recovered, now, RECOVER_AFTER) {
                     v.enter(Delivery::Full, now);
                 } else {
                     let recent = v.last_reset.is_some_and(|at| now < at + VERY_WEAK_FOR);

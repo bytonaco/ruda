@@ -104,9 +104,8 @@ that Viewer `Delivery` on each change:
 | 2     | `VeryWeak` | base only, and base frames are reset on their deadline       |
 | 3     | `Paused`   | no video: queueing delay over 500 ms for 2 s on base only    |
 
-`Weak` returns to `Full` after the estimate holds at 1.2 × floor for 5 s
-(doubling after each relapse). A paused Viewer gets probe bursts and returns
-to base layer with a fresh IDR once probes arrive on time for 5 s.
+`Weak` returns to `Full` after the estimate holds at 1.2 × floor for 5 s.
+A paused Viewer gets probe bursts and returns to base layer with a fresh IDR once probes arrive on time for 5 s.
 
 ## Loss and stall recovery
 

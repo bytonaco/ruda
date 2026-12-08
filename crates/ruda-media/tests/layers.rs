@@ -98,7 +98,7 @@ fn recovers_after_five_seconds_at_one_point_two_times_the_floor() {
 }
 
 #[test]
-fn a_relapse_soon_after_recovery_doubles_the_wait() {
+fn a_relapse_soon_after_recovery_still_recovers_after_5_s() {
     let mut layers = weak();
     let above = |_| sample(floor() * 2);
     feed(&mut layers, A, 3 * SECOND, 6 * SECOND, above);
@@ -111,7 +111,11 @@ fn a_relapse_soon_after_recovery_doubles_the_wait() {
     let changes = feed(&mut layers, A, 12 * SECOND, 12 * SECOND, above);
     let (at, delivery) = changes[0];
     assert_eq!(delivery, Delivery::Full);
-    assert!(at >= 22 * SECOND, "recovered after {:?}", at - 12 * SECOND);
+    assert!(
+        at >= 17 * SECOND && at < 17 * SECOND + 100 * MS,
+        "recovered after {:?}",
+        at - 12 * SECOND
+    );
 }
 
 #[test]
