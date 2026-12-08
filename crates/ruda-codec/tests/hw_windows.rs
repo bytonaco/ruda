@@ -95,6 +95,39 @@ fn round_trip_decodes_to_nv12_textures_and_a_readback() {
     }
 }
 
+#[test]
+#[ignore = "hw: needs a hardware H.264 encoder and decoder"]
+fn two_temporal_layers_or_one_and_the_base_layer_decodes_alone() {
+    let Some(mut enc) = encoder() else { return };
+    let Some(mut dec) = decoder() else { return };
+    let luma = |i: u64| 40 + i as u8 * 15;
+    let out: Vec<_> = (0..12)
+        .map(|i| enc.encode(frame(i, luma(i)), i == 0).unwrap())
+        .collect();
+    let layers: Vec<_> = out.iter().map(|f| f.layer).collect();
+    match enc.temporal_layers() {
+        2 => assert_eq!(layers, [0, 1, 0, 1, 0, 1, 0, 1, 0, 1, 0, 1]),
+        n => {
+            eprintln!("this MFT has no temporal layers: {n} layer, deadline drops only");
+            assert_eq!(n, 1);
+            assert!(layers.iter().all(|l| *l == 0), "{layers:?}");
+        }
+    }
+    // A Viewer on base layer only still decodes every frame it gets.
+    for f in out.iter().filter(|f| f.layer == 0) {
+        let GpuFrame::Native(img) = dec.decode(&f.data).unwrap() else {
+            panic!("not a native frame")
+        };
+        let got = img.image.expect("a readback").mean_luma();
+        let want = luma(f.frame_id);
+        assert!(
+            got.abs_diff(want) < 12,
+            "frame {}: {got}, want {want}",
+            f.frame_id
+        );
+    }
+}
+
 /// Four frames from VideoToolbox (macOS), grey levels 60, 180, 180, 120,
 /// each led by its 4-byte big-endian length.
 const VIDEOTOOLBOX: &[u8] = include_bytes!("fixtures/videotoolbox_320x180.h264");

@@ -81,6 +81,7 @@ fn main() -> Result<()> {
         }
     });
     app.run(move |cx: &mut App| {
+        ruda::ui::video::lend_render_device();
         let store = cx.new(|_| RoomStore::new(move || origin.elapsed(), intent_tx));
         feed(&store, snapshot_rx, cx);
         // The saved Profile goes to the driver before any Room exists.

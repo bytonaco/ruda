@@ -20,9 +20,9 @@ pub use avatar::{
 pub use close::CloseCode;
 pub use compat::{Compat, negotiate, update_notice};
 pub use control::{
-    Admitted, Caps, Codec, ControlMessage, Hello, HelloKind, Incompatible, KeyframeReason, PROTO,
-    PauseReason, Preset, Profile, ProtoVersion, Roster, RosterEntry, ShareState, ShareStatus,
-    Welcome,
+    Admitted, Caps, Codec, ControlMessage, Delivery, Hello, HelloKind, Incompatible,
+    KeyframeReason, PROTO, PauseReason, Preset, Profile, ProtoVersion, Roster, RosterEntry,
+    ShareState, ShareStatus, Welcome,
 };
 pub use datagram::{
     AudioPacket, DATAGRAM_AUDIO, DATAGRAM_FEEDBACK, DATAGRAM_PING, DATAGRAM_PONG, Feedback,

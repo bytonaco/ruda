@@ -28,10 +28,11 @@ index.
 | 7     | `KeyframeRequest`| Viewer to Sharer           |
 | 8     | `Incompatible`   | acceptor to dialer         |
 | 9     | `Profile`        | either side, any link      |
+| 10    | `Delivery`       | Sharer to one Viewer       |
 
 Enum members that are indexed too (`HelloKind`, `ShareStatus`, `Codec`,
-`Preset`, `KeyframeReason`, `PauseReason`) follow the same rule: an index is
-never reused or renumbered.
+`Preset`, `KeyframeReason`, `PauseReason`, `Delivery`) follow the same rule:
+an index is never reused or renumbered.
 
 ## Invite offers
 
@@ -58,6 +59,29 @@ payload. The header begins with `header_len: u16` (counting itself), so a
 reader skips any bytes past the fields it knows. `proto 1.0` writes 40 bytes:
 `header_len`, `share_id u64`, `generation u32`, `frame_id u64`, `layer u8`,
 `flags u8`, `capture_ts_us u64`, `send_ts_us u64`. New fields are appended.
+Flag bits: 0 keyframe, 1 LTR mark, 2 refers to LTR, 3 probe. A probe frame
+is padding a Sharer sends a paused Viewer to measure its path; the Viewer
+reports it in `Feedback` and never decodes it.
+
+## Temporal layers and Delivery
+
+Encoders produce two temporal layers: base (layer 0) on every other frame
+with about 60% of the bitrate, and enhancement (layer 1) that nothing refers
+to. An encoder without layers puts every frame on layer 0 and relies on
+deadline drops. The Sharer's `LayerSelector` (`ruda-media`) decides per
+Viewer from measured delay and capacity, never from the path kind, and sends
+that Viewer `Delivery` on each change:
+
+| Index | `Delivery` | Viewer gets                                                  |
+| ----- | ---------- | ------------------------------------------------------------ |
+| 0     | `Full`     | both layers                                                  |
+| 1     | `Weak`     | base only: estimate under the preset floor for over 2 s      |
+| 2     | `VeryWeak` | base only, and base frames are reset on their deadline       |
+| 3     | `Paused`   | no video: queueing delay over 500 ms for 2 s on base only    |
+
+`Weak` returns to `Full` after the estimate holds at 1.2 × floor for 5 s
+(doubling after each relapse). A paused Viewer gets probe bursts and returns
+to base layer with a fresh IDR once probes arrive on time for 5 s.
 
 ## Hello kinds
 
