@@ -314,7 +314,7 @@ fn a_member_never_reached_is_not_a_known_peer() {
             name: "Cid".into(),
         },
     );
-    let mut step = |w: &mut World, cid: &mut Session<MemEndpoint>, ms: u64| {
+    let step = |w: &mut World, cid: &mut Session<MemEndpoint>, ms: u64| {
         let end = w.net.now() + Duration::from_millis(ms);
         while w.net.now() < end {
             let t = w.net.now() + Duration::from_millis(5);
