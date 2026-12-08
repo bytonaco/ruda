@@ -264,7 +264,9 @@ impl Backend for ScriptedBackend {
         codec: Codec,
     ) -> Option<Factory<Self::Encoder>> {
         let (mut backend, settings) = (self.clone(), *settings);
-        Some(Box::new(move || backend.encoder_for(&settings, size, codec)))
+        Some(Box::new(move || {
+            backend.encoder_for(&settings, size, codec)
+        }))
     }
 
     fn decoder_factory(&mut self) -> Option<Factory<Self::Decoder>> {

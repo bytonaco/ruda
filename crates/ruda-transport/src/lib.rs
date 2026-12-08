@@ -97,6 +97,11 @@ pub trait Transport {
     fn local_id(&self) -> PeerId;
     /// This endpoint's home Relay.
     fn relay_url(&self) -> String;
+    /// The user's own Relays are set and none is reachable: no home Relay,
+    /// and no fallback to n0's.
+    fn relay_unreachable(&self) -> bool {
+        false
+    }
     fn connect(&mut self, to: PeerId, relay_url: &str) -> Result<Self::Connection, Error>;
     fn accept(&mut self) -> Option<Self::Connection>;
 }

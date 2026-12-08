@@ -249,3 +249,14 @@ share-upload-estimate = Upload: { $rate }
 share-cancel = Cancel
 share-start = Start sharing
 share-apply = Apply
+
+member-relayed-tip = Connected through a Relay: slower, and your IP address stays hidden from this Member
+relay-unreachable = Your relay is unreachable · Settings
+tile-relay-hint = This connection goes through a Relay · Use your own in Settings
+home-join-ip-warning = Members of a Room can see each other’s IP addresses.
+settings-relays = Your own Relays
+settings-relays-help = One or more iroh-relay URLs, separated by spaces. They replace the default Relays, with no fallback. Leave blank for the defaults.
+settings-relays-placeholder = https://relay.example
+settings-relays-invalid = Not a valid Relay URL: { $url }
+settings-portmapper = Port mapping (UPnP, NAT-PMP)
+settings-restart-note = Applies after you restart Rudá.

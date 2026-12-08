@@ -30,7 +30,8 @@ index.
 | 9     | `Profile`        | either side, any link      |
 | 10    | `Delivery`       | Sharer to one Viewer       |
 | 11    | `ShareSource`    | Sharer to every Member     |
-| 12    | `CapsChanged`    | either side, any link      |
+| 12    | `RelayChanged`   | Member to Room Owner       |
+| 15    | `CapsChanged`    | either side, any link      |
 
 `CapsChanged { caps }` carries a Peer's full new capability set after it
 changed, e.g. a Viewer whose HEVC decode failed clears `HEVC_DECODE`. It goes to

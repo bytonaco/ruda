@@ -200,9 +200,16 @@ pub enum ControlMessage {
     /// `ShareState` of the same generation.
     #[n(11)]
     ShareSource(#[n(0)] ShareSource),
+    /// A Member's home Relay changed: sent to the Room Owner, which
+    /// updates the roster entry and resends the roster.
+    #[n(12)]
+    RelayChanged {
+        #[n(0)]
+        url: String,
+    },
     /// A Peer's capabilities changed, e.g. its HEVC decode failed: the
     /// full new set. Sent to every linked Peer.
-    #[n(12)]
+    #[n(15)]
     CapsChanged {
         #[n(0)]
         caps: Caps,

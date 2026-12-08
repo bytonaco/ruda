@@ -1,0 +1,52 @@
+name: nightly
+on:
+  schedule:
+    - cron: "47 3 * * *"
+  workflow_dispatch:
+env:
+  CARGO_TERM_COLOR: always
+jobs:
+  # Random seeds of every ruda-sim scenario, chaos included (drops, joins,
+  # loss) against the Room and media invariants. The first seed changes
+  # daily; a failing seed is printed with its replay command.
+  chaos:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - name: Pick the day's seeds
+        run: echo "RUDA_SIM_SEED_START=$(( $(date +%s) / 86400 * 1000 ))" >> "$GITHUB_ENV"
+      - run: cargo test --release -p ruda-sim
+        env:
+          RUDA_SIM_SEEDS: "200"
+  # Real iroh through ruda-transport on patchbay's network namespaces: NAT
+  # traversal and link conditions. Linux only. If hosted runners stop
+  # allowing user namespaces, move this to the manual Linux-VM run in
+  # docs/testing.md and delete the job.
+  patchbay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: crates/ruda-transport/patchbay
+      - name: Allow user namespaces and install the network tools
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          sudo apt-get update
+          sudo apt-get install -y nftables iproute2
+      - run: cargo test -- --test-threads=1
+        working-directory: crates/ruda-transport/patchbay
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: patchbay-logs
+          path: crates/ruda-transport/patchbay/target/testdir-current
+          if-no-files-found: ignore

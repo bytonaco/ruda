@@ -26,6 +26,7 @@ use crate::fl;
 use crate::i18n::{self, Language};
 use crate::link;
 use crate::logging::{self, LogLevel};
+use crate::network::{Connection, InvalidRelay, parse_relays};
 use crate::peers::{display_name, format_date};
 use crate::profile;
 use crate::share_dialog::{ShareDialog, share_timer};
@@ -196,6 +197,8 @@ pub struct RudaApp {
     form: Entity<ProfileForm>,
     settings: Option<WindowHandle<SettingsView>>,
     log_level: LogLevel,
+    /// Own Relays and the portmapper toggle; they apply at the next start.
+    connection: Connection,
     invite_field: Entity<TextField>,
     invite_invalid: bool,
     /// The Known Peer being renamed, and its field.
@@ -266,6 +269,10 @@ impl RudaApp {
             .as_deref()
             .and_then(profile::load_language)
             .unwrap_or_default();
+        let connection = profile_path
+            .as_deref()
+            .map(Connection::load)
+            .unwrap_or_default();
         let first_avatar = avatar.clone();
         let form = cx.new(|cx| ProfileForm::new(prefill, first_avatar, cx));
         let invite_field =
@@ -288,6 +295,7 @@ impl RudaApp {
             form,
             settings: None,
             log_level,
+            connection,
             invite_field,
             invite_invalid: false,
             renaming: None,
@@ -987,6 +995,82 @@ impl RudaApp {
         cx.notify();
     }
 
+    /// The saved connection settings.
+    pub fn connection(&self) -> &Connection {
+        &self.connection
+    }
+
+    /// Keeps own Relays (blank for n0's) and the portmapper choice on this
+    /// device. They apply the next time Rudá starts. A bad URL changes
+    /// nothing.
+    pub fn set_connection(
+        &mut self,
+        relays: &str,
+        portmapper: bool,
+        cx: &mut Context<Self>,
+    ) -> Result<(), InvalidRelay> {
+        let connection = Connection {
+            relays: parse_relays(relays)?,
+            portmapper,
+        };
+        if let Some(path) = &self.profile_path
+            && let Err(e) = connection.save(path)
+        {
+            tracing::warn!("could not save the connection settings: {e}");
+        }
+        self.connection = connection;
+        cx.notify();
+        Ok(())
+    }
+
+    /// Each Members row's relayed note, Room Owner first: set while that
+    /// connection goes through a Relay.
+    pub fn member_relay_tips(&self, cx: &App) -> Vec<Option<String>> {
+        let Some(room) = self.room(cx) else {
+            return Vec::new();
+        };
+        (0..room.members.len())
+            .map(|i| {
+                room.relayed
+                    .get(i)
+                    .copied()
+                    .unwrap_or(false)
+                    .then(|| fl!("member-relayed-tip"))
+            })
+            .collect()
+    }
+
+    /// "Your relay is unreachable · Settings", while the user's own Relays
+    /// are set and none answers. n0's are never a fallback.
+    pub fn relay_banner(&self, cx: &App) -> Option<String> {
+        self.store
+            .read(cx)
+            .snapshot()
+            .relay_unreachable
+            .then(|| fl!("relay-unreachable"))
+    }
+
+    /// The note under a weak or paused tile when our path to its Sharer is
+    /// relayed: it points at the own-Relay setting.
+    pub fn tile_relay_hint(&self, i: usize, cx: &App) -> Option<String> {
+        let tile = self.tiles(cx).into_iter().nth(i)?;
+        if tile.delivery == Delivery::Full {
+            return None;
+        }
+        let room = self.room(cx)?;
+        let sharer = room
+            .shares
+            .iter()
+            .find(|s| s.share_id == tile.share_id)?
+            .sharer;
+        let at = room.member_ids.iter().position(|id| *id == sharer)?;
+        room.relayed
+            .get(at)
+            .copied()
+            .unwrap_or(false)
+            .then(|| fl!("tile-relay-hint"))
+    }
+
     /// The level of the log file.
     pub fn log_level(&self) -> LogLevel {
         self.log_level
@@ -1086,7 +1170,7 @@ impl RudaApp {
         }
         let app = cx.entity();
         let avatar = self.avatar.clone();
-        let bounds = gpui::Bounds::centered(None, size(px(440.), px(600.)), cx);
+        let bounds = gpui::Bounds::centered(None, size(px(440.), px(760.)), cx);
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -1167,6 +1251,17 @@ impl RudaApp {
             .into_any_element()
     }
 
+    /// The unreachable-Relay banner; a click opens Settings.
+    fn relay_banner_view(&self, text: String, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        div()
+            .id("relay-banner")
+            .debug_selector(|| "relay-banner".into())
+            .text_color(theme::danger())
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
+            .child(text)
+    }
+
     fn home(&self, cx: &mut Context<Self>) -> AnyElement {
         let offline = self.store.read(cx).snapshot().offline.clone();
         div()
@@ -1174,6 +1269,9 @@ impl RudaApp {
             .flex_col()
             .gap_3()
             .w(px(420.))
+            .when_some(self.relay_banner(cx), |d, text| {
+                d.child(self.relay_banner_view(text, cx))
+            })
             .when_some(offline, |d, error| {
                 d.child(
                     div()
@@ -1196,6 +1294,13 @@ impl RudaApp {
                 card()
                     .child(title(fl!("home-join-title")))
                     .child(muted(fl!("home-join-body")))
+                    .child(
+                        div()
+                            .text_size(theme::small_size())
+                            .text_color(theme::muted())
+                            .debug_selector(|| "join-ip-warning".into())
+                            .child(fl!("home-join-ip-warning")),
+                    )
                     .child(
                         div()
                             .flex()
@@ -1355,6 +1460,7 @@ impl RudaApp {
         };
         let notes = self.member_links(cx);
         let sources = self.member_sources(cx);
+        let relay_tips = self.member_relay_tips(cx);
         let members =
             self.member_rows(cx)
                 .into_iter()
@@ -1390,6 +1496,18 @@ impl RudaApp {
                                 )
                             },
                         ))
+                        .when_some(relay_tips.get(i).cloned().flatten(), |d, tip| {
+                            d.child(
+                                div()
+                                    .id(("relayed", i))
+                                    .debug_selector(move || format!("relayed-{i}"))
+                                    .text_color(theme::muted())
+                                    .child("⇄")
+                                    .tooltip(move |_, cx| {
+                                        cx.new(|_| TextTip(tip.clone().into())).into()
+                                    }),
+                            )
+                        })
                         .when_some(notes.get(i).cloned().flatten(), |d, note| {
                             d.child(muted(note))
                         })
@@ -1602,6 +1720,21 @@ impl RudaApp {
                     .debug_selector(move || format!("tile-badge-{i}"))
                     .child(badge)
             });
+            let relay_hint = self.tile_relay_hint(i, cx).map(|hint| {
+                div()
+                    .id(("tile-relay-hint", i))
+                    .absolute()
+                    .bottom_2()
+                    .left_2()
+                    .px_2()
+                    .rounded_md()
+                    .bg(theme::elevated())
+                    .text_color(theme::muted())
+                    .cursor_pointer()
+                    .debug_selector(move || format!("tile-relay-hint-{i}"))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx)))
+                    .child(hint)
+            });
             let group = SharedString::from(format!("tile-{i}"));
             let controls = div()
                 .absolute()
@@ -1647,6 +1780,7 @@ impl RudaApp {
                 .child(picture)
                 .children(note)
                 .children(badge)
+                .children(relay_hint)
                 .child(name_chip(&t.name))
                 .child(controls)
                 .into_any_element()
@@ -1766,6 +1900,9 @@ impl RudaApp {
             .h_full()
             .flex()
             .flex_col()
+            .when_some(self.relay_banner(cx), |d, text| {
+                d.child(self.relay_banner_view(text, cx))
+            })
             .when_some(banner, |d, banner| {
                 d.child(div().text_color(theme::danger()).child(banner))
             })
@@ -2011,6 +2148,24 @@ fn button(
             .border_color(theme::danger())
             .text_color(theme::danger())
             .hover(|s| s.bg(theme::raised())),
+    }
+}
+
+/// A small hover note.
+struct TextTip(SharedString);
+
+impl Render for TextTip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .p_2()
+            .max_w(px(260.))
+            .bg(theme::elevated())
+            .border_1()
+            .border_color(theme::border())
+            .rounded_md()
+            .text_size(theme::small_size())
+            .text_color(theme::text())
+            .child(self.0.clone())
     }
 }
 
