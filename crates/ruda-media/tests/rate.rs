@@ -281,6 +281,43 @@ fn queueing_delay_is_how_long_the_oldest_unacknowledged_frame_waited() {
 }
 
 #[test]
+fn a_path_gone_dark_halves_on_each_reset_instead_of_trusting_old_arrivals() {
+    let mut rc = RateController::new(TARGET, FLOOR);
+    let v = viewer(1);
+    rc.add_viewer(v);
+    let mut stats = Link::new(1, None).stats();
+    rc.on_stats(v, Duration::ZERO, &stats);
+    for i in 0..30u64 {
+        let t = MS * (i as u32 * 33);
+        rc.on_sent(v, i, 20_000, t);
+        let at = (t + 40 * MS).as_micros() as u64;
+        let fb = Feedback {
+            share_id: ShareId(1),
+            generation: 0,
+            seq: i as u32 + 1,
+            stalls: 0,
+            frames: vec![FrameReport {
+                frame_id: i,
+                bytes: 20_000,
+                first_recv_us: at,
+                last_recv_us: at,
+            }],
+        };
+        rc.on_feedback(v, t + 40 * MS, &fb);
+    }
+    let before = rc.estimate(v).unwrap();
+    // From 1 s on nothing arrives; the transport resets frame after frame.
+    for i in 30..90u64 {
+        let t = MS * (i as u32 * 33);
+        rc.on_sent(v, i, 20_000, t);
+        stats.resets += 1;
+        rc.on_stats(v, t, &stats);
+    }
+    let after = rc.estimate(v).unwrap();
+    assert!(after < before / 8, "{before} -> {after}");
+}
+
+#[test]
 fn a_paused_viewer_does_not_hold_the_encoder_down() {
     let mut rc = RateController::new(TARGET, FLOOR);
     let (fast, slow) = (viewer(1), viewer(2));

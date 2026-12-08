@@ -41,6 +41,8 @@ const FAST_RAMP: f64 = 1.5;
 const SLOW_RAMP: f64 = 1.08;
 /// No estimate goes lower than this.
 const MIN_ESTIMATE: f64 = 50_000.0;
+/// Share of the estimate kept per cut when nothing arrives any more.
+const DARK_CUT: f64 = 0.5;
 /// After a cut, the queue gets this long (or two RTTs) to drain.
 const MIN_HOLD: Duration = Duration::from_millis(300);
 
@@ -190,6 +192,8 @@ struct ViewerRate {
     stalls: u64,
     /// When the newest frame the Viewer acknowledged was sent.
     acked: Option<Duration>,
+    /// When Feedback last acknowledged a frame, on the Sharer's clock.
+    last_ack: Option<Duration>,
     /// Left out of the encoder bitrate: the layer policy paused it.
     paused: bool,
 }
@@ -210,6 +214,7 @@ impl ViewerRate {
             resets: None,
             stalls: 0,
             acked: None,
+            last_ack: None,
             paused: false,
         }
     }
@@ -243,7 +248,16 @@ impl ViewerRate {
     }
 
     fn cut(&mut self, now: Duration) {
-        let received = self.received_bps().unwrap_or(self.estimate);
+        // Arrivals older than the rate window say nothing of a path that
+        // has gone dark since: halve instead.
+        let fresh = self.last_ack.is_some_and(|at| {
+            now <= at + Duration::from_secs_f64(RATE_WINDOW_MS / 1000.0) + self.rtt
+        });
+        let received = if fresh {
+            self.received_bps().unwrap_or(self.estimate)
+        } else {
+            self.estimate * DARK_CUT / BACKOFF
+        };
         self.estimate = self.estimate.min(BACKOFF * received);
         self.last_cut = Some(self.estimate);
         self.hold_until = now + MIN_HOLD.max(self.rtt * 2);
@@ -340,6 +354,7 @@ impl RateController {
                 continue;
             };
             v.acked = v.acked.max(Some(sent));
+            v.last_ack = Some(now);
             let recv_ms = f.last_recv_us as f64 / 1000.0;
             v.detector.frame(sent.as_secs_f64() * 1000.0, recv_ms);
             v.arrivals.push_back((recv_ms, f.bytes));
