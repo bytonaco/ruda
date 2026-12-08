@@ -36,6 +36,10 @@ pub enum Intent {
     },
     /// Deletes a Known Peer's record and avatar.
     Forget(EndpointId),
+    /// Room Owner: offer a Known Peer this Room's Invite, in the app.
+    InviteKnownPeer(EndpointId),
+    /// Drop the Invite a Known Peer offered, without joining.
+    DismissInvite(EndpointId),
     /// Room Owner: remove a Member from the Room.
     Remove(EndpointId),
     /// Room Owner: replace the Invite; the old one stops working.
@@ -71,8 +75,32 @@ pub struct Snapshot {
     pub known: Vec<KnownPeerView>,
     /// This Peer's own id.
     pub local: Option<EndpointId>,
+    /// Invites Known Peers offered this Peer, newest last.
+    pub offers: Vec<InviteOfferView>,
     /// What Ping/Pong and the transport know of each linked Peer.
     pub diagnostics: Vec<PeerDiag>,
+}
+
+/// An Invite a Known Peer sent this Peer in the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InviteOfferView {
+    /// The Room Owner who offered it.
+    pub from: EndpointId,
+    /// Their Profile name, with the Nickname this device gave them.
+    pub name: String,
+    /// Joining it knocks like any Invite: the Room Owner still admits.
+    pub invite: Invite,
+}
+
+/// How an Invite this Room Owner offered a Known Peer went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InviteState {
+    /// Dialling, or waiting for the ack.
+    Sending,
+    /// The Peer acked it.
+    Sent,
+    /// The Peer was unreachable or refused it.
+    Failed,
 }
 
 /// One Known Peer as the Home list shows it.
@@ -192,6 +220,8 @@ pub struct RoomView {
     pub share_settings: Option<ShareSettings>,
     /// When this Peer's live Share started, on the driver's clock.
     pub share_started: Option<Duration>,
+    /// Invites offered to Known Peers from this Room, by Peer.
+    pub invites: Vec<(EndpointId, InviteState)>,
 }
 
 /// A Members sidebar row's link state.

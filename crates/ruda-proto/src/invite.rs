@@ -8,6 +8,24 @@ const LINK_PREFIX: &str = "ruda://join/";
 const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
 const FIXED_LEN: usize = 1 + 32 + 16 + 16;
 
+impl<C> minicbor::Encode<C> for Invite {
+    /// An Invite inside a control message is its binary layout as one byte
+    /// string.
+    fn encode<W: minicbor::encode::Write>(
+        &self,
+        e: &mut minicbor::Encoder<W>,
+        _: &mut C,
+    ) -> Result<(), minicbor::encode::Error<W::Error>> {
+        e.bytes(&self.to_bytes())?.ok()
+    }
+}
+
+impl<'b, C> minicbor::Decode<'b, C> for Invite {
+    fn decode(d: &mut minicbor::Decoder<'b>, _: &mut C) -> Result<Self, minicbor::decode::Error> {
+        Invite::from_bytes(d.bytes()?).map_err(|e| minicbor::decode::Error::message(e.to_string()))
+    }
+}
+
 /// What a joiner needs to knock. Holds no IP address.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Invite {

@@ -295,7 +295,8 @@ impl OwnerRoom {
             } => (invite_token, profile),
             HelloKind::Resume { .. } => return self.on_resume(from.id, hello),
             // Members reach the Room Owner by knocking or resuming.
-            HelloKind::Mesh { .. } => {
+            // Invite offers are answered by the driver, never by a Room.
+            HelloKind::Mesh { .. } | HelloKind::InviteOffer { .. } => {
                 self.commands.push_back(close(CloseCode::Refused));
                 return;
             }

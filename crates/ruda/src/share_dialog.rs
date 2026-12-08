@@ -145,7 +145,7 @@ impl ShareDialog {
 /// `bps` in Mbps with at most one decimal: `1.5 Mbps`, `15 Mbps`.
 pub fn mbps(bps: u64) -> String {
     let tenths = (bps + 50_000) / 100_000;
-    if tenths % 10 == 0 {
+    if tenths.is_multiple_of(10) {
         format!("{} Mbps", tenths / 10)
     } else {
         format!("{}.{} Mbps", tenths / 10, tenths % 10)
