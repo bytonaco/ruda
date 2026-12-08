@@ -7,7 +7,7 @@ use crate::link;
 use crate::update_policy::{self, Apply, Schedule, Step, Trigger};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 use velopack::{UpdateCheck, UpdateManager, VelopackApp, VelopackAsset, sources::GithubSource};
 
@@ -105,11 +105,20 @@ impl Updater {
                 Step::Check => {
                     schedule.checked(origin.elapsed());
                     if let Some(found) = fetch(manager) {
-                        *self.inner.ready.lock().unwrap() = Some(found);
+                        *self.ready() = Some(found);
                     }
                 }
             }
         }
+    }
+
+    /// The downloaded update. A panic while it was held leaves nothing
+    /// half-written, so a poisoned lock is still read.
+    fn ready(&self) -> MutexGuard<'_, Option<Downloaded>> {
+        self.inner
+            .ready
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     pub fn enabled(&self) -> bool {
@@ -128,13 +137,13 @@ impl Updater {
 
     /// The version downloaded and waiting for a restart.
     pub fn ready_version(&self) -> Option<String> {
-        let ready = self.inner.ready.lock().unwrap();
+        let ready = self.ready();
         ready.as_ref().map(|r| r.0.clone())
     }
 
     /// Marks an update as downloaded.
     pub fn mark_ready(&self, version: &str) {
-        *self.inner.ready.lock().unwrap() = Some((version.to_string(), None));
+        *self.ready() = Some((version.to_string(), None));
     }
 
     /// Hands the downloaded update to Velopack's updater, which waits for
@@ -143,7 +152,7 @@ impl Updater {
         let Some(how) = update_policy::apply_for(trigger) else {
             return false;
         };
-        let Some((_, asset)) = self.inner.ready.lock().unwrap().clone() else {
+        let Some((_, asset)) = self.ready().clone() else {
             return false;
         };
         if self.inner.applied.swap(true, Ordering::Relaxed) {
