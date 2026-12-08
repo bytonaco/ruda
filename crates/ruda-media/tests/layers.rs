@@ -201,7 +201,11 @@ fn a_paused_viewer_gets_probe_bursts_and_nothing_else_is_probed() {
 fn probes_on_time_for_five_seconds_resubscribe_on_base_layer() {
     let mut layers = paused();
     let late = |t: Duration| PathSample {
-        queue_delay: if t < 9 * SECOND { 300 * MS } else { 0 * MS },
+        queue_delay: if t < 9 * SECOND {
+            300 * MS
+        } else {
+            Duration::ZERO
+        },
         ..sample(floor() / 4)
     };
     let changes = feed(&mut layers, A, 6 * SECOND, 20 * SECOND, late);

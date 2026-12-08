@@ -42,6 +42,15 @@ member-watch = Watch
 member-watching = Watching
 tile-waiting = Waiting for video…
 tile-reconnecting = Reconnecting…
+tile-weak = weak connection
+tile-very-weak = very weak connection
+tile-too-slow = Connection too slow for this Share
+share-hint-cant-keep-up = { $count ->
+    [one] { $count } Viewer can’t keep up
+   *[other] { $count } Viewers can’t keep up
+}
+share-hint-switch-light = Switch to Light
+share-hint-upload-limited = upload limited
 
 admission-title = Wants to join
 admission-admit = Admit

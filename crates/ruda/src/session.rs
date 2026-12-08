@@ -266,9 +266,11 @@ impl<T: Transport, B: Backend> Session<T, B> {
                         .engine
                         .tile(state.share_id, self.media.now)
                         .unwrap_or(ruda_media::Tile::Live),
+                    delivery: shares.delivery(state.share_id),
                 })
                 .collect();
         }
+        view.hint = self.media.engine.hint();
         view
     }
 
@@ -828,6 +830,17 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 MediaEvent::KeyframeNeeded { share_id, reason } => {
                     ShareEvent::RequestKeyframe { share_id, reason }
                 }
+                MediaEvent::Delivery {
+                    share_id,
+                    viewer,
+                    delivery,
+                } => ShareEvent::Delivery {
+                    share_id,
+                    viewer,
+                    delivery,
+                },
+                // Read from the engine when the snapshot is taken.
+                MediaEvent::SharerHint(_) => continue,
             });
         }
         let shares = &self.media.shares;

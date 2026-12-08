@@ -4,8 +4,8 @@
 use gpui::{AppContext, Entity, Modifiers, TestAppContext, VisualTestContext};
 use ruda::state::{Intent, Phase, RoomStore, RoomView, ShareProblem, ShareView, Snapshot};
 use ruda::ui::{BottomBar, MemberRow, RudaApp, Tile, WatchToggle};
-use ruda_media::Tile as MediaTile;
-use ruda_proto::{EndpointId, ShareId};
+use ruda_media::{SharerHint, Tile as MediaTile};
+use ruda_proto::{Delivery, EndpointId, ShareId};
 use std::time::Duration;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
@@ -35,6 +35,7 @@ fn room(sharing: bool, watching: bool, error: Option<ShareProblem>) -> RoomView 
             name: "Bia".into(),
             watching,
             stall: MediaTile::Live,
+            delivery: Delivery::Full,
         }],
         share_error: error,
         ..Default::default()
@@ -145,6 +146,7 @@ fn the_stage_shows_one_tile_per_watched_share(cx: &mut TestAppContext) {
             name: "Bia".into(),
             has_frame: false,
             stall: MediaTile::Live,
+            delivery: Delivery::Full,
         }]
     );
 }
@@ -238,4 +240,74 @@ fn a_second_without_frames_dims_the_tile_and_says_reconnecting(cx: &mut TestAppC
     );
     h.cx.run_until_parked();
     assert!(h.cx.debug_bounds("tile-reconnecting-0").is_some());
+}
+
+fn delivered(delivery: Delivery) -> RoomView {
+    let mut view = room(false, true, None);
+    view.shares[0].delivery = delivery;
+    view
+}
+
+#[gpui::test]
+fn a_weak_path_badges_the_tile(cx: &mut TestAppContext) {
+    for (delivery, badge) in [
+        (Delivery::Full, None),
+        (Delivery::Weak, Some("weak connection")),
+        (Delivery::VeryWeak, Some("very weak connection")),
+    ] {
+        let h = open(cx, delivered(delivery));
+        let got = h.app.read_with(h.cx, |app, cx| app.tile_badge(0, cx));
+        assert_eq!(got.as_deref(), badge, "{delivery:?}");
+        assert_eq!(h.app.read_with(h.cx, |app, cx| app.tile_note(0, cx)), None);
+        h.cx.run_until_parked();
+        assert_eq!(h.cx.debug_bounds("tile-badge-0").is_some(), badge.is_some());
+    }
+}
+
+#[gpui::test]
+fn a_paused_tile_says_the_connection_is_too_slow(cx: &mut TestAppContext) {
+    let h = open(cx, delivered(Delivery::Paused));
+    assert_eq!(
+        h.app.read_with(h.cx, |app, cx| app.tile_note(0, cx)),
+        Some("Connection too slow for this Share".to_string())
+    );
+    h.cx.run_until_parked();
+    assert!(h.cx.debug_bounds("tile-too-slow-0").is_some());
+}
+
+#[gpui::test]
+fn the_sharer_sees_hints_but_its_preset_is_left_alone(cx: &mut TestAppContext) {
+    let mut view = room(true, false, None);
+    let h = open(cx, view.clone());
+    assert_eq!(h.app.read_with(h.cx, |app, cx| app.share_hint(cx)), None);
+
+    view.hint = SharerHint {
+        cant_keep_up: 1,
+        switch_to_light: true,
+        upload_limited: false,
+    };
+    let h = open(cx, view.clone());
+    assert_eq!(
+        h.app
+            .read_with(h.cx, |app, cx| app.share_hint(cx))
+            .as_deref(),
+        Some("1 Viewer can’t keep up · Switch to Light")
+    );
+    h.cx.run_until_parked();
+    assert!(h.cx.debug_bounds("share-hint").is_some());
+
+    view.hint = SharerHint {
+        cant_keep_up: 2,
+        switch_to_light: false,
+        upload_limited: true,
+    };
+    let mut h = open(cx, view);
+    assert_eq!(
+        h.app
+            .read_with(h.cx, |app, cx| app.share_hint(cx))
+            .as_deref(),
+        Some("2 Viewers can’t keep up · upload limited")
+    );
+    // Hints are advice only: nothing is sent.
+    assert!(h.sent().is_empty());
 }

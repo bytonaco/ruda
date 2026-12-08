@@ -182,6 +182,15 @@ room-cant-reach = No se puede contactar a { $name }
 room-owner-away = El propietario se desconectó · La Sala termina en { $time }
 room-reconnecting = Reconectando…
 tile-reconnecting = Reconectando…
+tile-weak = conexión débil
+tile-very-weak = conexión muy débil
+tile-too-slow = Conexión demasiado lenta para esta Pantalla compartida
+share-hint-cant-keep-up = { $count ->
+    [one] { $count } Espectador no puede seguir el ritmo
+   *[other] { $count } Espectadores no pueden seguir el ritmo
+}
+share-hint-switch-light = Cambiar a Ligero
+share-hint-upload-limited = subida limitada
 join-disconnected = Desconectado de la Sala
 join-disconnected-body = Tu conexión se interrumpió por demasiado tiempo. Al volver a unirte, le pides al propietario de la Sala que te deje entrar de nuevo.
 join-rejoin = Volver a unirse

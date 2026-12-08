@@ -20,6 +20,7 @@ fn share(n: u8, watching: bool) -> ShareView {
         name: format!("S{n}"),
         watching,
         stall: ruda_media::Tile::Live,
+        delivery: ruda_proto::Delivery::Full,
     }
 }
 
