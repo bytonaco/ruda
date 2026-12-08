@@ -223,6 +223,11 @@ pub struct RoomView {
     pub share_settings: Option<ShareSettings>,
     /// What this Peer's live Share captures.
     pub share_source: Option<SourceView>,
+    /// Whether this Peer's own live Share is live, paused (its Source
+    /// closed) or minimised.
+    pub share_status: Option<ruda_proto::ShareStatus>,
+    /// The state of each other Member's live Share.
+    pub statuses: Vec<(EndpointId, ruda_proto::ShareStatus)>,
     /// What each other Sharer's Share captures, once it has said.
     pub sources: Vec<(EndpointId, SourceView)>,
     /// When this Peer's live Share started, on the driver's clock.

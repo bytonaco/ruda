@@ -236,3 +236,8 @@ share-upload-estimate = Envio: { $rate }
 share-cancel = Cancelar
 share-start = Começar a compartilhar
 share-apply = Aplicar
+
+tile-paused-by = Pausado por { $name }
+tile-minimised = Janela minimizada
+share-window-closed = Sua janela foi fechada
+share-display-closed = Sua tela foi desconectada

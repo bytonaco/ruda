@@ -173,6 +173,8 @@ pub struct Tile {
     pub stall: ruda_media::Tile,
     /// How much of the Share our path gets.
     pub delivery: Delivery,
+    /// Live, paused by its Sharer's closed Source, or minimised.
+    pub status: ruda_proto::ShareStatus,
 }
 
 /// `m:ss` left, rounded up so it reads 0:00 only once time is up.
@@ -712,8 +714,26 @@ impl RudaApp {
                 has_frame: video.frame(s.share_id).is_some(),
                 stall: s.stall,
                 delivery: s.delivery,
+                status: room
+                    .statuses
+                    .iter()
+                    .find(|(sharer, _)| *sharer == s.sharer)
+                    .map_or(ruda_proto::ShareStatus::Live, |(_, status)| *status),
             })
             .collect()
+    }
+
+    /// "Your window closed" while this Peer's Share is paused because its
+    /// Source is gone; Change Source and Stop Share stay in the bar.
+    pub fn source_closed_note(&self, cx: &App) -> Option<String> {
+        let room = self.room(cx)?;
+        if !matches!(room.share_status, Some(ruda_proto::ShareStatus::Paused(_))) {
+            return None;
+        }
+        Some(match room.share_source.as_ref().map(|s| s.kind) {
+            Some(SourceKind::Display) => fl!("share-display-closed"),
+            _ => fl!("share-window-closed"),
+        })
     }
 
     /// The note over tile `i`: "Reconnecting…" once it has dimmed, or
@@ -1544,12 +1564,16 @@ impl RudaApp {
         let mut elements = tiles.iter().enumerate().map(|(i, t)| {
             let share_id = t.share_id;
             // A stalled tile keeps its last frame: nothing new reaches the slot.
-            let dimmed = t.stall.dimmed();
+            let dimmed = t.stall.dimmed() || matches!(t.status, ruda_proto::ShareStatus::Paused(_));
             let picture = div()
                 .size_full()
                 .when(dimmed, |d| d.opacity(0.4))
                 .child(share_picture(video.picture(share_id)));
-            let selector = if dimmed {
+            let selector = if matches!(t.status, ruda_proto::ShareStatus::Paused(_)) {
+                "tile-paused"
+            } else if t.status == ruda_proto::ShareStatus::Minimised {
+                "tile-minimised"
+            } else if dimmed {
                 "tile-reconnecting"
             } else {
                 "tile-too-slow"
@@ -1697,6 +1721,14 @@ impl RudaApp {
                         .debug_selector(|| "share-timer".into())
                         .text_color(theme::danger())
                         .child(timer),
+                )
+            })
+            .when_some(self.source_closed_note(cx), |d, note| {
+                d.child(
+                    div()
+                        .text_color(theme::danger())
+                        .debug_selector(|| "source-closed".into())
+                        .child(note),
                 )
             })
             .when_some(self.share_hint(cx), |d, hint| {
@@ -1853,7 +1885,11 @@ fn share_picture(picture: Option<AnyElement>) -> AnyElement {
 /// "Reconnecting…" over a dimmed tile, else "Connection too slow for this
 /// Share" while its Sharer has paused our path.
 fn tile_note(tile: &Tile) -> Option<String> {
-    if tile.stall.dimmed() {
+    if let ruda_proto::ShareStatus::Paused(_) = tile.status {
+        Some(fl!("tile-paused-by", name = tile.name.as_str()))
+    } else if tile.status == ruda_proto::ShareStatus::Minimised {
+        Some(fl!("tile-minimised"))
+    } else if tile.stall.dimmed() {
         Some(fl!("tile-reconnecting"))
     } else if tile.delivery == Delivery::Paused {
         Some(fl!("tile-too-slow"))

@@ -451,6 +451,12 @@ impl Encoder for VtEncoder {
             .map_err(|_| Error::Backend("encoder stalled".into()))?
     }
 
+    /// A new session for the new size; its first frame is an IDR.
+    fn reconfigure(&mut self, config: EncodeConfig) -> Result<(), Error> {
+        *self = VtEncoder::new(config)?;
+        Ok(())
+    }
+
     /// The session is opened with two layers or not at all.
     fn temporal_layers(&self) -> u8 {
         2

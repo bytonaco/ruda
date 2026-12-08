@@ -31,6 +31,13 @@ impl KeyframeGate {
         self.pending = true;
     }
 
+    /// An IDR is being sent regardless of the merge window, so none stays
+    /// owed and the next request merges against `now`.
+    pub fn force(&mut self, now: Duration) {
+        self.pending = false;
+        self.last = Some(now);
+    }
+
     /// Whether the frame encoded at `now` must be an IDR.
     pub fn take(&mut self, now: Duration) -> bool {
         let open = self.last.is_none_or(|last| now >= last + KEYFRAME_MERGE);

@@ -1,8 +1,8 @@
 //! ScreenCaptureKit filters for a [`Source`]: the ones the system picker
 //! chose, and the ones built from a Display or window id.
 
-use super::{ScreenCapture, own_apps, shareable_content};
-use crate::{Error, Source, SourceKind};
+use super::{ScreenCapture, own_apps, shareable_content, shareable_content_of};
+use crate::{Error, Source, SourceKind, SourceStatus};
 use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2_foundation::NSArray;
@@ -97,6 +97,56 @@ pub(super) fn filter_for(source: Option<&Source>) -> Result<Retained<SCContentFi
                     .map(|d| d.displayID())
                     .ok_or_else(|| Error::Backend("no display to capture".into()))?;
                 display(id)
+            }
+        }
+    }
+}
+
+/// Whether `source` (the main Display for `None`) can be captured now, and
+/// its size: a window that is not on screen but still exists is minimised
+/// (or on another Space); one that does not exist, or a Display that is
+/// gone, is closed.
+pub(super) fn probe_source(source: Option<&Source>) -> Result<(SourceStatus, (u32, u32)), Error> {
+    let content = shareable_content_of(true)?;
+    // SAFETY: plain property reads.
+    unsafe {
+        match source {
+            Some(Source {
+                kind: SourceKind::Window,
+                id,
+                ..
+            }) => {
+                let find = |content: &objc2_screen_capture_kit::SCShareableContent| {
+                    content
+                        .windows()
+                        .iter()
+                        .find(|w| u64::from(w.windowID()) == *id)
+                        .map(|w| {
+                            let frame = w.frame();
+                            (frame.size.width as u32, frame.size.height as u32)
+                        })
+                };
+                if let Some(size) = find(&content) {
+                    return Ok((SourceStatus::Live, size));
+                }
+                let all = shareable_content_of(false)?;
+                Ok(match find(&all) {
+                    Some(size) => (SourceStatus::Minimised, size),
+                    None => (SourceStatus::Closed, (0, 0)),
+                })
+            }
+            other => {
+                let wanted =
+                    other.map_or_else(|| objc2_core_graphics::CGMainDisplayID(), |s| s.id as u32);
+                Ok(
+                    match content.displays().iter().find(|d| d.displayID() == wanted) {
+                        Some(d) => (
+                            SourceStatus::Live,
+                            (d.width().max(0) as u32, d.height().max(0) as u32),
+                        ),
+                        None => (SourceStatus::Closed, (0, 0)),
+                    },
+                )
             }
         }
     }

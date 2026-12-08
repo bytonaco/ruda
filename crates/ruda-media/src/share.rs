@@ -2,9 +2,9 @@
 //! handed to every Viewer's latest-wins slot.
 
 use crate::{Error, KeyframeGate, ShareSettings, Slot};
-use ruda_capture::{Capture, GpuFrame};
+use ruda_capture::{Capture, GpuFrame, SourceStatus};
 use ruda_codec::{EncodeConfig, EncodedFrame, Encoder, Error as CodecError};
-use ruda_proto::{Codec, EndpointId, Preset, ShareId, ShareState, ShareStatus};
+use ruda_proto::{Codec, EndpointId, PauseReason, Preset, ShareId, ShareState, ShareStatus};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -16,6 +16,10 @@ pub type Clock = Arc<dyn Fn() -> Duration + Send + Sync>;
 
 /// One Viewer's hand-off from the encoder.
 pub type ViewerSlot = Arc<Slot<Arc<EncodedFrame>>>;
+
+/// A resized Source must hold its new size this long before the encoder is
+/// reconfigured; frames are scaled into the old size meanwhile.
+pub const RESIZE_DEBOUNCE: Duration = Duration::from_millis(250);
 
 /// Frame rate of a Quality Preset.
 pub fn preset_fps(preset: Preset) -> u32 {
@@ -54,6 +58,10 @@ struct Fanout {
     bitrate: u32,
     /// Set when `bitrate` changed and the encoder has not been told yet.
     bitrate_changed: bool,
+    /// The encoder must reopen for this before its next frame.
+    reconfigure: Option<EncodeConfig>,
+    /// The next frame is an IDR whatever the merge window says.
+    force_idr: bool,
 }
 
 /// A callback from a pipeline thread.
@@ -122,6 +130,34 @@ impl ShareHandle {
         self.lock().bitrate
     }
 
+    /// Records what the capture last saw of the Source. Minimised and
+    /// closed Sources idle the encoder; restoring one sends an IDR.
+    fn set_source_status(&self, status: SourceStatus) {
+        let mut f = self.lock();
+        let next = match status {
+            SourceStatus::Live => ShareStatus::Live,
+            SourceStatus::Minimised => ShareStatus::Minimised,
+            SourceStatus::Closed => ShareStatus::Paused(PauseReason::SourceClosed),
+        };
+        if f.state.state == next || f.state.state == ShareStatus::Ended {
+            return;
+        }
+        if next == ShareStatus::Live {
+            f.force_idr = true;
+        }
+        f.state.state = next;
+    }
+
+    /// The Source settled at a new size: the encoder reopens for `config`
+    /// with an IDR.
+    fn reconfigure(&self, config: EncodeConfig) {
+        let mut f = self.lock();
+        f.state.width = config.width;
+        f.state.height = config.height;
+        f.reconfigure = Some(config);
+        f.force_idr = true;
+    }
+
     pub fn request_keyframe(&self) {
         self.lock().gate.request();
     }
@@ -150,13 +186,55 @@ impl ShareHandle {
 struct CaptureStage<C> {
     capture: C,
     out: Arc<Slot<GpuFrame>>,
+    handle: ShareHandle,
+    settings: ShareSettings,
+    /// The size the Source changed to, and since when.
+    resizing: Option<((u32, u32), Duration)>,
 }
 
 impl<C: Capture> CaptureStage<C> {
     fn run(&mut self, now: Duration) -> Result<(), Error> {
+        let status = self.capture.status();
+        self.handle.set_source_status(status);
+        if status != SourceStatus::Live {
+            // Nothing to capture: the pipeline idles, with no timeout.
+            self.resizing = None;
+            return Ok(());
+        }
+        self.watch_size(now)?;
         if let Some(frame) = self.capture.poll(now)? {
             self.out.put(frame, now);
         }
+        Ok(())
+    }
+
+    /// Debounces the Source's size: once it holds a new size for
+    /// [`RESIZE_DEBOUNCE`], capture and encoder move to it.
+    fn watch_size(&mut self, now: Duration) -> Result<(), Error> {
+        let native = self.capture.native_size();
+        let want = self.settings.encode_config(native);
+        let have = self.capture.size();
+        if (want.width, want.height) == have {
+            self.resizing = None;
+            return Ok(());
+        }
+        let since = match self.resizing {
+            Some((size, since)) if size == native => since,
+            _ => {
+                self.resizing = Some((native, now));
+                now
+            }
+        };
+        if now < since + RESIZE_DEBOUNCE {
+            return Ok(());
+        }
+        self.resizing = None;
+        let mut config = want;
+        config.bitrate_bps = self.handle.bitrate();
+        self.handle.reconfigure(config);
+        self.capture.resize((config.width, config.height))?;
+        // A frame of the old size would not fit the new encoder.
+        let _ = self.out.take(now);
         Ok(())
     }
 }
@@ -168,11 +246,18 @@ struct EncodeStage<E> {
 
 impl<E: Encoder> EncodeStage<E> {
     fn encode(&mut self, frame: GpuFrame, now: Duration) -> Result<(), Error> {
-        let (keyframe, bitrate) = {
+        let (keyframe, bitrate, reconfigure) = {
             let mut f = self.handle.lock();
             let bitrate = std::mem::take(&mut f.bitrate_changed).then_some(f.bitrate);
-            (f.gate.take(now), bitrate)
+            let forced = std::mem::take(&mut f.force_idr);
+            if forced {
+                f.gate.force(now);
+            }
+            (f.gate.take(now) || forced, bitrate, f.reconfigure.take())
         };
+        if let Some(config) = reconfigure {
+            self.encoder.reconfigure(config)?;
+        }
         if let Some(bps) = bitrate {
             // A refused change keeps the old bitrate; the Share goes on.
             let _ = self.encoder.set_bitrate(bps);
@@ -250,6 +335,8 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
                 on_encoded: None,
                 bitrate: settings.target_bitrate(),
                 bitrate_changed: false,
+                reconfigure: None,
+                force_idr: false,
             })),
             captured: captured.clone(),
         };
@@ -257,6 +344,9 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
             capture: CaptureStage {
                 capture,
                 out: captured,
+                handle: handle.clone(),
+                settings: *settings,
+                resizing: None,
             },
             encode: EncodeStage { encoder, handle },
         }
@@ -264,6 +354,11 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
 
     pub fn handle(&self) -> ShareHandle {
         self.encode.handle.clone()
+    }
+
+    /// The capture, for scripting a fake Source.
+    pub fn capture_mut(&mut self) -> &mut C {
+        &mut self.capture.capture
     }
 
     /// Runs capture then encode once on the calling thread: how the
