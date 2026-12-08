@@ -122,11 +122,7 @@ impl ShareSettings {
         let (num, den) = match self.cap.bounds() {
             None => (1, 1),
             Some((long, short)) => {
-                let (box_w, box_h) = if w >= h {
-                    (long, short)
-                } else {
-                    (short, long)
-                };
+                let (box_w, box_h) = if w >= h { (long, short) } else { (short, long) };
                 // Scale by the tighter side, never above 1.
                 let (num, den) = if box_w * h <= box_h * w {
                     (box_w, w)

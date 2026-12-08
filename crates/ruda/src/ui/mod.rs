@@ -10,6 +10,8 @@ mod layout;
 mod popout;
 mod profile_form;
 mod settings;
+mod share_dialog;
+use share_dialog::preset_name;
 pub mod video;
 
 pub use layout::grid_rows;
@@ -25,6 +27,7 @@ use crate::link;
 use crate::logging::{self, LogLevel};
 use crate::peers::{display_name, format_date};
 use crate::profile;
+use crate::share_dialog::{ShareDialog, share_timer};
 use crate::state::{Intent, JoinOutcome, MemberLink, Phase, RoomStore, RoomView, ShareProblem};
 use crate::theme;
 use crate::update::Updater;
@@ -34,7 +37,8 @@ use gpui::{
     AnyElement, AnyWindowHandle, App, ClipboardItem, Context, Entity, SharedString, Stateful, Task,
     Window, WindowBounds, WindowHandle, WindowOptions, div, img, prelude::*, px, rgb, size,
 };
-use ruda_proto::{EndpointId, Invite, ShareId, initials, normalize_name};
+use ruda_media::ShareSettings;
+use ruda_proto::{EndpointId, Invite, Preset, ShareId, initials, normalize_name};
 use ruda_room::MAX_MEMBERS;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -128,6 +132,11 @@ pub struct WatchToggle {
 pub struct BottomBar {
     pub sharing: bool,
     pub error: Option<String>,
+    /// While sharing: the live Share's preset, `Custom` after advanced
+    /// changes.
+    pub preset: Option<Preset>,
+    /// While sharing: the Share timer, `h:mm:ss`.
+    pub timer: Option<String>,
 }
 
 /// One watched Share on the stage, with its Sharer's name chip.
@@ -166,6 +175,10 @@ pub struct RudaApp {
     /// The Share filling the Room window, if any.
     fullscreen: Option<ShareId>,
     popouts: BTreeMap<ShareId, PopOut>,
+    /// The open Share dialog.
+    dialog: Option<ShareDialog>,
+    /// The bottom bar's preset menu is open.
+    preset_menu: bool,
     _ticker: Task<()>,
 }
 
@@ -243,6 +256,8 @@ impl RudaApp {
             video,
             fullscreen: None,
             popouts: BTreeMap::new(),
+            dialog: None,
+            preset_menu: false,
             _ticker: ticker,
         }
     }
@@ -475,8 +490,14 @@ impl RudaApp {
 
     pub fn bottom_bar(&self, cx: &App) -> Option<BottomBar> {
         let room = self.room(cx)?;
+        let now = self.store.read(cx).now();
         Some(BottomBar {
             sharing: room.sharing,
+            preset: room.share_settings.as_ref().map(ShareSettings::preset),
+            timer: room
+                .share_started
+                .filter(|_| room.sharing)
+                .map(|at| share_timer(now.saturating_sub(at))),
             error: room.share_error.as_ref().map(|e| match e {
                 ShareProblem::NoHardware => fl!("share-no-hardware"),
                 ShareProblem::Failed(error) => fl!("share-failed", error = error.as_str()),
@@ -1327,6 +1348,8 @@ impl RudaApp {
         let bar = self.bottom_bar(cx).unwrap_or(BottomBar {
             sharing: false,
             error: None,
+            preset: None,
+            timer: None,
         });
         let share_button = if bar.sharing {
             button("stop-sharing", fl!("share-stop"), Kind::Danger)
@@ -1335,7 +1358,7 @@ impl RudaApp {
         } else {
             button("share-screen", fl!("share-screen"), Kind::Primary)
                 .debug_selector(|| "share-screen".into())
-                .on_click(cx.listener(|this, _, _, cx| this.send(Intent::ShareScreen, cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.open_share_dialog(cx)))
         };
         let bottom_bar = div()
             .flex()
@@ -1347,6 +1370,36 @@ impl RudaApp {
             .border_color(theme::border())
             .bg(theme::elevated())
             .child(share_button)
+            .when_some(bar.preset, |d, preset| {
+                d.child(
+                    button("preset-menu", preset_name(preset), Kind::Ghost)
+                        .debug_selector(|| "preset-menu".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_preset_menu(cx))),
+                )
+                .when(self.preset_menu, |d| {
+                    d.children([Preset::Smooth, Preset::Balanced, Preset::Light].map(|p| {
+                        button(
+                            ("preset-pick", p as usize),
+                            preset_name(p),
+                            if bar.preset == Some(p) {
+                                Kind::Primary
+                            } else {
+                                Kind::Ghost
+                            },
+                        )
+                        .debug_selector(move || format!("preset-pick-{}", p as usize))
+                        .on_click(cx.listener(move |this, _, _, cx| this.apply_preset(p, cx)))
+                    }))
+                })
+            })
+            .when_some(bar.timer, |d, timer| {
+                d.child(
+                    div()
+                        .debug_selector(|| "share-timer".into())
+                        .text_color(theme::danger())
+                        .child(timer),
+                )
+            })
             .when_some(bar.error, |d, error| {
                 d.child(div().text_color(theme::danger()).child(error))
                     .child(
@@ -1556,7 +1609,10 @@ impl Render for RudaApp {
             return root.child(centered(self.waiting(model, cx)));
         }
         match self.room(cx).cloned() {
-            Some(room) => root.child(self.room_window(&room, cx)),
+            Some(room) => {
+                let dialog = self.dialog.is_some().then(|| self.share_dialog_view(cx));
+                root.child(self.room_window(&room, cx)).children(dialog)
+            }
             None => root.child(centered(self.home(cx))),
         }
     }

@@ -4,6 +4,7 @@
 //! main thread keeps the latest in a [`RoomStore`] entity and sends
 //! [`Intent`]s back. Times are offsets from the driver's origin `Instant`.
 
+use ruda_media::ShareSettings;
 use ruda_proto::{CloseCode, EndpointId, Invite, ShareId};
 use ruda_transport::Path;
 use std::collections::BTreeMap;
@@ -45,6 +46,10 @@ pub enum Intent {
     Rejoin,
     /// Share the main Display with the Room.
     ShareScreen,
+    /// Start sharing with the Share dialog's settings.
+    StartShare(ShareSettings),
+    /// While sharing: carry on with new settings.
+    ApplyShare(ShareSettings),
     StopSharing,
     /// Start or stop receiving another Member's Share.
     Watch(ShareId),
@@ -183,6 +188,10 @@ pub struct RoomView {
     pub shares: Vec<ShareView>,
     /// Why the last Share or Watch failed.
     pub share_error: Option<ShareProblem>,
+    /// The settings of this Peer's live Share.
+    pub share_settings: Option<ShareSettings>,
+    /// When this Peer's live Share started, on the driver's clock.
+    pub share_started: Option<Duration>,
 }
 
 /// A Members sidebar row's link state.
