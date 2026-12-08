@@ -11,7 +11,9 @@ use crate::audio_out::{AudioOutput, SharedMixer};
 use crate::audio_send::{AudioOutbox, AudioSend, AudioThread};
 use crate::share::{Clock, Factory, Notify, Share, ShareHandle, ShareThreads};
 use crate::viewer::{Outgoing, ReceiveOutcome, ReceiverThread, ShareReceiver, ViewerSender, Wake};
-use crate::{AudioMixer, Error, ShareSettings, Slot, StallRecovery, StallWatch, Tile, audio_bitrate};
+use crate::{
+    AudioMixer, Error, ShareSettings, Slot, StallRecovery, StallWatch, Tile, audio_bitrate,
+};
 use crate::{LayerSelector, PathSample, RateController, SharerHint};
 use ruda_capture::audio::AudioCapture;
 #[cfg(feature = "fake")]
