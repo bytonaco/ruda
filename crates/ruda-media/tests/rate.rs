@@ -233,6 +233,70 @@ fn feedback_for_unknown_viewers_or_frames_is_ignored() {
     assert_eq!(rc.bitrate(), TARGET);
 }
 
+fn ack(rc: &mut RateController, v: EndpointId, seq: u32, frame_id: u64, now: Duration) {
+    let at = now.as_micros() as u64;
+    let fb = Feedback {
+        share_id: ShareId(1),
+        generation: 0,
+        seq,
+        stalls: 0,
+        frames: vec![FrameReport {
+            frame_id,
+            bytes: 1_000,
+            first_recv_us: at,
+            last_recv_us: at,
+        }],
+    };
+    rc.on_feedback(v, now, &fb);
+}
+
+#[test]
+fn queueing_delay_is_how_long_the_oldest_unacknowledged_frame_waited() {
+    let mut rc = RateController::new(TARGET, FLOOR);
+    let v = viewer(1);
+    rc.add_viewer(v);
+    rc.on_stats(v, Duration::ZERO, &Link::new(1, None).stats());
+    // Each frame acknowledged 40 ms (the round trip) later: no queue.
+    for i in 0..30u64 {
+        let t = MS * (i as u32 * 33);
+        rc.on_sent(v, i, 1_000, t);
+        ack(&mut rc, v, i as u32 + 1, i, t + 40 * MS);
+        assert_eq!(rc.queue_delay(v, t + 40 * MS), Some(Duration::ZERO));
+    }
+    // Frames from 1 s on are never acknowledged: they wait ever longer.
+    for i in 30..60u64 {
+        rc.on_sent(v, i, 1_000, MS * (i as u32 * 33));
+    }
+    // 1 s after frame 30 left, less the round trip and a Feedback interval.
+    let sent = MS * 990;
+    assert_eq!(
+        rc.queue_delay(v, sent + SECOND),
+        Some(SECOND - 40 * MS - 50 * MS)
+    );
+    // One arrives late: the wait restarts from the frame after it.
+    ack(&mut rc, v, 99, 45, sent + SECOND);
+    // Frame 46 left at 1518 ms: 1990 - 1518 - 90.
+    assert_eq!(rc.queue_delay(v, sent + SECOND), Some(382 * MS));
+    assert_eq!(rc.queue_delay(viewer(2), SECOND), None);
+}
+
+#[test]
+fn a_paused_viewer_does_not_hold_the_encoder_down() {
+    let mut rc = RateController::new(TARGET, FLOOR);
+    let (fast, slow) = (viewer(1), viewer(2));
+    let mut links = [Link::new(1, None), Link::new(2, Some(400_000))];
+    for link in &links {
+        rc.add_viewer(link.id);
+    }
+    run(&mut rc, &mut links, Duration::ZERO, 10 * SECOND);
+    assert_eq!(rc.bitrate(), FLOOR);
+    rc.set_paused(slow, true);
+    assert_eq!(rc.bitrate(), rc.estimate(fast).unwrap());
+    assert!(rc.estimate(slow).unwrap() < FLOOR);
+    rc.set_paused(slow, false);
+    assert_eq!(rc.bitrate(), FLOOR);
+}
+
 #[derive(Debug, Clone)]
 enum Op {
     Sent {

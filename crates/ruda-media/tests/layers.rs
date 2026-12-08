@@ -42,7 +42,7 @@ fn feed(
 
 fn selector() -> LayerSelector {
     let mut layers = LayerSelector::for_preset(Preset::Balanced);
-    layers.add_viewer(A, Duration::ZERO);
+    layers.add_viewer(A);
     layers
 }
 
@@ -224,8 +224,8 @@ fn the_path_kind_plays_no_part() {
 #[test]
 fn the_sharer_is_hinted_and_its_preset_is_left_alone() {
     let mut layers = LayerSelector::for_preset(Preset::Balanced);
-    layers.add_viewer(A, Duration::ZERO);
-    layers.add_viewer(B, Duration::ZERO);
+    layers.add_viewer(A);
+    layers.add_viewer(B);
     assert_eq!(layers.hint(), SharerHint::default());
 
     feed(&mut layers, A, Duration::ZERO, 3 * SECOND, |_| {
@@ -253,7 +253,7 @@ fn the_sharer_is_hinted_and_its_preset_is_left_alone() {
     assert_eq!(layers.preset(), Preset::Balanced);
 
     let mut light = LayerSelector::for_preset(Preset::Light);
-    light.add_viewer(A, Duration::ZERO);
+    light.add_viewer(A);
     let low = |_| sample(preset_floor(Preset::Light) / 2);
     feed(&mut light, A, Duration::ZERO, 3 * SECOND, low);
     assert!(!light.hint().switch_to_light);

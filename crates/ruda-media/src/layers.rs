@@ -38,6 +38,15 @@ const PROBE_BURST: u8 = 4;
 const RELAPSE_WINDOW: Duration = Duration::from_secs(30);
 const MAX_RELAPSES: u32 = 4;
 
+/// Whether a Viewer on `delivery` gets frames of `layer`.
+pub(crate) fn carries(delivery: Delivery, layer: u8) -> bool {
+    match delivery {
+        Delivery::Full => true,
+        Delivery::Weak | Delivery::VeryWeak => layer == 0,
+        Delivery::Paused => false,
+    }
+}
+
 /// What the Sharer measured of one Viewer's path.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PathSample {
@@ -125,7 +134,7 @@ impl LayerSelector {
     }
 
     /// A new Viewer starts on both layers.
-    pub fn add_viewer(&mut self, viewer: EndpointId, now: Duration) {
+    pub fn add_viewer(&mut self, viewer: EndpointId) {
         self.viewers.entry(viewer).or_insert(ViewerLayers {
             delivery: Delivery::Full,
             since: Since::default(),
@@ -133,7 +142,7 @@ impl LayerSelector {
             last_reset: None,
             recovered_at: None,
             relapses: 0,
-            next_probe: now,
+            next_probe: Duration::ZERO,
             burst_left: PROBE_BURST,
         });
     }
@@ -148,11 +157,7 @@ impl LayerSelector {
 
     /// Whether `viewer` gets frames of `layer`.
     pub fn sends(&self, viewer: EndpointId, layer: u8) -> bool {
-        match self.delivery(viewer) {
-            Some(Delivery::Full) => true,
-            Some(Delivery::Weak | Delivery::VeryWeak) => layer == 0,
-            Some(Delivery::Paused) | None => false,
-        }
+        self.delivery(viewer).is_some_and(|d| carries(d, layer))
     }
 
     /// Takes a new sample of `viewer`'s path; returns its new delivery if
