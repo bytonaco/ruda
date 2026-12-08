@@ -239,5 +239,5 @@ share-apply = Aplicar
 
 tile-paused-by = Pausado por { $name }
 tile-minimised = Janela minimizada
-share-window-closed = Sua janela foi fechada
-share-display-closed = Sua tela foi desconectada
+share-window-closed = Sua janela foi fechada · Alterar fonte / Parar de compartilhar
+share-display-closed = Sua tela foi desconectada · Alterar fonte / Parar de compartilhar
