@@ -7,19 +7,24 @@
 //! how the deterministic simulation drives it. [`MediaEngine::threaded`]
 //! is the app's: capture, encode and each decode get their own threads.
 
+use crate::audio_out::{AudioOutput, SharedMixer};
+use crate::audio_send::{AudioOutbox, AudioSend, AudioThread};
 use crate::share::{Clock, Notify, Share, ShareHandle, ShareThreads};
 use crate::viewer::{Outgoing, ReceiverThread, ShareReceiver, ViewerSender, Wake};
-use crate::{Error, ShareSettings, Slot, StallWatch, Tile};
+use crate::{AudioMixer, Error, ShareSettings, Slot, StallWatch, Tile, audio_bitrate};
 use crate::{LayerSelector, PathSample, RateController, SharerHint};
+use ruda_capture::audio::AudioCapture;
 use ruda_capture::{Capture, GpuFrame};
 use ruda_codec::{Decoder, Encoder};
 use ruda_proto::{
-    DATAGRAM_FEEDBACK, Delivery, EndpointId, Feedback, FrameReport, KeyframeReason, Preset,
-    ShareId, ShareState, ShareStatus, decode_feedback, decode_video_frame, encode_feedback,
+    DATAGRAM_AUDIO, DATAGRAM_FEEDBACK, Delivery, EndpointId, Feedback, FrameReport, KeyframeReason,
+    Preset, ShareId, ShareState, ShareStatus, decode_audio, decode_feedback, decode_video_frame,
+    encode_feedback,
 };
 use ruda_transport::Stats;
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// Makes the platform's capture and codecs.
@@ -31,6 +36,13 @@ pub trait Backend {
     /// An encoder for frames of `size`, the capture's.
     fn encoder(&mut self, preset: Preset, size: (u32, u32)) -> Result<Self::Encoder, Error>;
     fn decoder(&mut self) -> Result<Self::Decoder, Error>;
+
+    /// Capture of the system's audio minus Rudá's own, for a Share with
+    /// audio on. Backends without it keep this default and the Share goes
+    /// out without sound.
+    fn audio_capture(&mut self, _: &ShareSettings) -> Result<Box<dyn AudioCapture>, Error> {
+        Err(ruda_capture::Error::Backend("no audio capture on this platform".into()).into())
+    }
 
     /// Capture for a Sharer's own settings. Backends that honour resolution,
     /// fps or cursor choices override it; the default knows presets only.
@@ -75,6 +87,10 @@ impl Backend for FakeBackend {
 
     fn decoder(&mut self) -> Result<Self::Decoder, Error> {
         Ok(Default::default())
+    }
+
+    fn audio_capture(&mut self, _: &ShareSettings) -> Result<Box<dyn AudioCapture>, Error> {
+        Ok(Box::new(ruda_capture::fake::FakeAudioCapture::new()))
     }
 
     fn capture_with(&mut self, settings: &ShareSettings) -> Result<Self::Capture, Error> {
@@ -200,6 +216,12 @@ impl<B: Backend> Own<B> {
     }
 }
 
+/// The local Share's audio, stepped by the caller or on its own thread.
+enum OwnAudio {
+    Stepped(AudioSend),
+    Running(AudioThread),
+}
+
 enum Decode<D> {
     Inline(ShareReceiver<D>),
     Thread(ReceiverThread),
@@ -249,7 +271,20 @@ pub struct MediaEngine<B: Backend> {
     /// Slot waits of Shares and decodes already gone.
     past_wait: Duration,
     events: VecDeque<MediaEvent>,
+    audio: Option<OwnAudio>,
+    audio_outbox: Option<AudioOutbox>,
+    /// Set by the audio thread when capture dies.
+    audio_failed: Arc<AtomicBool>,
+    /// Why the last audio start or run failed.
+    audio_error: Option<String>,
+    mixer: SharedMixer,
+    output: Option<AudioOutput>,
+    /// When audio last arrived for each watched Share.
+    audio_heard: BTreeMap<ShareId, Duration>,
 }
+
+/// Audio that arrived this recently is still flowing.
+const AUDIO_FLOWING: Duration = Duration::from_millis(100);
 
 impl<B: Backend> MediaEngine<B> {
     pub fn new(backend: B) -> Self {
@@ -268,6 +303,13 @@ impl<B: Backend> MediaEngine<B> {
             reports: BTreeMap::new(),
             past_wait: Duration::ZERO,
             events: VecDeque::new(),
+            audio: None,
+            audio_outbox: None,
+            audio_failed: Arc::new(AtomicBool::new(false)),
+            audio_error: None,
+            mixer: Arc::new(Mutex::new(AudioMixer::new())),
+            output: None,
+            audio_heard: BTreeMap::new(),
         }
     }
 
@@ -292,6 +334,15 @@ impl<B: Backend> MediaEngine<B> {
     }
 
     pub fn poll_event(&mut self) -> Option<MediaEvent> {
+        if self.audio_failed.swap(false, Ordering::Relaxed) {
+            self.stop_audio();
+            self.audio_error = Some("audio capture stopped".into());
+            if let Some(handle) = self.share() {
+                handle.set_has_audio(false);
+                self.events
+                    .push_back(MediaEvent::ShareState(handle.state()));
+            }
+        }
         for (share_id, decode) in &self.receivers {
             if let Decode::Thread(t) = decode
                 && let Some(reason) = t.poll_keyframe_needed()
@@ -332,6 +383,10 @@ impl<B: Backend> MediaEngine<B> {
         let share = Share::with_settings(share_id, settings, capture, encoder);
         self.rate = Some(RateController::for_settings(settings));
         self.layers = Some(LayerSelector::for_settings(settings));
+        self.audio_error = None;
+        if settings.audio {
+            self.start_audio(share_id, settings, &share.handle());
+        }
         self.events
             .push_back(MediaEvent::ShareState(share.handle().state()));
         self.share = Some(match &self.threads {
@@ -355,12 +410,128 @@ impl<B: Backend> MediaEngine<B> {
             threads.stop();
         }
         self.senders.clear();
+        self.stop_audio();
         self.rate = None;
         self.layers = None;
         self.set_hint(SharerHint::default());
         let mut state = handle.state();
         state.state = ShareStatus::Ended;
         self.events.push_back(MediaEvent::ShareState(state));
+    }
+
+    /// Starts the Share's audio. A failure leaves the Share without sound:
+    /// video goes on and `has_audio` stays false.
+    fn start_audio(&mut self, share_id: ShareId, settings: &ShareSettings, handle: &ShareHandle) {
+        // Rudá's own audio client must exist before the tap, so the tap can
+        // leave it out: start playback first.
+        self.ensure_output();
+        let generation = handle.state().generation;
+        let started = self.backend.audio_capture(settings).and_then(|capture| {
+            AudioSend::new(
+                share_id,
+                generation,
+                audio_bitrate(settings.base()),
+                capture,
+            )
+        });
+        match started {
+            Ok(send) => {
+                self.audio_outbox = Some(send.outbox());
+                self.audio = Some(match &self.threads {
+                    None => OwnAudio::Stepped(send),
+                    Some(t) => {
+                        OwnAudio::Running(send.spawn(t.clock.clone(), self.audio_failed.clone()))
+                    }
+                });
+                handle.set_has_audio(true);
+            }
+            Err(e) => self.audio_error = Some(e.to_string()),
+        }
+    }
+
+    fn stop_audio(&mut self) {
+        if let Some(OwnAudio::Running(t)) = self.audio.take() {
+            t.stop();
+        }
+        self.audio = None;
+        self.audio_outbox = None;
+    }
+
+    /// Why the local Share has no audio though it was asked for, if so.
+    pub fn audio_error(&self) -> Option<&str> {
+        self.audio_error.as_deref()
+    }
+
+    /// Opens the output device (threaded engines only).
+    fn ensure_output(&mut self) {
+        if self.output.is_none()
+            && let Some(t) = &self.threads
+        {
+            self.output = Some(AudioOutput::start(self.mixer.clone(), t.clock.clone()));
+        }
+    }
+
+    /// The local Share's audio datagrams, one copy per subscribed Viewer.
+    /// The driver sends them before video: they never wait behind it, and
+    /// they go whatever state the Viewer's video is in.
+    pub fn outgoing_audio(&mut self) -> Vec<(EndpointId, Vec<u8>)> {
+        let Some(outbox) = &self.audio_outbox else {
+            return Vec::new();
+        };
+        let packets = outbox.take();
+        let mut out = Vec::with_capacity(packets.len() * self.senders.len());
+        for packet in &packets {
+            for viewer in self.senders.keys() {
+                out.push((*viewer, packet.clone()));
+            }
+        }
+        out
+    }
+
+    /// Mutes or unmutes a watched Share for this Viewer only.
+    pub fn set_audio_muted(&mut self, share_id: ShareId, muted: bool) {
+        self.mixer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_local_mute(share_id, muted);
+    }
+
+    pub fn audio_muted(&self, share_id: ShareId) -> bool {
+        self.mixer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .local_mute(share_id)
+    }
+
+    /// Fills `out` (interleaved stereo, 48 kHz) with what the Viewer hears
+    /// at `now`. The output device does this itself in a threaded engine.
+    pub fn pull_audio(&mut self, now: Duration, out: &mut [f32]) {
+        self.mixer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mix(now, out);
+    }
+
+    /// Jitter-buffer counters of a heard Share.
+    pub fn audio_stats(&self, share_id: ShareId) -> Option<crate::JitterStats> {
+        self.mixer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .stats(share_id)
+    }
+
+    /// Mutes audio of Shares whose link is down, and unmutes it when it
+    /// returns. Video that merely pauses leaves audio playing.
+    fn sync_audio_stalls(&mut self, now: Duration) {
+        let mut mixer = self.mixer.lock().unwrap_or_else(|e| e.into_inner());
+        for (share_id, watch) in &self.stalls {
+            let flowing = self
+                .audio_heard
+                .get(share_id)
+                .is_some_and(|at| now < *at + AUDIO_FLOWING);
+            let muted = watch.tile(now).audio_muted() && (watch.link_down() || !flowing);
+            mixer.set_stall_mute(*share_id, muted);
+        }
     }
 
     pub fn add_viewer(&mut self, share_id: ShareId, viewer: EndpointId) {
@@ -403,6 +574,13 @@ impl<B: Backend> MediaEngine<B> {
     /// Runs the local Share's capture and encode once, on this thread. A
     /// threaded engine's Share runs by itself.
     pub fn step(&mut self, now: Duration) -> Result<(), Error> {
+        self.sync_audio_stalls(now);
+        if let Some(OwnAudio::Stepped(audio)) = &mut self.audio
+            && let Err(e) = audio.step(now)
+        {
+            self.audio_failed.store(true, Ordering::Relaxed);
+            self.audio_error = Some(e.to_string());
+        }
         match &mut self.share {
             Some(Own::Stepped(share)) => share.step(now),
             _ => Ok(()),
@@ -438,6 +616,16 @@ impl<B: Backend> MediaEngine<B> {
     /// Takes one datagram from `from`. Feedback about the local Share
     /// feeds its rate control; other datagrams are not media's.
     pub fn receive_datagram(&mut self, now: Duration, from: EndpointId, bytes: &[u8]) {
+        if bytes.first() == Some(&DATAGRAM_AUDIO) {
+            if let Ok(packet) = decode_audio(bytes) {
+                self.audio_heard.insert(packet.share_id, now);
+                self.mixer
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(now, &packet);
+            }
+            return;
+        }
         if bytes.first() != Some(&DATAGRAM_FEEDBACK) {
             return;
         }
@@ -565,11 +753,22 @@ impl<B: Backend> MediaEngine<B> {
             self.receivers.insert(share_id, decode);
             self.reports.insert(share_id, Report::default());
         }
+        // Subscribing implies audio.
+        self.mixer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .add(share_id);
+        self.ensure_output();
         Ok(())
     }
 
     pub fn unwatch(&mut self, share_id: ShareId) {
         self.stalls.remove(&share_id);
+        self.audio_heard.remove(&share_id);
+        self.mixer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(share_id);
         self.reports.remove(&share_id);
         if let Some(r) = self.receivers.remove(&share_id) {
             self.past_wait = self.past_wait.max(r.display().stats().max_wait);
@@ -663,6 +862,7 @@ impl<B: Backend> MediaEngine<B> {
 
 impl<B: Backend> Drop for MediaEngine<B> {
     fn drop(&mut self) {
+        self.stop_audio();
         if let Some(Own::Running(threads)) = self.share.take() {
             threads.stop();
         }

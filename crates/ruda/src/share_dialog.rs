@@ -34,7 +34,6 @@ pub struct ShareDialog {
     sharing: bool,
     /// Members who may watch: the upload estimate multiplies by them.
     viewers: usize,
-    audio: bool,
 }
 
 impl ShareDialog {
@@ -44,7 +43,6 @@ impl ShareDialog {
             settings,
             sharing,
             viewers,
-            audio: false,
         }
     }
 
@@ -77,7 +75,10 @@ impl ShareDialog {
     /// Picks a preset, dropping every advanced change.
     pub fn pick_preset(&mut self, preset: Preset) {
         if preset != Preset::Custom {
+            // A preset brings its own picture settings, never the audio's.
+            let audio = self.settings.audio;
             self.settings = ShareSettings::from_preset(preset);
+            self.settings.audio = audio;
         }
     }
 
@@ -112,14 +113,19 @@ impl ShareDialog {
         self.settings.cursor = cursor;
     }
 
+    /// Share all system audio except Rudá's.
     pub fn set_audio(&mut self, on: bool) {
-        self.audio = on;
+        self.settings.audio = on;
+    }
+
+    pub fn audio(&self) -> bool {
+        self.settings.audio
     }
 
     /// What this Share costs to upload, in bits per second: the bitrate and
     /// audio, once per Viewer.
     pub fn upload_bps(&self) -> u64 {
-        let audio = if self.audio {
+        let audio = if self.settings.audio {
             u64::from(audio_bitrate(self.settings.base()))
         } else {
             0

@@ -49,6 +49,13 @@ impl Backend for NativeBackend {
         Ok(VtEncoder::new(config)?)
     }
 
+    fn audio_capture(
+        &mut self,
+        _: &ShareSettings,
+    ) -> Result<Box<dyn ruda_capture::audio::AudioCapture>, Error> {
+        Ok(Box::new(ruda_capture::macos::audio::ProcessTap::start()?))
+    }
+
     fn decoder(&mut self) -> Result<VtDecoder, Error> {
         if !hardware_decode_available() {
             return Err(ruda_codec::Error::NoHardware.into());

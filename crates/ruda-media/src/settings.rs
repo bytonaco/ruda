@@ -52,6 +52,9 @@ pub struct ShareSettings {
     /// `None` is Auto: the base preset's target.
     pub bitrate: Option<u32>,
     pub cursor: bool,
+    /// Share the system's audio, minus Rudá's own. Off by default; it is
+    /// not part of what makes a preset Custom.
+    pub audio: bool,
 }
 
 impl Default for ShareSettings {
@@ -77,13 +80,18 @@ impl ShareSettings {
             fps,
             bitrate: None,
             cursor: true,
+            audio: false,
         }
     }
 
     /// The Quality Preset these settings still are, or `Custom` after any
     /// advanced change.
     pub fn preset(&self) -> Preset {
-        if *self == Self::from_preset(self.base) {
+        let preset = ShareSettings {
+            audio: self.audio,
+            ..Self::from_preset(self.base)
+        };
+        if *self == preset {
             self.base
         } else {
             Preset::Custom

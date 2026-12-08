@@ -110,6 +110,12 @@ impl ShareHandle {
         self.lock().bitrate
     }
 
+    /// Whether the Share carries audio now; the Room hears of it through
+    /// the next `ShareState`.
+    pub fn set_has_audio(&self, on: bool) {
+        self.lock().state.has_audio = on;
+    }
+
     pub fn request_keyframe(&self) {
         self.lock().gate.request();
     }

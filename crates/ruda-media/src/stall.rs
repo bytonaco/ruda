@@ -49,6 +49,11 @@ impl StallWatch {
         self.gap.get_or_insert(now);
     }
 
+    /// The link to the Sharer is down right now.
+    pub fn link_down(&self) -> bool {
+        self.gap.is_some()
+    }
+
     pub fn tile(&self, now: Duration) -> Tile {
         let Some(since) = self.last_frame.or(self.gap) else {
             return Tile::Live;

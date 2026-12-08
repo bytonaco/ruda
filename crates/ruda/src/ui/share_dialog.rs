@@ -111,7 +111,14 @@ impl RudaApp {
     /// The bottom bar's preset menu: carries on sharing with `preset`.
     pub(super) fn apply_preset(&mut self, preset: Preset, cx: &mut Context<Self>) {
         self.preset_menu = false;
-        self.send(Intent::ApplyShare(ShareSettings::from_preset(preset)), cx);
+        // The Share's audio stays as it is.
+        let audio = self
+            .room(cx)
+            .and_then(|r| r.share_settings)
+            .is_some_and(|s| s.audio);
+        let mut settings = ShareSettings::from_preset(preset);
+        settings.audio = audio;
+        self.send(Intent::ApplyShare(settings), cx);
         cx.notify();
     }
 
@@ -134,7 +141,7 @@ impl RudaApp {
         });
         let body = match dialog.tab() {
             Tab::Source => muted(fl!("share-source-placeholder")).into_any_element(),
-            Tab::Audio => muted(fl!("share-audio-placeholder")).into_any_element(),
+            Tab::Audio => self.audio_tab(&dialog, cx),
             Tab::Quality => self.quality_tab(&dialog, cx),
             Tab::Advanced => self.advanced_tab(&dialog, cx),
         };
@@ -182,6 +189,30 @@ impl RudaApp {
                     .child(div().min_h(px(150.)).child(body))
                     .child(footer),
             )
+            .into_any_element()
+    }
+
+    fn audio_tab(&self, dialog: &ShareDialog, cx: &mut Context<Self>) -> AnyElement {
+        let on = dialog.audio();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().flex_1().child(fl!("share-audio-switch")))
+                    .child(
+                        choice("share-audio", 0, if on { "✓" } else { "–" }, on).on_click(
+                            cx.listener(move |this, _, _, cx| {
+                                this.edit_dialog(cx, |d| d.set_audio(!on))
+                            }),
+                        ),
+                    ),
+            )
+            .child(muted(fl!("share-audio-desc")))
             .into_any_element()
     }
 
