@@ -272,6 +272,20 @@ fn held_hello_is_refused_if_the_roster_does_not_list_it() {
 }
 
 #[test]
+fn a_stale_removed_close_does_not_drop_a_redial_after_re_admission() {
+    // Removed, then admitted again: the old mesh link's `Removed` close
+    // lands after the new dial went out.
+    let mut m = member(roster(6, &[OWNER, ME, peer(9)]));
+    drain(&mut m);
+    m.handle(MemberEvent::ClosedWith {
+        from: peer(9),
+        code: CloseCode::Removed,
+    });
+    m.handle(from(peer(9), welcome()));
+    assert_eq!(m.connected(), [peer(9)]);
+}
+
+#[test]
 fn closed_link_is_no_longer_connected() {
     let mut m = member(roster(2, &[OWNER, ME, peer(9)]));
     m.handle(from(peer(9), welcome()));

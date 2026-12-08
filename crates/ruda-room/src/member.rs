@@ -321,6 +321,16 @@ impl Member {
             MemberEvent::ClosedWith { from, code } => match code {
                 // A newer connection took over, or the old one broke.
                 CloseCode::Superseded | CloseCode::InternalError => self.lost(from),
+                // Mesh peers send `Removed` only to a removed Member, so
+                // once admitted again it is about an older link: the new
+                // dial stands.
+                CloseCode::Removed
+                    if from != self.config.owner
+                        && self
+                            .links
+                            .get(&from)
+                            .is_some_and(|l| l.state == State::Dialing) => {}
+                CloseCode::Removed if from != self.config.owner => self.lost(from),
                 _ if from == self.config.owner => {
                     let status = match code {
                         CloseCode::DroppedAfterGrace => MemberStatus::Disconnected,
