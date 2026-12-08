@@ -121,3 +121,23 @@ fn known_hello_still_decodes_with_unknown_trailing_fields() {
 fn garbage_body_is_malformed_not_skipped() {
     assert_eq!(all(&framed(vec![0xff, 0xff])), Err(FrameError::Malformed));
 }
+
+#[test]
+fn unknown_codec_in_a_share_state_decodes_as_unknown() {
+    // A `ShareState` from a newer minor whose codec index we do not know.
+    let mut e = Encoder::new(Vec::new());
+    e.array(2).unwrap().u8(4).unwrap().array(1).unwrap();
+    e.array(9).unwrap();
+    e.u64(5).unwrap().u32(0).unwrap();
+    e.array(2).unwrap().u8(0).unwrap().array(0).unwrap(); // Live
+    e.u8(77).unwrap(); // codec: unknown
+    e.u8(1).unwrap(); // Balanced
+    e.u32(1280).unwrap().u32(720).unwrap().u32(30).unwrap();
+    e.bool(false).unwrap();
+    let msgs = all(&framed(e.into_writer())).unwrap();
+    let [ControlMessage::ShareState(state)] = msgs.as_slice() else {
+        panic!("not a share state: {msgs:?}")
+    };
+    assert_eq!(state.codec, ruda_proto::Codec::Unknown);
+    assert_eq!(state.width, 1280);
+}

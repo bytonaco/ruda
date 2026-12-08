@@ -140,6 +140,11 @@ fn control_vectors() -> Vec<(&'static str, ControlMessage, &'static str)> {
             },
             "05820a820701",
         ),
+        (
+            "caps_changed",
+            ControlMessage::CapsChanged { caps: Caps(2) },
+            "04820b8102",
+        ),
     ]
 }
 
@@ -184,6 +189,7 @@ fn control_message_indices_are_frozen() {
             ("incompatible", 8),
             ("profile", 9),
             ("delivery", 10),
+            ("caps_changed", 11),
         ]
     );
 }
