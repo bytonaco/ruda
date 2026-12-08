@@ -270,6 +270,7 @@ impl<D: Decoder> ShareReceiver<D> {
                 }
             }
             Err(e) => {
+                self.loss.decode_failed(now);
                 if !matches!(e, CodecError::NeedKeyframe) {
                     self.decode_errors += 1;
                     if self.factory.is_some() {

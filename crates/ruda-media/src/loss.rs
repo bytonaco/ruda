@@ -103,6 +103,13 @@ impl LossRecovery {
         None
     }
 
+    /// The decoder failed on a frame: nothing decodes until an IDR. The
+    /// caller asks for it itself, so this one counts as the request.
+    pub fn decode_failed(&mut self, now: Duration) {
+        self.broken = true;
+        self.asked_at = Some(now);
+    }
+
     /// At most one request per [`KEYFRAME_MERGE`]; an LTR-P frame first,
     /// then IDRs.
     fn ask(&mut self, now: Duration) -> Option<Recovery> {
