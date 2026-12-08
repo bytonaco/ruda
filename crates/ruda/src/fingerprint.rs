@@ -4,13 +4,14 @@
 
 use ruda_proto::EndpointId;
 
-/// 64 emoji, picked to look different from each other. Index `i` is named
-/// by the message `fingerprint-emoji-{i}` in every language.
+/// Matrix's SAS emoji (sas-emoji-v1), in its order. Index `i` is named by
+/// the message `fingerprint-emoji-{i}`, which carries sas-emoji-v1-i18n's
+/// name for it in each language.
 pub const TABLE: [&str; 64] = [
-    "🐶", "🐱", "🐭", "🦔", "🐰", "🦊", "🐻", "🐼", "🐨", "🐯", "🦁", "🐮", "🐷", "🐸", "🐵", "🐔",
-    "🐧", "🐦", "🦆", "🦉", "🦄", "🐝", "🦋", "🐢", "🐍", "🐙", "🦀", "🐬", "🐳", "🦈", "🐘", "🦒",
-    "🌵", "🌲", "🌴", "🍄", "🌸", "🌻", "🌈", "⭐", "🌙", "🌞", "🔥", "💧", "⚡", "🌍", "🌊", "🍀",
-    "🍎", "🍌", "🍇", "🍓", "🍉", "🍕", "🍩", "🍪", "🎈", "🔑", "🔔", "🎸", "🚀", "⚓", "🎁", "⏰",
+    "🐶", "🐱", "🦁", "🐎", "🦄", "🐷", "🐘", "🐰", "🐼", "🐓", "🐧", "🐢", "🐟", "🐙", "🦋", "🌷",
+    "🌳", "🌵", "🍄", "🌏", "🌙", "☁️", "🔥", "🍌", "🍎", "🍓", "🌽", "🍕", "🎂", "❤️", "😀", "🤖",
+    "🎩", "👓", "🔧", "🎅", "👍", "☂️", "⌛", "⏰", "🎁", "💡", "📕", "✏️", "📎", "✂️", "🔒", "🔑",
+    "🔨", "☎️", "🏁", "🚂", "🚲", "✈️", "🚀", "🏆", "⚽", "🎸", "🎺", "🔔", "⚓", "🎧", "📁", "📌",
 ];
 
 /// Number of emoji in a Fingerprint.

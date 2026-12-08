@@ -63,7 +63,17 @@ fn every_language_names_every_emoji_distinctly() {
 fn names_follow_the_glyph_order() {
     let id = EndpointId([0; 32]);
     assert_eq!(fingerprint::indices(&id), [0; 7]);
-    assert_eq!(fingerprint::names("en", &id), ["dog"; 7].join(", "));
-    assert_eq!(fingerprint::names("es", &id), ["perro"; 7].join(", "));
-    assert_eq!(fingerprint::names("pt-BR", &id), ["cachorro"; 7].join(", "));
+    assert_eq!(fingerprint::names("en", &id), ["Dog"; 7].join(", "));
+    assert_eq!(fingerprint::names("es", &id), ["Perro"; 7].join(", "));
+    assert_eq!(fingerprint::names("pt-BR", &id), ["Cachorro"; 7].join(", "));
+}
+
+#[test]
+fn the_table_is_matrix_sas_emoji_v1_with_its_names() {
+    // Spot checks against matrix-spec data-definitions/sas-emoji.json.
+    assert_eq!((TABLE[2], TABLE[3], TABLE[63]), ("🦁", "🐎", "📌"));
+    let name = |lang, i| ruda::i18n::emoji_name(lang, i);
+    assert_eq!(name("en", 2), "Lion");
+    assert_eq!(name("es", 36), "Pulgar arriba");
+    assert_eq!(name("pt-BR", 63), "Alfinete");
 }
