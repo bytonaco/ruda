@@ -89,3 +89,48 @@ fn the_base_layer_carries_sixty_percent_of_the_bitrate() {
     assert_eq!(all, 300_000);
     assert_eq!(base, 180_000);
 }
+
+#[test]
+fn encoders_have_no_ltr_unless_they_say_so() {
+    let mut enc = FakeEncoder::default();
+    assert!(!enc.ltr());
+    let key = enc.encode(frame(0), true).unwrap();
+    assert!(!key.ltr_mark);
+    enc.ack_ltr(0);
+    assert!(!enc.refresh_ltr());
+}
+
+#[test]
+fn ltr_encoder_marks_base_frames_and_recovers_from_an_acked_one() {
+    let mut enc = FakeEncoder::default().with_ltr();
+    assert!(enc.ltr());
+    let out: Vec<_> = (0..10)
+        .map(|i| enc.encode(frame(i), i == 0).unwrap())
+        .collect();
+    let marked: Vec<_> = out
+        .iter()
+        .filter(|f| f.ltr_mark)
+        .map(|f| f.frame_id)
+        .collect();
+    // The IDR and every eighth frame after it, all on the base layer.
+    assert_eq!(marked, [0, 8]);
+    assert!(out.iter().filter(|f| f.ltr_mark).all(|f| f.layer == 0));
+    // Nothing acked yet: no recovery possible.
+    assert!(!enc.refresh_ltr());
+    enc.ack_ltr(8);
+    assert!(enc.refresh_ltr());
+    let p = enc.encode(frame(10), false).unwrap();
+    assert!(p.refs_ltr && !p.keyframe);
+    assert_eq!(p.layer, 0);
+    // Only the frame after the refresh refers to the LTR.
+    assert!(!enc.encode(frame(11), false).unwrap().refs_ltr);
+}
+
+#[test]
+fn an_idr_forgets_acked_ltrs() {
+    let mut enc = FakeEncoder::default().with_ltr();
+    enc.encode(frame(0), true).unwrap();
+    enc.ack_ltr(0);
+    enc.encode(frame(1), true).unwrap();
+    assert!(!enc.refresh_ltr());
+}

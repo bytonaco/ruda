@@ -15,6 +15,7 @@ mod native;
 #[path = "native_windows.rs"]
 mod native;
 mod rate;
+mod recovery;
 mod settings;
 mod share;
 mod slot;
@@ -34,6 +35,7 @@ pub use layers::{
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use native::NativeBackend;
 pub use rate::{RateController, preset_floor};
+pub use recovery::{LossRecovery, Recovery, STALL_IDR_AFTER, StallRecovery, Verdict};
 pub use ruda_capture::GpuFrame;
 pub use settings::{
     FPS_CHOICES, MAX_BITRATE, MIN_BITRATE, ResolutionCap, ShareSettings, audio_bitrate,

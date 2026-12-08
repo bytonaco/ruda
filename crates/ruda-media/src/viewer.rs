@@ -1,8 +1,8 @@
 //! Per-Viewer sending on the Sharer, and per-Share decoding on the Viewer.
 
-use crate::Slot;
 use crate::layers::carries;
 use crate::share::{ShareHandle, ViewerSlot};
+use crate::{LossRecovery, Recovery, Slot};
 use ruda_capture::GpuFrame;
 use ruda_codec::{Decoder, EncodedFrame, Error as CodecError};
 use ruda_proto::{
@@ -25,6 +25,19 @@ pub fn priority(frame: &EncodedFrame) -> Priority {
         (false, 0) => Priority::Base,
         (false, _) => Priority::Enhancement,
     }
+}
+
+/// Header flags of an encoded frame: keyframe, LTR bits, base sequence.
+fn frame_flags(frame: &EncodedFrame) -> FrameFlags {
+    let bits = [
+        (frame.keyframe, FrameFlags::KEYFRAME),
+        (frame.ltr_mark, FrameFlags::LTR_MARK),
+        (frame.refs_ltr, FrameFlags::REFS_LTR),
+    ]
+    .into_iter()
+    .filter(|(on, _)| *on)
+    .fold(0, |acc, (_, f)| acc | f.0);
+    FrameFlags(bits).with_base_seq(frame.base_seq)
 }
 
 /// One video frame ready for the wire.
@@ -97,11 +110,7 @@ impl ViewerSender {
             generation: state.generation,
             frame_id: frame.frame_id,
             layer: frame.layer,
-            flags: if frame.keyframe {
-                FrameFlags::KEYFRAME
-            } else {
-                FrameFlags::default()
-            },
+            flags: frame_flags(&frame),
             capture_ts_us: frame.capture_ts_us,
             send_ts_us: now.as_micros() as u64,
         };
@@ -130,6 +139,32 @@ impl ViewerSender {
 pub struct ReceiveOutcome {
     /// Ask the Sharer for an IDR.
     pub keyframe_needed: Option<KeyframeReason>,
+    /// Ask the Sharer for an LTR-P frame: `LtrRecovery` with the newest
+    /// frame decoded.
+    pub ltr_recovery: Option<u64>,
+    /// Ack this LTR frame to the Sharer.
+    pub ltr_ack: Option<u64>,
+}
+
+impl ReceiveOutcome {
+    fn asking(request: Option<Recovery>) -> Self {
+        match request {
+            Some(Recovery::Ltr { last_good_frame_id }) => ReceiveOutcome {
+                ltr_recovery: Some(last_good_frame_id),
+                ..Default::default()
+            },
+            Some(Recovery::Keyframe(reason)) => ReceiveOutcome {
+                keyframe_needed: Some(reason),
+                ..Default::default()
+            },
+            None => ReceiveOutcome::default(),
+        }
+    }
+
+    /// Whether the Sharer needs to hear nothing about this frame.
+    pub fn is_empty(&self) -> bool {
+        *self == ReceiveOutcome::default()
+    }
 }
 
 /// The one decode of a subscribed Share; its output slot serves every
@@ -141,6 +176,7 @@ pub struct ShareReceiver<D> {
     display: Arc<Slot<GpuFrame>>,
     asked_keyframe: bool,
     decode_errors: u64,
+    loss: LossRecovery,
 }
 
 impl<D: Decoder> ShareReceiver<D> {
@@ -152,6 +188,7 @@ impl<D: Decoder> ShareReceiver<D> {
             display: Arc::new(Slot::new()),
             asked_keyframe: false,
             decode_errors: 0,
+            loss: LossRecovery::new(),
         }
     }
 
@@ -183,7 +220,14 @@ impl<D: Decoder> ShareReceiver<D> {
         {
             return ReceiveOutcome::default();
         }
+        if header.generation > self.generation {
+            self.loss = LossRecovery::new();
+        }
         self.generation = header.generation;
+        let verdict = self.loss.frame(now, &header);
+        if !verdict.decode {
+            return ReceiveOutcome::asking(verdict.request);
+        }
         match self.decoder.decode(payload) {
             Ok(mut frame) => {
                 frame.set_capture_ts_us(header.capture_ts_us);
@@ -191,7 +235,10 @@ impl<D: Decoder> ShareReceiver<D> {
                     self.asked_keyframe = false;
                 }
                 self.display.put(frame, now);
-                ReceiveOutcome::default()
+                ReceiveOutcome {
+                    ltr_ack: self.loss.decoded(&header),
+                    ..Default::default()
+                }
             }
             Err(e) => {
                 if !matches!(e, CodecError::NeedKeyframe) {
@@ -203,6 +250,7 @@ impl<D: Decoder> ShareReceiver<D> {
                 self.asked_keyframe = true;
                 ReceiveOutcome {
                     keyframe_needed: Some(KeyframeReason::DecoderReset),
+                    ..Default::default()
                 }
             }
         }
@@ -218,7 +266,7 @@ pub type Wake = Arc<dyn Fn(ShareId, &Arc<Slot<GpuFrame>>) + Send + Sync>;
 pub struct ReceiverThread {
     share_id: ShareId,
     frames: Option<mpsc::Sender<(Duration, Vec<u8>)>>,
-    keyframes: mpsc::Receiver<KeyframeReason>,
+    outcomes: mpsc::Receiver<ReceiveOutcome>,
     display: Arc<Slot<GpuFrame>>,
     decode_errors: Arc<AtomicU64>,
     thread: Option<JoinHandle<()>>,
@@ -229,7 +277,7 @@ impl<D: Decoder + 'static> ShareReceiver<D> {
     /// each decoded frame.
     pub fn spawn(mut self, wake: Wake) -> ReceiverThread {
         let (frames, rx) = mpsc::channel::<(Duration, Vec<u8>)>();
-        let (keyframe_tx, keyframes) = mpsc::channel();
+        let (outcome_tx, outcomes) = mpsc::channel();
         let display = self.display.clone();
         let decode_errors = Arc::new(AtomicU64::new(0));
         let errors = decode_errors.clone();
@@ -241,8 +289,8 @@ impl<D: Decoder + 'static> ShareReceiver<D> {
                     let before = self.display.stats().puts;
                     let out = self.receive(now, &bytes);
                     errors.store(self.decode_errors, Ordering::Relaxed);
-                    if let Some(reason) = out.keyframe_needed {
-                        let _ = keyframe_tx.send(reason);
+                    if !out.is_empty() {
+                        let _ = outcome_tx.send(out);
                     }
                     if self.display.stats().puts > before {
                         wake(share_id, &self.display);
@@ -253,7 +301,7 @@ impl<D: Decoder + 'static> ShareReceiver<D> {
         ReceiverThread {
             share_id,
             frames: Some(frames),
-            keyframes,
+            outcomes,
             display,
             decode_errors,
             thread: Some(thread),
@@ -273,9 +321,10 @@ impl ReceiverThread {
         }
     }
 
-    /// An IDR request from the decoder, if any.
-    pub fn poll_keyframe_needed(&self) -> Option<KeyframeReason> {
-        self.keyframes.try_recv().ok()
+    /// The next thing the decode thread has for the Sharer, if any: an
+    /// IDR or LTR-P request, or an LTR ack.
+    pub fn poll_outcome(&self) -> Option<ReceiveOutcome> {
+        self.outcomes.try_recv().ok()
     }
 
     pub fn display(&self) -> &Arc<Slot<GpuFrame>> {

@@ -5,7 +5,7 @@ use crate::{Error, KeyframeGate, ShareSettings, Slot};
 use ruda_capture::{Capture, GpuFrame};
 use ruda_codec::{EncodeConfig, EncodedFrame, Encoder, Error as CodecError};
 use ruda_proto::{Codec, EndpointId, Preset, ShareId, ShareState, ShareStatus};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
@@ -54,6 +54,56 @@ struct Fanout {
     bitrate: u32,
     /// Set when `bitrate` changed and the encoder has not been told yet.
     bitrate_changed: bool,
+    ltr: LtrState,
+}
+
+/// LTR acks of the Share's Viewers since the last IDR, and a pending
+/// recovery.
+#[derive(Default)]
+struct LtrState {
+    acks: BTreeMap<EndpointId, BTreeSet<u64>>,
+    /// Acked by every Viewer and passed to the encoder.
+    told: BTreeSet<u64>,
+    /// Frame id of the last IDR: older acks mean nothing.
+    since: u64,
+    /// A Viewer asked for an LTR-P frame.
+    recover: bool,
+    /// LTR-P frames encoded so far.
+    recoveries: u64,
+    /// Base sequence of the newest encoded base frame.
+    base_seq: u8,
+}
+
+impl LtrState {
+    /// LTR frames every Viewer acked that the encoder has not heard of.
+    fn newly_common(&mut self) -> Vec<u64> {
+        let mut sets = self.acks.values();
+        let Some(first) = sets.next() else {
+            return Vec::new();
+        };
+        let common: BTreeSet<u64> = sets.fold(first.clone(), |acc, s| &acc & s);
+        let new: Vec<u64> = common.difference(&self.told).copied().collect();
+        self.told.extend(&new);
+        new
+    }
+
+    /// Notes an encoded frame and gives it its base sequence.
+    fn encoded(&mut self, frame: &mut EncodedFrame) {
+        if frame.keyframe {
+            self.base_seq = 0;
+            self.since = frame.frame_id;
+            self.told.clear();
+            for acks in self.acks.values_mut() {
+                acks.clear();
+            }
+        } else if frame.layer == 0 {
+            self.base_seq = (self.base_seq + 1) & 0x0F;
+        }
+        if frame.refs_ltr {
+            self.recoveries += 1;
+        }
+        frame.base_seq = self.base_seq;
+    }
 }
 
 /// A callback from a pipeline thread.
@@ -79,11 +129,13 @@ impl ShareHandle {
     pub fn add_viewer(&self, viewer: EndpointId) -> ViewerSlot {
         let mut f = self.lock();
         f.gate.request();
+        f.ltr.acks.entry(viewer).or_default();
         f.viewers.entry(viewer).or_default().clone()
     }
 
     pub fn remove_viewer(&self, viewer: EndpointId) {
         let mut f = self.lock();
+        f.ltr.acks.remove(&viewer);
         if let Some(slot) = f.viewers.remove(&viewer) {
             slot.close();
             f.removed_wait = f.removed_wait.max(slot.stats().max_wait);
@@ -112,6 +164,28 @@ impl ShareHandle {
 
     pub fn request_keyframe(&self) {
         self.lock().gate.request();
+    }
+
+    /// `viewer` decoded the LTR frame `frame_id`.
+    pub fn ltr_ack(&self, viewer: EndpointId, frame_id: u64) {
+        let mut f = self.lock();
+        let since = f.ltr.since;
+        if frame_id >= since
+            && let Some(acks) = f.ltr.acks.get_mut(&viewer)
+        {
+            acks.insert(frame_id);
+        }
+    }
+
+    /// A Viewer lost a base frame: the next frame is an LTR-P frame if
+    /// the encoder has an LTR frame every Viewer acked, else an IDR.
+    pub fn ltr_recovery(&self) {
+        self.lock().ltr.recover = true;
+    }
+
+    /// LTR-P frames encoded so far.
+    pub fn ltr_recoveries(&self) -> u64 {
+        self.lock().ltr.recoveries
     }
 
     /// IDRs encoded so far.
@@ -156,17 +230,31 @@ struct EncodeStage<E> {
 
 impl<E: Encoder> EncodeStage<E> {
     fn encode(&mut self, frame: GpuFrame, now: Duration) -> Result<(), Error> {
-        let (keyframe, bitrate) = {
+        let (mut keyframe, bitrate, acked, recover) = {
             let mut f = self.handle.lock();
             let bitrate = std::mem::take(&mut f.bitrate_changed).then_some(f.bitrate);
-            (f.gate.take(now), bitrate)
+            let acked = f.ltr.newly_common();
+            let recover = std::mem::take(&mut f.ltr.recover);
+            (f.gate.take(now), bitrate, acked, recover)
         };
         if let Some(bps) = bitrate {
             // A refused change keeps the old bitrate; the Share goes on.
             let _ = self.encoder.set_bitrate(bps);
         }
+        for frame_id in acked {
+            self.encoder.ack_ltr(frame_id);
+        }
+        if recover && !keyframe && !self.encoder.refresh_ltr() {
+            // No LTR frame every Viewer has: an IDR, merged as usual.
+            let mut f = self.handle.lock();
+            f.gate.request();
+            keyframe = f.gate.take(now);
+        }
         let encoded = match self.encoder.encode(frame, keyframe) {
-            Ok(encoded) => Arc::new(encoded),
+            Ok(mut encoded) => {
+                self.handle.lock().ltr.encoded(&mut encoded);
+                Arc::new(encoded)
+            }
             Err(CodecError::FrameDropped) => {
                 // The IDR is still owed.
                 if keyframe {
@@ -238,6 +326,7 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
                 on_encoded: None,
                 bitrate: settings.target_bitrate(),
                 bitrate_changed: false,
+                ltr: LtrState::default(),
             })),
             captured: captured.clone(),
         };

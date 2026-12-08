@@ -476,6 +476,7 @@ impl MfEncoder {
             layer: packed.layer,
             keyframe: packed.keyframe,
             data: packed.data,
+            ..Default::default()
         })
     }
 }

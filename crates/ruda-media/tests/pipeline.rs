@@ -255,3 +255,110 @@ fn decoded_frames_carry_the_capture_time_of_their_header() {
     assert_eq!(frame.capture_ts_us(), h.capture_ts_us);
     assert_ne!(h.capture_ts_us, 0);
 }
+
+fn ltr_share() -> Share<FakeCapture, FakeEncoder> {
+    Share::new(
+        SHARE,
+        Preset::Balanced,
+        FakeCapture::new(30),
+        FakeEncoder::default().with_ltr(),
+    )
+}
+
+/// Runs a Sharer and one Viewer for `until` ms, dropping the frames
+/// `lose` picks before the receiver sees them. Acks and recovery requests
+/// go back at once. Returns the ids shown and the receiver's requests.
+fn run_lossy(
+    s: &mut Share<FakeCapture, FakeEncoder>,
+    until: u32,
+    lose: impl Fn(&ruda_proto::VideoFrameHeader) -> bool,
+) -> (Vec<u64>, Vec<ruda_media::ReceiveOutcome>) {
+    let slot = s.handle().add_viewer(viewer(1));
+    let mut sender = ViewerSender::new(&s.handle(), slot);
+    let mut receiver = ShareReceiver::new(SHARE, FakeDecoder::default());
+    let (mut shown, mut asked) = (Vec::new(), Vec::new());
+    for t in (0..until).step_by(5) {
+        let now = MS * t;
+        s.step(now).unwrap();
+        let Some(out) = sender.poll(now) else {
+            continue;
+        };
+        let (h, _) = decode_video_frame(&out.bytes).unwrap();
+        if lose(&h) {
+            continue;
+        }
+        let o = receiver.receive(now, &out.bytes);
+        if let Some(id) = o.ltr_ack {
+            s.handle().ltr_ack(viewer(1), id);
+        }
+        if o.ltr_recovery.is_some() {
+            s.handle().ltr_recovery();
+        }
+        if o.keyframe_needed.is_some() {
+            s.handle().request_keyframe();
+        }
+        if o.keyframe_needed.is_some() || o.ltr_recovery.is_some() {
+            asked.push(o);
+        }
+        if let Some(GpuFrame::Fake { frame_id, .. }) = receiver.display().take(now) {
+            shown.push(frame_id);
+        }
+    }
+    (shown, asked)
+}
+
+#[test]
+fn lost_base_frame_recovers_with_an_ltr_p_frame_not_an_idr() {
+    let mut s = ltr_share();
+    // Frame 20 is a base frame (even, after the IDR at 0).
+    let (shown, asked) = run_lossy(&mut s, 2_000, |h| h.frame_id == 20);
+    assert_eq!(asked.len(), 1);
+    assert!(asked[0].ltr_recovery.is_some());
+    assert_eq!(s.handle().keyframes(), 1, "no IDR after the first");
+    assert_eq!(s.handle().ltr_recoveries(), 1);
+    // Frames referring to the lost one are not shown; the rest are.
+    assert!(!shown.contains(&20) && !shown.contains(&21));
+    assert!(shown.contains(&19) && shown.last() > Some(&50));
+}
+
+#[test]
+fn lost_base_frame_without_ltr_recovers_with_one_loss_idr() {
+    let mut s = share();
+    let (shown, asked) = run_lossy(&mut s, 2_000, |h| h.frame_id == 20);
+    assert_eq!(asked.len(), 1);
+    assert_eq!(
+        asked[0].keyframe_needed,
+        Some(ruda_proto::KeyframeReason::Loss)
+    );
+    assert_eq!(s.handle().keyframes(), 2);
+    assert_eq!(s.handle().ltr_recoveries(), 0);
+    assert!(shown.last() > Some(&50));
+}
+
+#[test]
+fn lost_enhancement_frames_need_no_recovery() {
+    let mut s = ltr_share();
+    let (shown, asked) = run_lossy(&mut s, 2_000, |h| h.layer == 1 && h.frame_id % 4 == 1);
+    assert!(asked.is_empty());
+    assert_eq!(s.handle().keyframes(), 1);
+    assert_eq!(s.handle().ltr_recoveries(), 0);
+    assert!(shown.contains(&3) && !shown.contains(&5));
+}
+
+#[test]
+fn recovery_refers_only_to_ltr_frames_every_viewer_acked() {
+    let mut s = ltr_share();
+    let h = s.handle();
+    h.add_viewer(viewer(1));
+    h.add_viewer(viewer(2));
+    for t in (0..400).step_by(5) {
+        s.step(MS * t).unwrap();
+    }
+    // Only viewer 1 acked the IDR: no common LTR, so an IDR instead.
+    h.ltr_ack(viewer(1), 0);
+    h.ltr_recovery();
+    for t in (400..1000).step_by(5) {
+        s.step(MS * t).unwrap();
+    }
+    assert_eq!((h.ltr_recoveries(), h.keyframes()), (0, 2));
+}

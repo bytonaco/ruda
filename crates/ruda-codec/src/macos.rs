@@ -247,6 +247,7 @@ fn encoded(
             layer: u8::from(droppable && !keyframe),
             keyframe,
             data,
+            ..Default::default()
         })
     }
 }

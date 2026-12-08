@@ -6,6 +6,10 @@ use crate::{Decoder, EncodeConfig, EncodedFrame, Encoder, Error, GpuFrame};
 const MAGIC: &[u8; 4] = b"FAKE";
 const LEN: usize = 4 + 8 + 8 + 1 + 1;
 
+/// An LTR-capable fake encoder marks the IDR, every recovery frame and
+/// every this many frames after either as a long-term reference.
+pub const LTR_EVERY: u64 = 8;
+
 /// Two temporal layers: base on every other frame, counted from each IDR.
 /// Opened with a config, it pads frames so a bandwidth-capped link feels
 /// the bitrate: base frames carry 60% of it, enhancement frames 40%.
@@ -14,14 +18,25 @@ pub struct FakeEncoder {
     since_keyframe: u64,
     /// (bits per second, frames per second)
     rate: Option<(u32, u32)>,
+    ltr: bool,
+    /// LTR frames since the last IDR that every Viewer acked.
+    acked: Vec<u64>,
+    /// The next frame refers to an acked LTR frame.
+    refresh: bool,
 }
 
 impl FakeEncoder {
     pub fn new(config: EncodeConfig) -> Self {
         FakeEncoder {
-            since_keyframe: 0,
             rate: Some((config.bitrate_bps, config.fps.max(1))),
+            ..Default::default()
         }
+    }
+
+    /// Marks LTR frames and recovers from acked ones.
+    pub fn with_ltr(mut self) -> Self {
+        self.ltr = true;
+        self
     }
 }
 
@@ -37,7 +52,14 @@ impl Encoder for FakeEncoder {
         };
         if keyframe {
             self.since_keyframe = 0;
+            self.acked.clear();
         }
+        let refs_ltr = !keyframe && std::mem::take(&mut self.refresh);
+        if refs_ltr {
+            // An LTR-P frame restarts the pattern on the base layer.
+            self.since_keyframe = 0;
+        }
+        let ltr_mark = self.ltr && self.since_keyframe % LTR_EVERY == 0;
         let layer = (self.since_keyframe % 2) as u8;
         self.since_keyframe += 1;
         let mut data = Vec::with_capacity(LEN);
@@ -57,7 +79,10 @@ impl Encoder for FakeEncoder {
             capture_ts_us,
             layer,
             keyframe,
+            ltr_mark,
+            refs_ltr,
             data,
+            ..Default::default()
         })
     }
 
@@ -70,6 +95,21 @@ impl Encoder for FakeEncoder {
 
     fn temporal_layers(&self) -> u8 {
         2
+    }
+
+    fn ltr(&self) -> bool {
+        self.ltr
+    }
+
+    fn ack_ltr(&mut self, frame_id: u64) {
+        if self.ltr && !self.acked.contains(&frame_id) {
+            self.acked.push(frame_id);
+        }
+    }
+
+    fn refresh_ltr(&mut self) -> bool {
+        self.refresh = !self.acked.is_empty();
+        self.refresh
     }
 }
 
