@@ -38,6 +38,11 @@ image = { version = "0.25", default-features = false }
 # Rudá's window handles, to keep them out of screen capture.
 raw-window-handle = "0.6"
 
+# GPUI's D3D11 device, lent to decode for zero-copy drawing (ADR 0002).
+# Needs the patched GPUI; see `ui::video`.
+[target.'cfg(all(target_os = "windows", ruda_zero_copy))'.dependencies]
+gpui_windows.workspace = true
+
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 ruda-transport = { workspace = true, features = ["mem"] }

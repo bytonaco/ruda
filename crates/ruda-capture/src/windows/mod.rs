@@ -8,7 +8,9 @@
 
 mod d3d;
 
-pub use d3d::{Converter, CpuImage, Device, Direction, Readback, Texture};
+pub use d3d::{
+    Converter, CpuImage, Device, Direction, Readback, Texture, render_device, set_render_device,
+};
 
 use crate::pace::Pacer;
 use crate::{Capture, Error, GpuFrame};
@@ -101,7 +103,8 @@ pub struct Frame {
     /// Capture time on the pipeline clock; 0 on decoded ones.
     pub capture_ts_us: u64,
     /// The frame as BGRA in memory, for the `img()` fallback: set on
-    /// decoded frames while GPUI cannot draw a texture (ADR 0002).
+    /// decoded frames whose texture the UI cannot draw with no copy
+    /// (ADR 0002).
     pub image: Option<Arc<CpuImage>>,
 }
 
