@@ -839,6 +839,12 @@ impl<T: Transport, B: Backend> Session<T, B> {
             }
             MediaCommand::KeyframeRequest { share_id, .. } => engine.keyframe_request(share_id),
             MediaCommand::Stalled { share_id } => engine.stalled(share_id, self.media.now),
+            MediaCommand::LtrRecovery { share_id } => engine.ltr_recovery(share_id),
+            MediaCommand::LtrAck {
+                share_id,
+                viewer,
+                frame_id,
+            } => engine.ltr_ack(share_id, viewer, frame_id),
         }
     }
 
@@ -860,6 +866,16 @@ impl<T: Transport, B: Backend> Session<T, B> {
                     viewer,
                     delivery,
                 },
+                MediaEvent::LtrRecovery {
+                    share_id,
+                    last_good_frame_id,
+                } => ShareEvent::LtrRecovery {
+                    share_id,
+                    last_good_frame_id,
+                },
+                MediaEvent::LtrAck { share_id, frame_id } => {
+                    ShareEvent::LtrAck { share_id, frame_id }
+                }
                 // Read from the engine when the snapshot is taken.
                 MediaEvent::SharerHint(_) => continue,
             });
@@ -921,6 +937,14 @@ impl<T: Transport, B: Backend> Session<T, B> {
                     .collect()
             })
             .unwrap_or_default();
+        // A watched Share frozen while it should be live asks for one IDR.
+        if let Some(shares) = &self.media.shares {
+            for &share_id in &self.media.watched {
+                let expect = shares.expects_frames(share_id);
+                self.media.engine.expect_frames(share_id, expect, now);
+            }
+        }
+        self.media.engine.tick(now);
         for (share_id, bytes) in self.media.engine.poll_feedback(now) {
             if let Some((conn, _)) = sharers.get(&share_id).and_then(|s| self.links.get_mut(s)) {
                 let _ = conn.send_datagram(bytes);
