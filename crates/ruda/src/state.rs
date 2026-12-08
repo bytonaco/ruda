@@ -4,8 +4,8 @@
 //! main thread keeps the latest in a [`RoomStore`] entity and sends
 //! [`Intent`]s back. Times are offsets from the driver's origin `Instant`.
 
-use ruda_media::ShareSettings;
-use ruda_proto::{CloseCode, EndpointId, Invite, ShareId};
+use ruda_media::{ShareSettings, Source};
+use ruda_proto::{CloseCode, EndpointId, Invite, ShareId, SourceKind};
 use ruda_transport::Path;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -52,6 +52,9 @@ pub enum Intent {
     ShareScreen,
     /// Start sharing with the Share dialog's settings.
     StartShare(ShareSettings),
+    /// Capture this Source: while sharing it is a Change Source, the same
+    /// Share carries on; otherwise the next Share starts on it.
+    PickSource(Source),
     /// While sharing: carry on with new settings.
     ApplyShare(ShareSettings),
     StopSharing,
@@ -218,6 +221,10 @@ pub struct RoomView {
     pub share_error: Option<ShareProblem>,
     /// The settings of this Peer's live Share.
     pub share_settings: Option<ShareSettings>,
+    /// What this Peer's live Share captures.
+    pub share_source: Option<SourceView>,
+    /// What each other Sharer's Share captures, once it has said.
+    pub sources: Vec<(EndpointId, SourceView)>,
     /// When this Peer's live Share started, on the driver's clock.
     pub share_started: Option<Duration>,
     /// Advice about this Peer's own Share's Viewers.
@@ -235,6 +242,14 @@ pub enum MemberLink {
     Reconnecting,
     /// A Member↔Member link down past grace: "Can't reach <name>".
     CantReach,
+}
+
+/// What a Share captures, as a Member shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SourceView {
+    pub kind: SourceKind,
+    /// The window title or Display name.
+    pub name: String,
 }
 
 /// Another Member's live Share.

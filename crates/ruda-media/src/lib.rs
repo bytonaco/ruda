@@ -25,6 +25,7 @@ mod viewer;
 pub use engine::FakeBackend;
 pub use engine::{
     Backend, FEEDBACK_INTERVAL, MediaEngine, MediaEvent, NoMedia, STALL_GAP, Unavailable,
+    share_source,
 };
 pub use keyframe::{KEYFRAME_MERGE, KeyframeGate};
 pub use layers::{
@@ -34,7 +35,7 @@ pub use layers::{
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use native::NativeBackend;
 pub use rate::{RateController, preset_floor};
-pub use ruda_capture::GpuFrame;
+pub use ruda_capture::{GpuFrame, Source, SourceKind};
 pub use settings::{
     FPS_CHOICES, MAX_BITRATE, MIN_BITRATE, ResolutionCap, ShareSettings, audio_bitrate,
     clamp_bitrate,

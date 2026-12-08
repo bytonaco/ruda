@@ -19,16 +19,25 @@ fn is_bidi(c: char) -> bool {
 /// NFC, trimmed, at most [`MAX_NAME_GRAPHEMES`] clusters. Empty when
 /// nothing is left; the sender must refuse that, a receiver shows a fallback.
 pub fn normalize_name(raw: &str) -> String {
+    clean(raw, MAX_NAME_GRAPHEMES)
+}
+
+/// Most grapheme clusters in a Source name (a window title or Display name).
+pub const MAX_SOURCE_NAME_GRAPHEMES: usize = 64;
+
+/// A Source name as it is shown: the rules of [`normalize_name`], with room
+/// for a window title. May be empty.
+pub fn normalize_source_name(raw: &str) -> String {
+    clean(raw, MAX_SOURCE_NAME_GRAPHEMES)
+}
+
+fn clean(raw: &str, max: usize) -> String {
     let stripped: String = raw
         .chars()
         .filter(|c| !c.is_control() && !is_bidi(*c))
         .collect();
     let nfc: String = stripped.nfc().collect();
-    let kept: String = nfc
-        .trim()
-        .graphemes(true)
-        .take(MAX_NAME_GRAPHEMES)
-        .collect();
+    let kept: String = nfc.trim().graphemes(true).take(max).collect();
     // Cutting can leave a space at the end.
     kept.trim_end().to_string()
 }
