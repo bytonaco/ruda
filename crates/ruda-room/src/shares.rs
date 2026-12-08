@@ -380,6 +380,8 @@ impl Shares {
                 self.send(id, ControlMessage::ShareState(state));
             }
         }
+        // A joiner's caps may have come with its knock, before the roster.
+        self.check_codec();
     }
 
     fn on_message(&mut self, from: EndpointId, msg: ControlMessage) {

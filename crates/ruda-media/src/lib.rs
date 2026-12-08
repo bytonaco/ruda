@@ -21,11 +21,11 @@ mod slot;
 mod stall;
 mod viewer;
 
-#[cfg(feature = "fake")]
-pub use engine::FakeBackend;
 pub use engine::{
     Backend, FEEDBACK_INTERVAL, MediaEngine, MediaEvent, NoMedia, STALL_GAP, Unavailable, kind_of,
 };
+#[cfg(feature = "fake")]
+pub use engine::{FakeBackend, FlakyBackend, FlakyDecoder};
 pub use keyframe::{KEYFRAME_MERGE, KeyframeGate};
 pub use layers::{
     LayerSelector, PAUSE_AFTER, PAUSE_DELAY, PROBE_ON_TIME, PathSample, RECOVER_AFTER,

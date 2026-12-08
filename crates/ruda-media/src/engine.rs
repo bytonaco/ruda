@@ -152,6 +152,84 @@ impl Backend for FakeBackend {
     }
 }
 
+/// [`FakeBackend`] whose HEVC decoder can be made to fail, as one whose
+/// driver advertised HEVC but breaks when used.
+#[cfg(feature = "fake")]
+#[derive(Default)]
+pub struct FlakyBackend {
+    fake: FakeBackend,
+    /// Every HEVC decode fails.
+    pub broken_hevc_decode: bool,
+}
+
+/// What [`FlakyBackend`] decodes with.
+#[cfg(feature = "fake")]
+pub enum FlakyDecoder {
+    Fake(ruda_codec::fake::FakeDecoder),
+    Broken,
+}
+
+#[cfg(feature = "fake")]
+impl Decoder for FlakyDecoder {
+    fn decode(&mut self, data: &[u8]) -> Result<GpuFrame, ruda_codec::Error> {
+        match self {
+            FlakyDecoder::Fake(d) => d.decode(data),
+            FlakyDecoder::Broken => Err(ruda_codec::Error::Backend("HEVC decode failed".into())),
+        }
+    }
+}
+
+#[cfg(feature = "fake")]
+impl Backend for FlakyBackend {
+    type Capture = ruda_capture::fake::FakeCapture;
+    type Encoder = ruda_codec::fake::FakeEncoder;
+    type Decoder = FlakyDecoder;
+
+    fn capture(&mut self, preset: Preset) -> Result<Self::Capture, Error> {
+        self.fake.capture(preset)
+    }
+
+    fn encoder(&mut self, preset: Preset, size: (u32, u32)) -> Result<Self::Encoder, Error> {
+        self.fake.encoder(preset, size)
+    }
+
+    fn decoder(&mut self) -> Result<FlakyDecoder, Error> {
+        Ok(FlakyDecoder::Fake(self.fake.decoder()?))
+    }
+
+    fn capture_with(&mut self, settings: &ShareSettings) -> Result<Self::Capture, Error> {
+        self.fake.capture_with(settings)
+    }
+
+    fn encoder_with(
+        &mut self,
+        settings: &ShareSettings,
+        size: (u32, u32),
+    ) -> Result<Self::Encoder, Error> {
+        self.fake.encoder_with(settings, size)
+    }
+
+    fn encoder_for(
+        &mut self,
+        settings: &ShareSettings,
+        size: (u32, u32),
+        codec: Codec,
+    ) -> Result<Self::Encoder, Error> {
+        self.fake.encoder_for(settings, size, codec)
+    }
+
+    fn decoder_for(&mut self, codec: Codec) -> Result<FlakyDecoder, Error> {
+        if codec == Codec::Hevc && self.broken_hevc_decode {
+            return Ok(FlakyDecoder::Broken);
+        }
+        Ok(FlakyDecoder::Fake(self.fake.decoder_for(codec)?))
+    }
+
+    fn caps(&self) -> Caps {
+        self.fake.caps()
+    }
+}
+
 /// A platform with no hardware video: every Share and watch fails with
 /// "hardware video not available".
 #[derive(Clone, Copy, Debug, Default)]
@@ -338,6 +416,11 @@ impl<B: Backend> MediaEngine<B> {
             past_wait: Duration::ZERO,
             events: VecDeque::new(),
         }
+    }
+
+    /// The backend, e.g. to change what a fake one does.
+    pub fn backend_mut(&mut self) -> &mut B {
+        &mut self.backend
     }
 
     /// Runs the local Share and each watched Share's decode on their own
