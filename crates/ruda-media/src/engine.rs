@@ -10,7 +10,7 @@
 use crate::RateController;
 use crate::share::{Clock, Notify, Share, ShareHandle, ShareThreads};
 use crate::viewer::{Outgoing, ReceiverThread, ShareReceiver, ViewerSender, Wake};
-use crate::{Error, Slot, StallWatch, Tile};
+use crate::{Error, ShareSettings, Slot, StallWatch, Tile};
 use ruda_capture::{Capture, GpuFrame};
 use ruda_codec::{Decoder, Encoder};
 use ruda_proto::{
@@ -31,6 +31,22 @@ pub trait Backend {
     /// An encoder for frames of `size`, the capture's.
     fn encoder(&mut self, preset: Preset, size: (u32, u32)) -> Result<Self::Encoder, Error>;
     fn decoder(&mut self) -> Result<Self::Decoder, Error>;
+
+    /// Capture for a Sharer's own settings. Backends that honour resolution,
+    /// fps or cursor choices override it; the default knows presets only.
+    fn capture_with(&mut self, settings: &ShareSettings) -> Result<Self::Capture, Error> {
+        self.capture(settings.preset())
+    }
+
+    /// An encoder for a Sharer's own settings, see
+    /// [`capture_with`](Self::capture_with).
+    fn encoder_with(
+        &mut self,
+        settings: &ShareSettings,
+        size: (u32, u32),
+    ) -> Result<Self::Encoder, Error> {
+        self.encoder(settings.preset(), size)
+    }
 }
 
 /// Fake capture and codecs: frames without pixels.
@@ -59,6 +75,20 @@ impl Backend for FakeBackend {
 
     fn decoder(&mut self) -> Result<Self::Decoder, Error> {
         Ok(Default::default())
+    }
+
+    fn capture_with(&mut self, settings: &ShareSettings) -> Result<Self::Capture, Error> {
+        Ok(ruda_capture::fake::FakeCapture::new(settings.fps))
+    }
+
+    fn encoder_with(
+        &mut self,
+        settings: &ShareSettings,
+        size: (u32, u32),
+    ) -> Result<Self::Encoder, Error> {
+        Ok(ruda_codec::fake::FakeEncoder::new(
+            settings.encode_config(size),
+        ))
     }
 }
 
@@ -263,13 +293,22 @@ impl<B: Backend> MediaEngine<B> {
     }
 
     pub fn start_share(&mut self, share_id: ShareId, preset: Preset) -> Result<(), Error> {
+        self.start_share_with(share_id, &ShareSettings::from_preset(preset))
+    }
+
+    /// Starts the local Share with a Sharer's own settings.
+    pub fn start_share_with(
+        &mut self,
+        share_id: ShareId,
+        settings: &ShareSettings,
+    ) -> Result<(), Error> {
         if self.share.is_some() {
             return Err(Error::AlreadySharing);
         }
-        let capture = self.backend.capture(preset)?;
-        let encoder = self.backend.encoder(preset, capture.size())?;
-        let share = Share::new(share_id, preset, capture, encoder);
-        self.rate = Some(RateController::for_preset(preset));
+        let capture = self.backend.capture_with(settings)?;
+        let encoder = self.backend.encoder_with(settings, capture.size())?;
+        let share = Share::with_settings(share_id, settings, capture, encoder);
+        self.rate = Some(RateController::for_settings(settings));
         self.events
             .push_back(MediaEvent::ShareState(share.handle().state()));
         self.share = Some(match &self.threads {

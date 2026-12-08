@@ -1,7 +1,7 @@
 //! The Sharer side: capture → encode → one `Arc<EncodedFrame>` per frame,
 //! handed to every Viewer's latest-wins slot.
 
-use crate::{Error, KeyframeGate, Slot};
+use crate::{Error, KeyframeGate, ShareSettings, Slot};
 use ruda_capture::{Capture, GpuFrame};
 use ruda_codec::{EncodeConfig, EncodedFrame, Encoder, Error as CodecError};
 use ruda_proto::{Codec, EndpointId, Preset, ShareId, ShareState, ShareStatus};
@@ -38,28 +38,7 @@ pub fn preset_bitrate(preset: Preset) -> u32 {
 /// fitted into the preset's box (2560x1440 for 1440p, turned for portrait
 /// Sources), aspect kept, never upscaled, sides even.
 pub fn encode_config(preset: Preset, source: (u32, u32)) -> EncodeConfig {
-    let (long, short) = match preset {
-        Preset::Smooth => (1920, 1080),
-        Preset::Balanced | Preset::Custom => (2560, 1440),
-        Preset::Light => (1280, 720),
-    };
-    let bitrate_bps = preset_bitrate(preset);
-    let (w, h) = (u64::from(source.0.max(2)), u64::from(source.1.max(2)));
-    let (box_w, box_h) = if w >= h { (long, short) } else { (short, long) };
-    // Scale by the tighter side, never above 1.
-    let (num, den) = if box_w * h <= box_h * w {
-        (box_w, w)
-    } else {
-        (box_h, h)
-    };
-    let (num, den) = if num >= den { (1, 1) } else { (num, den) };
-    let even = |side: u64| ((side * num / den) as u32 & !1).max(2);
-    EncodeConfig {
-        width: even(w),
-        height: even(h),
-        fps: preset_fps(preset),
-        bitrate_bps,
-    }
+    ShareSettings::from_preset(preset).encode_config(source)
 }
 
 struct Fanout {
@@ -222,16 +201,30 @@ pub struct Share<C, E> {
 
 impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
     pub fn new(share_id: ShareId, preset: Preset, capture: C, encoder: E) -> Self {
+        Self::with_settings(
+            share_id,
+            &ShareSettings::from_preset(preset),
+            capture,
+            encoder,
+        )
+    }
+
+    pub fn with_settings(
+        share_id: ShareId,
+        settings: &ShareSettings,
+        capture: C,
+        encoder: E,
+    ) -> Self {
         let (width, height) = capture.size();
         let state = ShareState {
             share_id,
             generation: 0,
             state: ShareStatus::Live,
             codec: Codec::H264,
-            preset,
+            preset: settings.preset(),
             width,
             height,
-            fps: preset_fps(preset),
+            fps: settings.fps,
             has_audio: false,
         };
         let captured = Arc::new(Slot::new());
@@ -243,7 +236,7 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
                 viewers: BTreeMap::new(),
                 removed_wait: Duration::ZERO,
                 on_encoded: None,
-                bitrate: preset_bitrate(preset),
+                bitrate: settings.target_bitrate(),
                 bitrate_changed: false,
             })),
             captured: captured.clone(),

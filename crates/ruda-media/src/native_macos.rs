@@ -1,7 +1,7 @@
 //! macOS media: ScreenCaptureKit of the main Display and VideoToolbox
 //! H.264, sized by the Quality Preset.
 
-use crate::{Backend, Error, encode_config};
+use crate::{Backend, Error, ShareSettings, encode_config};
 use ruda_capture::macos::ScreenCapture;
 use ruda_codec::macos::{VtDecoder, VtEncoder, hardware_decode_available};
 use ruda_proto::Preset;
@@ -25,6 +25,26 @@ impl Backend for NativeBackend {
 
     fn encoder(&mut self, preset: Preset, size: (u32, u32)) -> Result<VtEncoder, Error> {
         let mut config = encode_config(preset, size);
+        (config.width, config.height) = size;
+        Ok(VtEncoder::new(config)?)
+    }
+
+    fn capture_with(&mut self, settings: &ShareSettings) -> Result<ScreenCapture, Error> {
+        let config = settings.encode_config(ScreenCapture::main_display_size()?);
+        Ok(ScreenCapture::start_with(
+            config.width,
+            config.height,
+            config.fps,
+            settings.cursor,
+        )?)
+    }
+
+    fn encoder_with(
+        &mut self,
+        settings: &ShareSettings,
+        size: (u32, u32),
+    ) -> Result<VtEncoder, Error> {
+        let mut config = settings.encode_config(size);
         (config.width, config.height) = size;
         Ok(VtEncoder::new(config)?)
     }
