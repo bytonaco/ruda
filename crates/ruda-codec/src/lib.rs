@@ -4,6 +4,7 @@
 //! one back, so this crate shares that one type with `ruda-capture`.
 
 pub mod annexb;
+pub mod audio;
 pub mod avcc;
 #[cfg(feature = "fake")]
 pub mod fake;

@@ -16,6 +16,7 @@ hw = []
 [dependencies]
 ruda-capture.workspace = true
 thiserror.workspace = true
+unsafe-libopus.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows.workspace = true

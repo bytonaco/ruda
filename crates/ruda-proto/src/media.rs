@@ -21,6 +21,8 @@ pub enum MediaError {
     NotVideo,
     #[error("not a feedback datagram")]
     NotFeedback,
+    #[error("not an audio datagram")]
+    NotAudio,
 }
 
 /// Video frame flag bits.

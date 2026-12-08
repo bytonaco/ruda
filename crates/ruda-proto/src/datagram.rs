@@ -3,6 +3,63 @@
 
 use crate::{MAX_DATAGRAM, MediaError, ShareId};
 
+/// Bytes in the `proto 1.0` audio header, `header_len` included.
+const AUDIO_HEADER_LEN: u8 = 1 + 8 + 4 + 4 + 8;
+
+/// Largest Opus packet one audio datagram carries.
+pub const MAX_AUDIO_PACKET: usize = MAX_DATAGRAM - 1 - AUDIO_HEADER_LEN as usize;
+
+/// One Opus packet (48 kHz stereo, 10 ms) of a Share's audio.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AudioPacket {
+    pub share_id: ShareId,
+    pub generation: u32,
+    /// Counts up per packet, wrapping, so the Viewer can order and spot loss.
+    pub seq: u32,
+    /// When the packet's first sample was captured, on the Sharer's clock:
+    /// the same clock as the video frames' `capture_ts_us`.
+    pub capture_ts_us: u64,
+    pub opus: Vec<u8>,
+}
+
+/// The datagram for `packet`. A packet past [`MAX_AUDIO_PACKET`] is cut:
+/// Opus at these rates never gets near it.
+pub fn encode_audio(packet: &AudioPacket) -> Vec<u8> {
+    let opus = &packet.opus[..packet.opus.len().min(MAX_AUDIO_PACKET)];
+    let mut out = Vec::with_capacity(1 + usize::from(AUDIO_HEADER_LEN) + opus.len());
+    out.push(DATAGRAM_AUDIO);
+    out.push(AUDIO_HEADER_LEN);
+    out.extend(packet.share_id.0.to_le_bytes());
+    out.extend(packet.generation.to_le_bytes());
+    out.extend(packet.seq.to_le_bytes());
+    out.extend(packet.capture_ts_us.to_le_bytes());
+    out.extend_from_slice(opus);
+    out
+}
+
+/// Reads an audio datagram. Header bytes past the known fields come from a
+/// newer minor and are skipped.
+pub fn decode_audio(bytes: &[u8]) -> Result<AudioPacket, MediaError> {
+    let (&kind, rest) = bytes.split_first().ok_or(MediaError::Truncated)?;
+    if kind != DATAGRAM_AUDIO {
+        return Err(MediaError::NotAudio);
+    }
+    let header_len = *rest.first().ok_or(MediaError::Truncated)?;
+    if header_len < AUDIO_HEADER_LEN {
+        return Err(MediaError::Malformed);
+    }
+    let header = rest
+        .get(1..usize::from(header_len))
+        .ok_or(MediaError::Truncated)?;
+    Ok(AudioPacket {
+        share_id: ShareId(le(&header[0..8])),
+        generation: le(&header[8..12]) as u32,
+        seq: le(&header[12..16]) as u32,
+        capture_ts_us: le(&header[16..24]),
+        opus: rest[usize::from(header_len)..].to_vec(),
+    })
+}
+
 /// Datagram type of one Opus audio packet.
 pub const DATAGRAM_AUDIO: u8 = 0;
 /// Datagram type of a Viewer's [`Feedback`] to a Sharer.

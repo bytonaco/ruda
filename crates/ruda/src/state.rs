@@ -63,6 +63,8 @@ pub enum Intent {
     Unwatch(ShareId),
     /// A tile that can't play its Share: start its decode over.
     RetryWatch(ShareId),
+    /// Mute or unmute a watched Share's audio, for this Peer only.
+    MuteShare(ShareId, bool),
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -225,6 +227,10 @@ pub struct RoomView {
     pub sharing: bool,
     /// Live Shares of other Members.
     pub shares: Vec<ShareView>,
+    /// Shares in `shares` that carry audio.
+    pub audio_shares: Vec<ShareId>,
+    /// Shares this Peer muted.
+    pub muted_shares: Vec<ShareId>,
     /// Why the last Share or Watch failed.
     pub share_error: Option<ShareProblem>,
     /// The settings of this Peer's live Share.

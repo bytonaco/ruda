@@ -1665,6 +1665,8 @@ impl RudaApp {
         let video = self.video.read(cx);
         let mut elements = tiles.iter().enumerate().map(|(i, t)| {
             let share_id = t.share_id;
+            let has_audio = room.audio_shares.contains(&share_id);
+            let muted = room.muted_shares.contains(&share_id);
             // A stalled tile keeps its last frame: nothing new reaches the slot.
             let dimmed = t.stall.dimmed() || t.failed;
             let picture = div()
@@ -1740,6 +1742,24 @@ impl RudaApp {
                             cx.listener(move |this, _, _, cx| this.enter_fullscreen(share_id, cx)),
                         ),
                 )
+                .when(has_audio, |d| {
+                    d.child(
+                        button(
+                            ("mute", i),
+                            if muted {
+                                fl!("tile-unmute")
+                            } else {
+                                fl!("tile-mute")
+                            },
+                            Kind::Ghost,
+                        )
+                        .bg(theme::elevated())
+                        .debug_selector(move || format!("mute-{i}"))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.send(Intent::MuteShare(share_id, !muted), cx)
+                        })),
+                    )
+                })
                 .child(
                     button(("pop-out", i), fl!("tile-pop-out"), Kind::Ghost)
                         .bg(theme::elevated())

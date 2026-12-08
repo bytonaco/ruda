@@ -358,3 +358,19 @@ fn a_tile_that_cant_play_offers_retry_and_only_that_tile(cx: &mut TestAppContext
     h.click("retry-tile-0");
     assert_eq!(h.sent(), [Intent::RetryWatch(SHARE)]);
 }
+
+#[gpui::test]
+fn a_tile_with_audio_has_a_local_mute_button(cx: &mut TestAppContext) {
+    let mut view = room(false, true, None);
+    view.audio_shares = vec![SHARE];
+    let mut h = open(cx, view);
+    h.click("mute-0");
+    assert_eq!(h.sent(), [Intent::MuteShare(SHARE, true)]);
+}
+
+#[gpui::test]
+fn a_tile_without_audio_has_no_mute_button(cx: &mut TestAppContext) {
+    let h = open(cx, room(false, true, None));
+    h.cx.run_until_parked();
+    assert!(h.cx.debug_bounds("mute-0").is_none());
+}

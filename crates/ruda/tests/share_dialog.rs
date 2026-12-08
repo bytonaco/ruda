@@ -266,3 +266,34 @@ fn a_custom_share_shows_custom_and_the_menu_returns_to_a_preset(cx: &mut TestApp
         ))]
     );
 }
+
+#[test]
+fn audio_is_off_by_default_and_a_preset_keeps_the_choice() {
+    let mut d = dialog(1);
+    assert!(!d.audio());
+    d.set_audio(true);
+    assert_eq!(d.preset(), Preset::Balanced);
+    d.pick_preset(Preset::Light);
+    assert!(d.audio());
+    assert_eq!(d.preset(), Preset::Light);
+    assert_eq!(d.back_to(), None);
+    match d.confirm() {
+        Intent::StartShare(s) => assert!(s.audio),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[gpui::test]
+fn the_audio_tab_has_a_share_audio_switch_that_starts_off(cx: &mut TestAppContext) {
+    let mut h = open(cx, None, Duration::ZERO);
+    h.click("share-screen");
+    h.click("share-tab-audio");
+    assert!(!h.dialog().unwrap().audio());
+    h.click("share-audio-0");
+    assert!(h.dialog().unwrap().audio());
+    h.click("share-confirm");
+    match h.sent().as_slice() {
+        [Intent::StartShare(s)] => assert!(s.audio),
+        other => panic!("{other:?}"),
+    }
+}

@@ -5,6 +5,9 @@
 //! Viewer, drained by that Viewer's [`ViewerSender`]. On the Viewer, one
 //! [`ShareReceiver`] decodes each subscribed Share.
 
+mod audio_out;
+mod audio_play;
+mod audio_send;
 mod engine;
 mod keyframe;
 mod layers;
@@ -22,6 +25,10 @@ mod slot;
 mod stall;
 mod viewer;
 
+pub use audio_play::{
+    AudioMixer, JitterBuffer, JitterStats, MAX_LAG, MAX_TARGET, MIN_TARGET, Playout,
+};
+pub use audio_send::{AudioOutbox, AudioSend};
 pub use engine::{
     Backend, FEEDBACK_INTERVAL, MediaEngine, MediaEvent, NoMedia, STALL_GAP, Unavailable,
     share_source,

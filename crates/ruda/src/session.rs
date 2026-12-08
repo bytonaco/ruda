@@ -310,6 +310,18 @@ impl<T: Transport, B: Backend> Session<T, B> {
             .map(|s| source_view(s.kind, &s.name));
         view.invites = self.invites.iter().map(|(id, st)| (*id, *st)).collect();
         if let Some(shares) = &self.media.shares {
+            view.audio_shares = shares
+                .shares()
+                .into_iter()
+                .filter(|(_, state)| state.has_audio)
+                .map(|(_, state)| state.share_id)
+                .collect();
+            view.muted_shares = view
+                .audio_shares
+                .iter()
+                .copied()
+                .filter(|id| self.media.engine.audio_muted(*id))
+                .collect();
             view.shares = shares
                 .shares()
                 .into_iter()
@@ -637,6 +649,9 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 if let Err(e) = self.media.engine.retry(share_id) {
                     self.media.error = Some(problem(&e));
                 }
+            }
+            Intent::MuteShare(share_id, muted) => {
+                self.media.engine.set_audio_muted(share_id, muted);
             }
         }
         self.flush();
@@ -1042,6 +1057,12 @@ impl<T: Transport, B: Backend> Session<T, B> {
             self.media.error = Some(problem(&e));
             if let Some(handle) = self.media.engine.share() {
                 self.media.engine.stop_share(handle.state().share_id);
+            }
+        }
+        // Audio first: it never waits behind video.
+        for (to, bytes) in self.media.engine.outgoing_audio() {
+            if let Some((conn, _)) = self.links.get_mut(&to) {
+                let _ = conn.send_datagram(bytes);
             }
         }
         for (to, out) in self.media.engine.outgoing(now) {

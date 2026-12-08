@@ -139,6 +139,10 @@ struct Peer {
     keyframe_times: Vec<Duration>,
     /// Why the local Share ended by itself.
     share_failure: Option<String>,
+    /// The next Share this Peer starts carries audio.
+    audio: bool,
+    /// Playback steps with sound, per watched Share.
+    sounding: BTreeMap<ShareId, u64>,
 }
 
 pub struct Sim {
@@ -215,6 +219,8 @@ impl Sim {
             frames_to: BTreeMap::new(),
             keyframe_times: Vec::new(),
             share_failure: None,
+            audio: false,
+            sounding: BTreeMap::new(),
         });
         let ix = self.peers.len() - 1;
         self.flush(ix);
@@ -470,6 +476,26 @@ impl Sim {
         Ok(share_id)
     }
 
+    /// Whether the Peer's next Share carries audio.
+    pub fn set_share_audio(&mut self, peer: PeerIx, on: bool) {
+        self.peers[peer].audio = on;
+    }
+
+    /// Playback steps (5 ms) of `viewer` with sound, over every Share it
+    /// watches.
+    pub fn audio_steps(&self, viewer: PeerIx, share: ShareId) -> u64 {
+        self.peers[viewer]
+            .sounding
+            .get(&share)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Jitter-buffer counters of a Share `viewer` hears.
+    pub fn audio_stats(&self, viewer: PeerIx, share: ShareId) -> Option<ruda_media::JitterStats> {
+        self.peers[viewer].media.audio_stats(share)
+    }
+
     /// The Peer changes what its live Share captures, without ending it.
     pub fn change_source(&mut self, peer: PeerIx, source: ruda_media::Source) {
         let p = &mut self.peers[peer];
@@ -685,6 +711,12 @@ impl Sim {
         if before.is_some_and(|k| share.is_some_and(|h| h.keyframes() > k)) {
             peer.keyframe_times.push(now);
         }
+        // Audio goes first, ahead of video.
+        for (to, bytes) in peer.media.outgoing_audio() {
+            if let Some(link) = peer.links.get_mut(&to) {
+                let _ = link.conn.send_datagram(bytes);
+            }
+        }
         for (to, out) in peer.media.outgoing(now) {
             if let Some(link) = peer.links.get_mut(&to)
                 && link
@@ -708,6 +740,16 @@ impl Sim {
         for (share, bytes) in peer.media.poll_feedback(now) {
             if let Some(link) = sharers.get(&share).and_then(|s| peer.links.get_mut(s)) {
                 let _ = link.conn.send_datagram(bytes);
+            }
+        }
+        // The Viewer plays one step of audio.
+        if !peer.watched.is_empty() {
+            let mut out = vec![0.0; 480 * 2 * STEP.as_millis() as usize / 10];
+            peer.media.pull_audio(now, &mut out);
+            if out.iter().any(|s| s.abs() > 0.01) {
+                for share in &peer.watched {
+                    *peer.sounding.entry(*share).or_default() += 1;
+                }
             }
         }
         for &share in &peer.watched {
@@ -975,7 +1017,9 @@ fn apply_media(peer: &mut Peer, cmd: MediaCommand, now: Duration) {
     match cmd {
         MediaCommand::StartShare { share_id, preset } => {
             // The Room already refuses a second Share.
-            let _ = media.start_share(share_id, preset);
+            let mut settings = ruda_media::ShareSettings::from_preset(preset);
+            settings.audio = peer.audio;
+            let _ = media.start_share_with(share_id, &settings);
         }
         MediaCommand::StopShare { share_id } => media.stop_share(share_id),
         MediaCommand::AddViewer { share_id, viewer } => media.add_viewer(share_id, viewer),

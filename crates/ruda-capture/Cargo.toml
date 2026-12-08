@@ -25,6 +25,9 @@ objc2-core-graphics.workspace = true
 objc2-core-video.workspace = true
 objc2-core-media.workspace = true
 objc2-screen-capture-kit.workspace = true
+dispatch2.workspace = true
+objc2-core-audio.workspace = true
+objc2-core-audio-types.workspace = true
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows.workspace = true
