@@ -1,6 +1,6 @@
 # Releasing Rudá
 
-Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`: checks, then a macOS and a Windows job that build, pack with Velopack (`vpk pack`, deltas from the previous release via `vpk download github`) and publish to one stable GitHub Release (`vpk upload github --publish`). The tag must equal the workspace version in `Cargo.toml`; bump it first.
+Pushing a `vX.Y.Z` tag runs `.github/workflows/release.yml`: checks, then a macOS and a Windows job that build, pack with Velopack (`vpk pack`, deltas from the previous release via `vpk download github`) and hand their `Releases/` folder to one `publish` job, which uploads the `osx` then the `win` channel to one stable GitHub Release (`vpk upload github --merge`, `--publish` on the last) so the two never race. The tag must equal the workspace version in `Cargo.toml`; bump it first.
 
 Outputs: macOS universal `.pkg` and portable zip (app signed with the self-signed certificate); Windows x64 per-user `Setup.exe` (no UAC) and portable zip, unsigned.
 

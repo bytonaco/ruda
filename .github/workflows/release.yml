@@ -1,6 +1,6 @@
 name: release
 # A vX.Y.Z tag builds, signs (macOS), packs and publishes both OSes to one
-# stable GitHub Release. See docs/release.md.
+# stable GitHub Release, uploaded by one job. See docs/release.md.
 on:
   push:
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
@@ -80,11 +80,11 @@ jobs:
           vpk pack --packId "$PACK_ID" --packVersion "$VERSION" --packDir build/Ruda.app \
             --mainExe ruda --packTitle "Rudá" --keychain "$KEYCHAIN" \
             --signAppIdentity "Ruda Release" --signEntitlements packaging/macos/entitlements.plist \
-            --instWelcome packaging/macos/welcome.html
-      - name: Publish
-        run: |
-          vpk upload github --repoUrl "$REPO_URL" --token "${{ secrets.GITHUB_TOKEN }}" \
-            --tag "$GITHUB_REF_NAME" --releaseName "Rudá $VERSION" --publish
+            --instWelcome packaging/macos/welcome.html --channel osx
+      - uses: actions/upload-artifact@v4
+        with:
+          name: releases-osx
+          path: Releases/
       - if: always()
         run: security delete-keychain "$KEYCHAIN" || true
 
@@ -115,8 +115,31 @@ jobs:
       - shell: bash
         run: |
           vpk pack --packId "$PACK_ID" --packVersion "$VERSION" --packDir build \
-            --mainExe ruda.exe --packTitle "Rudá" --runtime win-x64
-      - shell: bash
-        run: |
+            --mainExe ruda.exe --packTitle "Rudá" --runtime win-x64 --channel win
+      - uses: actions/upload-artifact@v4
+        with:
+          name: releases-win
+          path: Releases/
+
+  # One job uploads both OSes in turn: two parallel uploads to the same tag
+  # race to create the Release.
+  publish:
+    needs: [macos, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 8.0.x
+      - run: dotnet tool install -g vpk
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: releases-*
+          path: Releases
+          merge-multiple: true
+      - run: |
+          VERSION=$(python3 scripts/release.py version "$GITHUB_REF_NAME")
           vpk upload github --repoUrl "$REPO_URL" --token "${{ secrets.GITHUB_TOKEN }}" \
-            --tag "$GITHUB_REF_NAME" --releaseName "Rudá $VERSION" --publish
+            --tag "$GITHUB_REF_NAME" --releaseName "Rudá $VERSION" --channel osx --merge
+          vpk upload github --repoUrl "$REPO_URL" --token "${{ secrets.GITHUB_TOKEN }}" \
+            --tag "$GITHUB_REF_NAME" --releaseName "Rudá $VERSION" --channel win --merge --publish
