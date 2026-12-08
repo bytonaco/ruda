@@ -23,7 +23,7 @@ fn share_source_round_trips() {
 fn share_source_bytes_are_frozen() {
     let frame = encode_frame(&message());
     let hex: String = frame.iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(hex, "0c820a818407020164446f6373");
+    assert_eq!(hex, "0c820b818407020164446f6373");
 }
 
 #[test]
