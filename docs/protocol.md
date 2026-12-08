@@ -31,8 +31,8 @@ index.
 | 10    | `Delivery`       | Sharer to one Viewer       |
 
 Enum members that are indexed too (`HelloKind`, `ShareStatus`, `Codec`,
-`Preset`, `KeyframeReason`, `PauseReason`, `Delivery`) follow the same rule: an index is
-never reused or renumbered.
+`Preset`, `KeyframeReason`, `PauseReason`, `Delivery`) follow the same rule:
+an index is never reused or renumbered.
 
 ## Invite offers
 
