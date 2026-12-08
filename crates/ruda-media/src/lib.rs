@@ -17,6 +17,7 @@ mod rate;
 mod settings;
 mod share;
 mod slot;
+mod stall;
 mod viewer;
 
 #[cfg(feature = "fake")]
@@ -38,6 +39,7 @@ pub use settings::{
     clamp_bitrate,
 };
 pub use slot::{Slot, SlotStats};
+pub use stall::{STALL_UI_AFTER, StallWatch, Tile};
 pub use viewer::{
     Outgoing, ReceiveOutcome, ReceiverThread, SEND_DEADLINE, ShareReceiver, ViewerSender, Wake,
     priority,

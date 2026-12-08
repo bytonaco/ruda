@@ -9,7 +9,7 @@ mod owner;
 mod shares;
 
 pub use joiner::{JoinEnd, JoinEvent, JoinState, Joiner};
-pub use member::{Member, MemberConfig, MemberEvent};
+pub use member::{Member, MemberConfig, MemberEvent, MemberStatus, PeerLink};
 pub use owner::{OwnerConfig, OwnerEvent, OwnerRoom};
 pub use shares::{MediaCommand, ShareError, ShareEvent, Shares};
 
@@ -21,6 +21,22 @@ pub const MAX_MEMBERS: usize = 8;
 
 /// How long a knock waits for the Room Owner before auto-reject.
 pub const ADMISSION_TIMEOUT: Duration = Duration::from_secs(120);
+
+/// How long a dropped link may stay down before it counts as gone: the
+/// Room Owner drops the Member, or a Member stops waiting for the Room Owner.
+pub const GRACE: Duration = Duration::from_secs(30);
+
+/// How long to wait before redial number `attempt` (from 0) of a lost
+/// link: 0.5, 1, 2, 4, then 5 s.
+pub fn redial_delay(attempt: u32) -> Duration {
+    match attempt {
+        0 => Duration::from_millis(500),
+        1 => Duration::from_secs(1),
+        2 => Duration::from_secs(2),
+        3 => Duration::from_secs(4),
+        _ => Duration::from_secs(5),
+    }
+}
 
 /// The remote end of a connection, as the transport reports it.
 #[derive(Clone, Debug, PartialEq, Eq)]

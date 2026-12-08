@@ -24,7 +24,7 @@ pub struct ProfileForm {
 
 impl ProfileForm {
     pub fn new(name: String, avatar: Option<Vec<u8>>, cx: &mut Context<Self>) -> Self {
-        let name_field = cx.new(|cx| TextField::new(name, fl!("first-run-name").into(), cx));
+        let name_field = cx.new(|cx| TextField::localized(name, || fl!("first-run-name"), cx));
         ProfileForm {
             name_field,
             avatar,

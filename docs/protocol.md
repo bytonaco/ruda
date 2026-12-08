@@ -48,6 +48,26 @@ reader skips any bytes past the fields it knows. `proto 1.0` writes 40 bytes:
 `header_len`, `share_id u64`, `generation u32`, `frame_id u64`, `layer u8`,
 `flags u8`, `capture_ts_us u64`, `send_ts_us u64`. New fields are appended.
 
+## Hello kinds
+
+| Index | `HelloKind` | Sent by                                                   |
+| ----- | ----------- | --------------------------------------------------------- |
+| 0     | `Knock`     | a joiner, with the Invite token and its `Profile`         |
+| 1     | `Resume`    | a Member redialing the Room Owner within grace, no token  |
+| 2     | `Mesh`      | the Member with the smaller EndpointId, to another Member |
+
+## Reconnect and grace
+
+Connections send a keep-alive every 2 s and are lost after 10 s idle. A lost
+link is redialed with backoff 0.5, 1, 2, 4, then 5 s: the Room Owner's link by
+the Member (`Resume { roster_epoch }`), a Member link by the smaller
+EndpointId (`Mesh`). Within 30 s the redial needs no admission; the Room Owner
+answers `Resume` with `Welcome` and its current `Roster`. After 30 s the Room
+Owner drops the Member, sends a new roster, and answers a late `Resume` with
+`3 DroppedAfterGrace`. A Member whose Room Owner stays away 30 s while its
+mesh holds treats the Room as ended. A newer connection to the same Peer
+closes the older with `9 Superseded`.
+
 ## Profile and avatar
 
 `Knock` carries the joiner's `Profile { name }`. After the handshake each side

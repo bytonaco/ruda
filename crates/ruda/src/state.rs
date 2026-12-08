@@ -41,6 +41,8 @@ pub enum Intent {
     ResetInvite,
     /// Cancel a knock, leave or end the Room, or dismiss a join outcome.
     Leave,
+    /// Out of the Room after grace: knock again with the stored Invite.
+    Rejoin,
     /// Share the main Display with the Room.
     ShareScreen,
     StopSharing,
@@ -100,6 +102,8 @@ impl Snapshot {
     }
 }
 
+// One `Phase` lives in each snapshot, sent only when the Room changes.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Phase {
     #[default]
@@ -129,6 +133,9 @@ pub enum JoinOutcome {
     Removed,
     /// The Invite is wrong, reset or no longer usable.
     Refused,
+    /// This Member's link was down past grace: "Disconnected from Room",
+    /// with Rejoin.
+    Disconnected,
 }
 
 impl JoinOutcome {
@@ -142,10 +149,10 @@ impl JoinOutcome {
             CloseCode::RoomEnded => JoinOutcome::RoomEnded,
             CloseCode::Removed => JoinOutcome::Removed,
             CloseCode::Refused => JoinOutcome::Refused,
-            CloseCode::Leave
-            | CloseCode::DroppedAfterGrace
-            | CloseCode::Superseded
-            | CloseCode::InternalError => JoinOutcome::Unreachable,
+            CloseCode::DroppedAfterGrace => JoinOutcome::Disconnected,
+            CloseCode::Leave | CloseCode::Superseded | CloseCode::InternalError => {
+                JoinOutcome::Unreachable
+            }
         }
     }
 }
@@ -161,6 +168,13 @@ pub struct RoomView {
     pub invite: String,
     /// Pending join requests, oldest first. Only the Room Owner has any.
     pub requests: Vec<JoinRequest>,
+    /// How this Peer reaches each entry of `members`; itself is `Ok`.
+    pub links: Vec<MemberLink>,
+    /// The Room Owner's link is down: the Room ends at this time unless
+    /// it comes back.
+    pub owner_away: Option<Duration>,
+    /// Every link of this Member is down; silent redials are running.
+    pub reconnecting: bool,
     /// This Peer's own id.
     pub local: Option<EndpointId>,
     /// This Peer's Share is live.
@@ -169,6 +183,17 @@ pub struct RoomView {
     pub shares: Vec<ShareView>,
     /// Why the last Share or Watch failed.
     pub share_error: Option<ShareProblem>,
+}
+
+/// A Members sidebar row's link state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MemberLink {
+    #[default]
+    Ok,
+    /// Lost, within grace: redialing silently.
+    Reconnecting,
+    /// A Member↔Member link down past grace: "Can't reach <name>".
+    CantReach,
 }
 
 /// Another Member's live Share.
@@ -180,6 +205,9 @@ pub struct ShareView {
     pub name: String,
     /// This Peer receives it.
     pub watching: bool,
+    /// What its tile shows while frames stop: frozen, then dimmed with
+    /// "Reconnecting…". Audio follows `stall.audio_muted()`.
+    pub stall: ruda_media::Tile,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

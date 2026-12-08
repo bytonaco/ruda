@@ -2,7 +2,7 @@
 
 use gpui::{AppContext, Entity, Modifiers, TestAppContext, VisualTestContext};
 use ruda::state::{
-    Intent, JoinOutcome, JoinRequest, Joining, Phase, RoomStore, RoomView, Snapshot,
+    Intent, JoinOutcome, JoinRequest, Joining, MemberLink, Phase, RoomStore, RoomView, Snapshot,
 };
 use ruda::ui::{AdmissionCard, FingerprintView, RudaApp, Sidebar, WaitingCard};
 use ruda_proto::EndpointId;
@@ -218,7 +218,10 @@ fn room_window_names_the_room_and_copies_the_invite(cx: &mut TestAppContext) {
     assert_eq!(title.as_deref(), Some("Ana’s Room"));
     h.click("copy-invite");
     let copied = h.cx.read_from_clipboard().and_then(|c| c.text());
-    assert_eq!(copied.as_deref(), Some("ruda://join/abc"));
+    assert_eq!(
+        copied.as_deref(),
+        Some(format!("{} ruda://join/abc", ruda::fl!("invite-share-message")).as_str())
+    );
 }
 
 #[gpui::test]
@@ -358,4 +361,70 @@ fn removed_and_refused_have_their_own_end_cards(cx: &mut TestAppContext) {
         let mut h = open(cx, Phase::JoinEnded(outcome));
         assert_eq!(h.waiting_card(), Some(WaitingCard::Ended(outcome)));
     }
+}
+
+fn member_room(links: Vec<MemberLink>, owner_away: Option<Duration>) -> Phase {
+    Phase::Room(RoomView {
+        owner: false,
+        members: vec!["Ana".into(), "Bia".into(), "Caio".into()],
+        member_ids: vec![EndpointId([1; 32]), BIA, CAIO],
+        invite: "ruda://join/abc".into(),
+        links,
+        owner_away,
+        ..Default::default()
+    })
+}
+
+#[gpui::test]
+fn sidebar_rows_show_reconnecting_and_cant_reach(cx: &mut TestAppContext) {
+    let h = open(
+        cx,
+        member_room(
+            vec![
+                MemberLink::Reconnecting,
+                MemberLink::Ok,
+                MemberLink::CantReach,
+            ],
+            None,
+        ),
+    );
+    let rows = h.app.read_with(h.cx, |app, cx| app.member_links(cx));
+    assert_eq!(
+        rows,
+        [
+            Some("Reconnecting…".to_string()),
+            None,
+            Some("Can’t reach Caio".to_string())
+        ]
+    );
+    assert_eq!(h.app.read_with(h.cx, |app, cx| app.room_banner(cx)), None);
+}
+
+#[gpui::test]
+fn owner_drop_counts_down_to_the_room_ending(cx: &mut TestAppContext) {
+    // The clock reads 10 s; the Room ends at 35 s.
+    let h = open(
+        cx,
+        member_room(
+            vec![MemberLink::Reconnecting, MemberLink::Ok, MemberLink::Ok],
+            Some(Duration::from_secs(35)),
+        ),
+    );
+    let banner = h.app.read_with(h.cx, |app, cx| app.room_banner(cx));
+    assert_eq!(
+        banner.as_deref(),
+        Some("Owner disconnected · Room ends in 0:25")
+    );
+}
+
+#[gpui::test]
+fn disconnected_from_room_offers_rejoin(cx: &mut TestAppContext) {
+    let mut h = open(cx, Phase::JoinEnded(JoinOutcome::Disconnected));
+    assert_eq!(
+        h.waiting_card(),
+        Some(WaitingCard::Ended(JoinOutcome::Disconnected))
+    );
+    h.click("rejoin");
+    h.click("dismiss-join");
+    assert_eq!(h.sent(), [Intent::Rejoin, Intent::Leave]);
 }
