@@ -15,6 +15,7 @@ mod native;
 #[path = "native_windows.rs"]
 mod native;
 mod rate;
+mod recovery;
 mod settings;
 mod share;
 mod slot;
@@ -23,9 +24,10 @@ mod viewer;
 
 pub use engine::{
     Backend, FEEDBACK_INTERVAL, MediaEngine, MediaEvent, NoMedia, STALL_GAP, Unavailable, kind_of,
+    share_source,
 };
 #[cfg(feature = "fake")]
-pub use engine::{FakeBackend, FlakyBackend, FlakyDecoder};
+pub use engine::{FakeBackend, FlakyDecoder, ScriptedBackend};
 pub use keyframe::{KEYFRAME_MERGE, KeyframeGate};
 pub use layers::{
     LayerSelector, PAUSE_AFTER, PAUSE_DELAY, PROBE_ON_TIME, PathSample, RECOVER_AFTER,
@@ -40,20 +42,23 @@ pub fn hevc_extension_missing() -> bool {
     false
 }
 pub use rate::{RateController, preset_floor};
-pub use ruda_capture::GpuFrame;
+pub use recovery::{RECOVERY_ATTEMPTS, RECOVERY_WINDOW, RecoveryBudget};
+#[cfg(feature = "fake")]
+pub use ruda_capture::fake::FakeFaults;
+pub use ruda_capture::{GpuFrame, Source, SourceKind};
 pub use settings::{
     CodecChoice, FPS_CHOICES, MAX_BITRATE, MIN_BITRATE, ResolutionCap, ShareSettings,
     audio_bitrate, clamp_bitrate,
 };
 pub use share::{
-    Clock, Notify, Share, ShareHandle, ShareThreads, ViewerSlot, encode_config, preset_bitrate,
-    preset_fps,
+    Clock, Factory, Notify, Share, ShareHandle, ShareThreads, ViewerSlot, encode_config,
+    preset_bitrate, preset_fps,
 };
 pub use slot::{Slot, SlotStats};
 pub use stall::{STALL_UI_AFTER, StallWatch, Tile};
 pub use viewer::{
-    Outgoing, RETRY_BUDGET, RETRY_WINDOW, ReceiveOutcome, ReceiverThread, SEND_DEADLINE,
-    ShareReceiver, ViewerSender, Wake, priority,
+    Outgoing, ReceiveOutcome, ReceiverThread, SEND_DEADLINE, ShareReceiver, ViewerSender, Wake,
+    priority,
 };
 
 /// The real capture and codecs of this platform; [`NoMedia`] where Rudá

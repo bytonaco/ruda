@@ -1,10 +1,10 @@
 //! The Share dialog's view-model: tabs, the Quality Preset and advanced
 //! settings, and the upload estimate. No GPUI here.
 
-use crate::state::{HevcView, Intent};
+use crate::state::{HevcView, Intent, SourceView};
 use ruda_media::{
-    CodecChoice, MAX_BITRATE, MIN_BITRATE, ResolutionCap, ShareSettings, audio_bitrate,
-    clamp_bitrate,
+    CodecChoice, MAX_BITRATE, MIN_BITRATE, ResolutionCap, ShareSettings, Source, SourceKind,
+    audio_bitrate, clamp_bitrate,
 };
 use ruda_proto::Preset;
 use std::time::Duration;
@@ -14,7 +14,6 @@ pub const BITRATE_STEP: u32 = 500_000;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
-    /// A placeholder for now.
     Source,
     #[default]
     Quality,
@@ -37,6 +36,10 @@ pub struct ShareDialog {
     viewers: usize,
     audio: bool,
     hevc: HevcView,
+    /// What the live Share captures now, while sharing.
+    current: Option<SourceView>,
+    /// The Source picked in this dialog, if any.
+    picked: Option<Source>,
 }
 
 impl ShareDialog {
@@ -47,6 +50,8 @@ impl ShareDialog {
             sharing,
             viewers,
             audio: false,
+            current: None,
+            picked: None,
             hevc: HevcView::default(),
         }
     }
@@ -73,6 +78,47 @@ impl ShareDialog {
         if codec != CodecChoice::Hevc || self.hevc.available {
             self.settings.codec = codec;
         }
+    }
+
+    /// Says what the live Share captures now.
+    pub fn set_current(&mut self, current: Option<SourceView>) {
+        self.current = current;
+    }
+
+    /// Picks the Source to capture: the Share starts on it, or while
+    /// sharing, Apply changes to it.
+    pub fn pick_source(&mut self, source: Source) {
+        self.picked = Some(source);
+    }
+
+    pub fn picked(&self) -> Option<&Source> {
+        self.picked.as_ref()
+    }
+
+    /// The Source the tab shows: the pick, else the live Source. `None`
+    /// means the main Display, the default.
+    pub fn source(&self) -> Option<SourceView> {
+        match (&self.picked, &self.current) {
+            (Some(p), _) => Some(SourceView {
+                kind: match p.kind {
+                    SourceKind::Display => ruda_proto::SourceKind::Display,
+                    SourceKind::Window => ruda_proto::SourceKind::Window,
+                },
+                name: p.name.clone(),
+            }),
+            (None, current) => current.clone(),
+        }
+    }
+
+    /// Everything Start sharing, or Apply, sends, in order: a picked Source
+    /// first, so a live Share changes Source before its settings apply.
+    pub fn intents(&self) -> Vec<Intent> {
+        self.picked
+            .iter()
+            .cloned()
+            .map(Intent::PickSource)
+            .chain([self.confirm()])
+            .collect()
     }
 
     pub fn tab(&self) -> Tab {

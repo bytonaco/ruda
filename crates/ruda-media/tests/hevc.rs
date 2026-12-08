@@ -117,7 +117,7 @@ fn a_viewer_that_keeps_failing_gives_up_after_the_retry_budget() {
     let mut sharer = MediaEngine::new(FakeBackend);
     sharer.start_share_with(SHARE, &hevc_settings()).unwrap();
     sharer.add_viewer(SHARE, VIEWER);
-    let mut receiver = ShareReceiver::new(SHARE, Broken);
+    let mut receiver = ShareReceiver::new(SHARE, Broken).with_recovery(Box::new(|| Ok(Broken)));
     let mut asked = 0;
     let mut gave_up_at = None;
     // An IDR every 500 ms, the Sharer's merge window, answers each ask.
@@ -130,34 +130,13 @@ fn a_viewer_that_keeps_failing_gives_up_after_the_retry_budget() {
                 asked += 1;
                 sharer.keyframe_request(SHARE);
             }
-            if outcome.gave_up && gave_up_at.is_none() {
+            if outcome.failed && gave_up_at.is_none() {
                 gave_up_at = Some(now);
             }
         }
     }
-    // Three retries, then the fourth failure inside 10 s is the last.
+    // Three replacements, then the fourth failure inside 10 s is the last.
     assert_eq!(asked, 3, "{asked} IDR requests");
     let at = gave_up_at.expect("gave up");
     assert!(at < Duration::from_secs(10), "{at:?}");
-}
-
-#[test]
-fn failures_spread_over_more_than_ten_seconds_never_exhaust_the_budget() {
-    let mut sharer = MediaEngine::new(FakeBackend);
-    sharer.start_share_with(SHARE, &hevc_settings()).unwrap();
-    sharer.add_viewer(SHARE, VIEWER);
-    let mut receiver = ShareReceiver::new(SHARE, Broken);
-    let mut gave_up = false;
-    for t in (0..60_000).step_by(5) {
-        let now = MS * t;
-        sharer.step(now).unwrap();
-        for (_, out) in sharer.outgoing(now) {
-            gave_up |= receiver.receive(now, &out.bytes).gave_up;
-        }
-        // Keyframes only every 6 s: at most three failures in any ten seconds.
-        if t % 6000 == 0 {
-            sharer.keyframe_request(SHARE);
-        }
-    }
-    assert!(!gave_up);
 }

@@ -1,6 +1,8 @@
 //! Fake codec: the "bitstream" is the frame's id, capture time, layer and
 //! keyframe flag, so a decoder can read back exactly what was encoded.
 
+use ruda_capture::fake::FakeFaults;
+
 use crate::{Decoder, EncodeConfig, EncodedFrame, Encoder, Error, GpuFrame, Kind};
 
 const MAGIC: &[u8; 4] = b"FAKE";
@@ -24,19 +26,34 @@ pub struct FakeEncoder {
     since_keyframe: u64,
     /// (bits per second, frames per second)
     rate: Option<(u32, u32)>,
+    faults: FakeFaults,
+    device: u64,
 }
 
 impl FakeEncoder {
     pub fn new(config: EncodeConfig) -> Self {
+        Self::with_faults(Some(config), FakeFaults::new())
+    }
+
+    /// An encoder that fails as `faults` scripts.
+    pub fn with_faults(config: Option<EncodeConfig>, faults: FakeFaults) -> Self {
         FakeEncoder {
             kind: Kind::H264,
             since_keyframe: 0,
-            rate: Some((config.bitrate_bps, config.fps.max(1))),
+            rate: config.map(|c| (c.bitrate_bps, c.fps.max(1))),
+            device: faults.device(),
+            faults,
         }
     }
 }
 
 impl FakeEncoder {
+    /// The same encoder making `kind`.
+    pub fn of_kind(mut self, kind: Kind) -> Self {
+        self.kind = kind;
+        self
+    }
+
     /// An encoder of `kind`.
     pub fn with_kind(config: EncodeConfig, kind: Kind) -> Self {
         FakeEncoder {
@@ -48,6 +65,12 @@ impl FakeEncoder {
 
 impl Encoder for FakeEncoder {
     fn encode(&mut self, frame: GpuFrame, keyframe: bool) -> Result<EncodedFrame, Error> {
+        if self.faults.is_lost(self.device) {
+            return Err(Error::DeviceLost("fake device lost".into()));
+        }
+        if self.faults.take_encode_failure() {
+            return Err(Error::Backend("fake encoder error".into()));
+        }
         #[allow(irrefutable_let_patterns)]
         let GpuFrame::Fake {
             frame_id,
@@ -99,20 +122,46 @@ impl Encoder for FakeEncoder {
 pub struct FakeDecoder {
     kind: Kind,
     has_reference: bool,
+    faults: FakeFaults,
+    device: u64,
 }
 
 impl FakeDecoder {
+    /// A decoder that fails as `faults` scripts.
+    pub fn with_faults(faults: FakeFaults) -> Self {
+        FakeDecoder {
+            kind: Kind::H264,
+            has_reference: false,
+            device: faults.device(),
+            faults,
+        }
+    }
+}
+
+impl FakeDecoder {
+    /// The same decoder reading `kind`.
+    pub fn of_kind(mut self, kind: Kind) -> Self {
+        self.kind = kind;
+        self
+    }
+
     /// A decoder of `kind`.
     pub fn with_kind(kind: Kind) -> Self {
         FakeDecoder {
             kind,
-            has_reference: false,
+            ..Default::default()
         }
     }
 }
 
 impl Decoder for FakeDecoder {
     fn decode(&mut self, data: &[u8]) -> Result<GpuFrame, Error> {
+        if self.faults.is_lost(self.device) {
+            return Err(Error::DeviceLost("fake device lost".into()));
+        }
+        if self.faults.take_decode_failure() {
+            return Err(Error::Backend("fake decoder error".into()));
+        }
         if data.len() < LEN || &data[..4] != magic(self.kind) {
             return Err(Error::Backend("not a fake access unit".into()));
         }

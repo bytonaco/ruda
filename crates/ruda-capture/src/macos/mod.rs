@@ -6,8 +6,12 @@
 
 #[doc(hidden)]
 pub mod cf;
+mod filters;
+pub mod picker;
 
-use crate::{Capture, Error, GpuFrame};
+use filters::filter_for;
+
+use crate::{Capture, Error, GpuFrame, Source};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, ProtocolObject};
@@ -15,10 +19,10 @@ use objc2::{AnyThread, DefinedClass, Message, define_class, msg_send};
 use objc2_core_foundation::CFRetained;
 use objc2_core_media::{CMSampleBuffer, CMTime, CMTimeFlags};
 use objc2_core_video::CVPixelBuffer;
-use objc2_foundation::{NSArray, NSError, NSObjectProtocol};
+use objc2_foundation::{NSError, NSObjectProtocol};
 use objc2_screen_capture_kit::{
-    SCContentFilter, SCRunningApplication, SCShareableContent, SCStream, SCStreamConfiguration,
-    SCStreamDelegate, SCStreamOutput, SCStreamOutputType, SCWindow,
+    SCRunningApplication, SCShareableContent, SCStream, SCStreamConfiguration, SCStreamDelegate,
+    SCStreamOutput, SCStreamOutputType,
 };
 use std::ffi::c_void;
 use std::fmt;
@@ -319,25 +323,24 @@ impl ScreenCapture {
     /// Like [`start`](Self::start), drawing the mouse cursor only if
     /// `cursor`.
     pub fn start_with(width: u32, height: u32, fps: u32, cursor: bool) -> Result<Self, Error> {
-        let content = shareable_content()?;
+        Self::start_source(None, width, height, fps, cursor)
+    }
+
+    /// Captures `source` (the main Display for `None`) scaled to `width` x
+    /// `height` at up to `fps`. A Source the system picker chose is
+    /// captured through the picker's own filter.
+    pub fn start_source(
+        source: Option<&Source>,
+        width: u32,
+        height: u32,
+        fps: u32,
+        cursor: bool,
+    ) -> Result<Self, Error> {
         let latest = Shared::default();
         let output = Output::new(latest.clone());
         // SAFETY: plain ScreenCaptureKit calls on objects we hold.
         let stream = unsafe {
-            let main = objc2_core_graphics::CGMainDisplayID();
-            let displays = content.displays();
-            let display = displays
-                .iter()
-                .find(|d| d.displayID() == main)
-                .or_else(|| displays.firstObject())
-                .ok_or_else(|| Error::Backend("no display to capture".into()))?;
-            let own = own_apps(&content);
-            let filter = SCContentFilter::initWithDisplay_excludingApplications_exceptingWindows(
-                SCContentFilter::alloc(),
-                &display,
-                &NSArray::from_retained_slice(&own),
-                &NSArray::<SCWindow>::new(),
-            );
+            let filter = filter_for(source)?;
             let cfg = SCStreamConfiguration::new();
             cfg.setWidth(width as usize);
             cfg.setHeight(height as usize);

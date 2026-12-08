@@ -4,11 +4,26 @@
 use super::{Kind, RudaApp, button, card, muted, title};
 use crate::fl;
 use crate::share_dialog::{ShareDialog, Tab, mbps};
-use crate::state::{Intent, STORE_HEVC_URL};
+use crate::source_picker::{self, GridItem};
+use crate::state::{Intent, STORE_HEVC_URL, SourceView};
 use crate::theme;
 use gpui::{AnyElement, Context, Stateful, div, prelude::*, px};
-use ruda_media::{CodecChoice, FPS_CHOICES, ResolutionCap, ShareSettings};
+use ruda_media::{CodecChoice, FPS_CHOICES, ResolutionCap, ShareSettings, Source, SourceKind};
 use ruda_proto::Preset;
+use std::time::Duration;
+
+/// "Window · Docs": what a Share captures, as chips and the tab show it.
+pub fn source_chip(view: &SourceView) -> String {
+    let kind = match view.kind {
+        ruda_proto::SourceKind::Display => fl!("source-display"),
+        ruda_proto::SourceKind::Window => fl!("source-window"),
+    };
+    if view.name.is_empty() {
+        kind
+    } else {
+        fl!("source-chip", kind = kind, name = view.name.as_str())
+    }
+}
 
 pub(super) fn preset_name(preset: Preset) -> String {
     match preset {
@@ -118,9 +133,110 @@ impl RudaApp {
         let settings = room.share_settings.unwrap_or_default();
         let viewers = room.members.len().saturating_sub(1);
         let hevc = room.hevc.clone();
-        self.dialog = Some(ShareDialog::new(settings, sharing, viewers).with_hevc(hevc));
+        let mut dialog = ShareDialog::new(settings, sharing, viewers).with_hevc(hevc);
+        dialog.set_current(room.share_source.clone().filter(|_| sharing));
+        self.dialog = Some(dialog);
         self.preset_menu = false;
         cx.notify();
+    }
+
+    /// The Source picked in the open Share dialog, if any.
+    pub fn picked_source(&self) -> Option<&Source> {
+        self.dialog.as_ref().and_then(ShareDialog::picked)
+    }
+
+    /// Picks a Source in the open dialog: Start sharing, or Apply, uses it.
+    pub fn pick_source(&mut self, source: Source, cx: &mut Context<Self>) {
+        self.edit_dialog(cx, |d| d.pick_source(source));
+    }
+
+    /// The Source grid as last drawn.
+    pub fn source_grid(&self) -> Vec<Source> {
+        self.source_grid.iter().map(|i| i.source.clone()).collect()
+    }
+
+    /// Fills the grid, e.g. from a refresh.
+    pub fn set_source_grid(&mut self, items: Vec<GridItem>, cx: &mut Context<Self>) {
+        self.source_grid = items;
+        cx.notify();
+    }
+
+    /// The bottom bar's Change Source. Where the OS has a picker it opens
+    /// and the pick changes the live Share at once; elsewhere the dialog
+    /// opens on its Source tab, where Apply changes it.
+    pub(super) fn change_source(&mut self, cx: &mut Context<Self>) {
+        if source_picker::SYSTEM_PICKER {
+            self.open_system_picker(false, cx);
+        } else {
+            self.open_share_dialog(cx);
+            self.select_source_tab(cx);
+        }
+    }
+
+    /// Opens the system picker; the pick goes to the open dialog, or to the
+    /// live Share when `into_dialog` is false.
+    fn open_system_picker(&mut self, into_dialog: bool, cx: &mut Context<Self>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        if !source_picker::open_system(move |source| {
+            let _ = tx.send(source);
+        }) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                match rx.try_recv() {
+                    Ok(Some(source)) => {
+                        let _ = this.update(cx, |app, cx| {
+                            if into_dialog {
+                                app.pick_source(source, cx);
+                            } else {
+                                app.send(Intent::PickSource(source), cx);
+                            }
+                        });
+                        return;
+                    }
+                    Ok(None) | Err(std::sync::mpsc::TryRecvError::Disconnected) => return,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        cx.background_executor()
+                            .timer(Duration::from_millis(100))
+                            .await
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Shows the Source tab; without a system picker its grid starts
+    /// refreshing, about once a second, while the dialog is open.
+    fn select_source_tab(&mut self, cx: &mut Context<Self>) {
+        self.edit_dialog(cx, |d| d.select_tab(Tab::Source));
+        if source_picker::SYSTEM_PICKER || self.grid_task.is_some() {
+            return;
+        }
+        self.grid_task = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let items = cx
+                    .background_executor()
+                    .spawn(async { source_picker::grid_items() })
+                    .await;
+                let open = this
+                    .update(cx, |app, cx| {
+                        let open = app.dialog.is_some();
+                        if open {
+                            app.set_source_grid(items, cx);
+                        } else {
+                            app.grid_task = None;
+                        }
+                        open
+                    })
+                    .unwrap_or(false);
+                if !open {
+                    return;
+                }
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
+        }));
     }
 
     pub fn close_share_dialog(&mut self, cx: &mut Context<Self>) {
@@ -131,7 +247,9 @@ impl RudaApp {
     /// Start sharing, or Apply while sharing.
     pub fn confirm_share_dialog(&mut self, cx: &mut Context<Self>) {
         if let Some(dialog) = self.dialog.take() {
-            self.send(dialog.confirm(), cx);
+            for intent in dialog.intents() {
+                self.send(intent, cx);
+            }
         }
         cx.notify();
     }
@@ -168,12 +286,16 @@ impl RudaApp {
                 if selected { Kind::Primary } else { Kind::Ghost },
             )
             .debug_selector(move || format!("share-tab-{slug}"))
-            .on_click(
-                cx.listener(move |this, _, _, cx| this.edit_dialog(cx, |d| d.select_tab(tab))),
-            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if tab == Tab::Source {
+                    this.select_source_tab(cx);
+                } else {
+                    this.edit_dialog(cx, |d| d.select_tab(tab));
+                }
+            }))
         });
         let body = match dialog.tab() {
-            Tab::Source => muted(fl!("share-source-placeholder")).into_any_element(),
+            Tab::Source => self.source_tab(&dialog, cx),
             Tab::Audio => muted(fl!("share-audio-placeholder")).into_any_element(),
             Tab::Quality => self.quality_tab(&dialog, cx),
             Tab::Advanced => self.advanced_tab(&dialog, cx),
@@ -222,6 +344,97 @@ impl RudaApp {
                     .child(div().min_h(px(150.)).child(body))
                     .child(footer),
             )
+            .into_any_element()
+    }
+
+    fn source_tab(&self, dialog: &ShareDialog, cx: &mut Context<Self>) -> AnyElement {
+        let shown = match dialog.source() {
+            Some(view) => source_chip(&view),
+            None => fl!("source-main-display"),
+        };
+        let current = div()
+            .debug_selector(|| "source-current".into())
+            .child(fl!("source-current", name = shown));
+        if source_picker::SYSTEM_PICKER {
+            return div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(current)
+                .child(
+                    button("source-choose", fl!("source-choose"), Kind::Primary)
+                        .debug_selector(|| "source-choose".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.open_system_picker(true, cx))),
+                )
+                .into_any_element();
+        }
+        let picked = dialog.picked().cloned();
+        let card_for = |i: usize, item: &GridItem| {
+            let selected = picked
+                .as_ref()
+                .is_some_and(|p| p.kind == item.source.kind && p.id == item.source.id);
+            let source = item.source.clone();
+            let kind = match item.source.kind {
+                SourceKind::Display => fl!("source-display"),
+                SourceKind::Window => fl!("source-window"),
+            };
+            div()
+                .id(("source-card", i))
+                .debug_selector(move || format!("source-card-{i}"))
+                .w(px(130.))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .p_1()
+                .rounded_sm()
+                .border_1()
+                .border_color(if selected {
+                    theme::accent()
+                } else {
+                    theme::border()
+                })
+                .cursor_pointer()
+                .child(match &item.thumb {
+                    Some(image) => gpui::img(image.clone())
+                        .w(px(120.))
+                        .h(px(68.))
+                        .object_fit(gpui::ObjectFit::Contain)
+                        .into_any_element(),
+                    None => div().w(px(120.)).h(px(68.)).into_any_element(),
+                })
+                .child(
+                    div()
+                        .text_size(theme::small_size())
+                        .overflow_hidden()
+                        .child(item.source.name.clone()),
+                )
+                .child(muted(kind))
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_source(source.clone(), cx)))
+        };
+        let cards: Vec<_> = self
+            .source_grid
+            .iter()
+            .enumerate()
+            .map(|(i, item)| card_for(i, item))
+            .collect();
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(current)
+            .child(if cards.is_empty() {
+                muted(fl!("source-none-found")).into_any_element()
+            } else {
+                div()
+                    .id("source-grid")
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .max_h(px(260.))
+                    .overflow_y_scroll()
+                    .children(cards)
+                    .into_any_element()
+            })
             .into_any_element()
     }
 

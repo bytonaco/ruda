@@ -29,7 +29,8 @@ index.
 | 8     | `Incompatible`   | acceptor to dialer         |
 | 9     | `Profile`        | either side, any link      |
 | 10    | `Delivery`       | Sharer to one Viewer       |
-| 11    | `CapsChanged`    | either side, any link      |
+| 11    | `ShareSource`    | Sharer to every Member     |
+| 12    | `CapsChanged`    | either side, any link      |
 
 `CapsChanged { caps }` carries a Peer's full new capability set after it
 changed, e.g. a Viewer whose HEVC decode failed clears `HEVC_DECODE`. It goes to
@@ -41,9 +42,13 @@ every linked Peer; a Sharer on HEVC then falls back to H.264 (new
 HEVC keyframe payloads lead with `0x02`, a count and length-prefixed VPS, SPS
 and PPS NAL units; the access unit is length-prefixed HEVC NAL units.
 
+`ShareSource { share_id, generation, kind: Display | Window, name }` follows
+the `ShareState` of the same generation, on start and on every Change Source.
+A Member shows it as the Sharer's Source; the name is cut to 64 graphemes.
+
 Enum members that are indexed too (`HelloKind`, `ShareStatus`, `Codec`,
-`Preset`, `KeyframeReason`, `PauseReason`, `Delivery`) follow the same rule:
-an index is never reused or renumbered.
+`Preset`, `KeyframeReason`, `PauseReason`, `Delivery`, `SourceKind`) follow the
+same rule: an index is never reused or renumbered.
 
 ## Invite offers
 

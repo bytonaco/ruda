@@ -30,6 +30,16 @@ pub enum Error {
     /// The encoder skipped this frame; the next one goes on.
     #[error("frame dropped by the encoder")]
     FrameDropped,
+    /// The graphics device under the codec was lost (a GPU reset or
+    /// removal): the codec must be recreated on a new device.
+    #[error("graphics device lost: {0}")]
+    DeviceLost(String),
+}
+
+impl Error {
+    pub fn is_device_lost(&self) -> bool {
+        matches!(self, Error::DeviceLost(_))
+    }
 }
 
 /// The video codecs of a Share's encoder and decoder.

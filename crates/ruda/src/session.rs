@@ -9,15 +9,17 @@ use crate::peers::{KnownPeers, display_name, system_today};
 use crate::state::{
     HevcView, Intent, InviteOfferView, InviteState, JoinOutcome, JoinRequest, Joining,
     KnownPeerView, MemberLink, PeerDiag, Phase, RoomView, ShareProblem, ShareView, Snapshot,
+    SourceView,
 };
 use ruda_media::{
     Backend, GpuFrame, MediaEngine, MediaEvent, NoMedia, SEND_DEADLINE, ShareSettings, Slot,
+    Source, SourceKind,
 };
 use ruda_proto::{
     Caps, CloseCode, Codec, Compat, ControlMessage, Datagram, EndpointId, FrameDecoder, Hello,
     HelloKind, Incompatible, Invite, InviteToken, PROTO, Profile, RoomId, STREAM_AVATAR, ShareId,
     ShareState, ShareStatus, Welcome, decode_datagram, encode_avatar_stream, encode_frame,
-    encode_ping, encode_pong, negotiate, normalize_name, update_notice,
+    encode_ping, encode_pong, negotiate, normalize_name, normalize_source_name, update_notice,
 };
 use ruda_room::{
     ADMISSION_TIMEOUT, Command, JoinEnd, JoinEvent, JoinState, Joiner, MediaCommand, Member,
@@ -93,6 +95,8 @@ struct Media<B: Backend> {
     peer_caps: BTreeMap<EndpointId, Caps>,
     /// The codec each watched Share's decoder is made for.
     decoding: BTreeMap<ShareId, Codec>,
+    /// The Source the Sharer picked for the next Share, or the live one.
+    source: Option<Source>,
 }
 
 pub struct Session<T: Transport, B: Backend = NoMedia> {
@@ -175,6 +179,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 lost_hevc_decode: false,
                 peer_caps: BTreeMap::new(),
                 decoding: BTreeMap::new(),
+                source: None,
             },
         }
     }
@@ -277,6 +282,11 @@ impl<T: Transport, B: Backend> Session<T, B> {
         view.share_error = self.media.error.clone();
         view.share_settings = view.sharing.then_some(self.media.settings);
         view.share_started = self.media.started.filter(|_| view.sharing);
+        view.share_source = self
+            .media
+            .engine
+            .source()
+            .map(|s| source_view(s.kind, &s.name));
         view.invites = self.invites.iter().map(|(id, st)| (*id, *st)).collect();
         if let Some(shares) = &self.media.shares {
             view.shares = shares
@@ -300,6 +310,21 @@ impl<T: Transport, B: Backend> Session<T, B> {
                     delivery: shares.delivery(state.share_id),
                     codec: state.codec,
                     unsupported: state.codec == Codec::Unknown,
+                    failed: self.media.engine.decode_failed(state.share_id),
+                })
+                .collect();
+            view.sources = shares
+                .shares()
+                .into_iter()
+                .filter_map(|(sharer, _)| {
+                    let s = shares.source_of(sharer)?;
+                    Some((
+                        sharer,
+                        SourceView {
+                            kind: s.kind,
+                            name: s.name.clone(),
+                        },
+                    ))
                 })
                 .collect();
             view.hevc = HevcView {
@@ -556,10 +581,25 @@ impl<T: Transport, B: Backend> Session<T, B> {
             }
             Intent::ShareScreen => self.handle(now, Intent::StartShare(ShareSettings::default())),
             Intent::ApplyShare(settings) => {
+                // The same settings change nothing: the Share goes on, so a
+                // Change Source alone never restarts it.
+                if self.media.engine.share().is_some() && settings == self.media.settings {
+                    return;
+                }
                 // Resolution and fps never change mid-Share: restart it.
                 self.share_event(ShareEvent::Stop);
                 self.flush();
                 self.handle(now, Intent::StartShare(settings));
+            }
+            Intent::PickSource(source) => {
+                self.media.source = Some(source.clone());
+                if let Some(handle) = self.media.engine.share() {
+                    let share_id = handle.state().share_id;
+                    match self.media.engine.change_source(share_id, &source) {
+                        Ok(()) => self.media.error = None,
+                        Err(e) => self.media.error = Some(problem(&e)),
+                    }
+                }
             }
             Intent::StartShare(settings) => {
                 self.media.settings = settings;
@@ -575,7 +615,10 @@ impl<T: Transport, B: Backend> Session<T, B> {
                     self.media.error = None;
                 }
             }
-            Intent::StopSharing => self.share_event(ShareEvent::Stop),
+            Intent::StopSharing => {
+                self.media.source = None;
+                self.share_event(ShareEvent::Stop);
+            }
             Intent::Watch(share_id) => {
                 let codec = self
                     .media
@@ -601,6 +644,11 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 }
             }
             Intent::Unwatch(share_id) => self.share_event(ShareEvent::Unwatch(share_id)),
+            Intent::RetryWatch(share_id) => {
+                if let Err(e) = self.media.engine.retry(share_id) {
+                    self.media.error = Some(problem(&e));
+                }
+            }
         }
         self.flush();
     }
@@ -877,6 +925,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
         while self.media.engine.poll_event().is_some() {}
         self.media.shares = None;
         self.media.decoding.clear();
+        self.media.source = None;
         self.media.members.clear();
         self.media.linked.clear();
         self.media.error = None;
@@ -900,7 +949,9 @@ impl<T: Transport, B: Backend> Session<T, B> {
                     // Asked for HEVC, but not every Member decodes it.
                     settings.codec = ruda_media::CodecChoice::H264;
                 }
-                if let Err(e) = engine.start_share_with(share_id, &settings) {
+                if let Err(e) =
+                    engine.start_share_from(share_id, &settings, self.media.source.as_ref())
+                {
                     self.media.error = Some(problem(&e));
                     // Let the Room's Shares forget the Share that never ran.
                     self.share_event(ShareEvent::MediaState(ShareState {
@@ -937,6 +988,13 @@ impl<T: Transport, B: Backend> Session<T, B> {
         while let Some(event) = self.media.engine.poll_event() {
             let event = match event {
                 MediaEvent::ShareState(state) => ShareEvent::MediaState(state),
+                MediaEvent::ShareSource {
+                    share_id,
+                    generation,
+                    source,
+                } => {
+                    ShareEvent::MediaSource(ruda_media::share_source(share_id, generation, &source))
+                }
                 MediaEvent::KeyframeNeeded { share_id, reason } => {
                     ShareEvent::RequestKeyframe { share_id, reason }
                 }
@@ -955,6 +1013,10 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 }
                 // Read from the engine when the snapshot is taken.
                 MediaEvent::SharerHint(_) => continue,
+                MediaEvent::ShareFailed { reason, .. } => {
+                    self.media.error = Some(ShareProblem::EncoderFailed(reason));
+                    continue;
+                }
             };
             self.share_event(event);
         }
@@ -1256,6 +1318,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
             msg,
             ControlMessage::CapsChanged { .. }
                 | ControlMessage::ShareState(_)
+                | ControlMessage::ShareSource(_)
                 | ControlMessage::Subscribe { .. }
                 | ControlMessage::Unsubscribe { .. }
                 | ControlMessage::KeyframeRequest { .. }
@@ -1412,6 +1475,17 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 Command::Media(cmd) => self.apply_media(cmd),
             }
         }
+    }
+}
+
+/// How a Source shows in the views.
+fn source_view(kind: SourceKind, name: &str) -> SourceView {
+    SourceView {
+        kind: match kind {
+            SourceKind::Display => ruda_proto::SourceKind::Display,
+            SourceKind::Window => ruda_proto::SourceKind::Window,
+        },
+        name: normalize_source_name(name),
     }
 }
 

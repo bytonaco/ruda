@@ -1,8 +1,9 @@
 //! Per-Viewer sending on the Sharer, and per-Share decoding on the Viewer.
 
+use crate::RecoveryBudget;
 use crate::Slot;
 use crate::layers::carries;
-use crate::share::{ShareHandle, ViewerSlot};
+use crate::share::{Factory, ShareHandle, ViewerSlot};
 use ruda_capture::GpuFrame;
 use ruda_codec::{Decoder, EncodedFrame, Error as CodecError};
 use ruda_proto::{
@@ -11,16 +12,10 @@ use ruda_proto::{
 };
 use ruda_transport::{Connection, Priority};
 use std::any::Any;
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-
-/// A Viewer asks again for an IDR after a failed decode this many times
-/// within [`RETRY_WINDOW`]; one failure more and it gives up on the codec.
-pub const RETRY_BUDGET: usize = 3;
-pub const RETRY_WINDOW: Duration = Duration::from_secs(10);
 
 /// A frame not delivered within this is reset by the transport.
 pub const SEND_DEADLINE: Duration = Duration::from_millis(250);
@@ -146,9 +141,9 @@ impl ViewerSender {
 pub struct ReceiveOutcome {
     /// Ask the Sharer for an IDR.
     pub keyframe_needed: Option<KeyframeReason>,
-    /// The decoder failed past its retry budget: this device cannot play
-    /// the Share's codec. Set once.
-    pub gave_up: bool,
+    /// The decoder failed past its recovery budget: the tile shows "Can't
+    /// play this Share" until the user retries.
+    pub failed: bool,
 }
 
 /// The one decode of a subscribed Share; its output slot serves every
@@ -160,12 +155,26 @@ pub struct ShareReceiver<D> {
     display: Arc<Slot<GpuFrame>>,
     asked_keyframe: bool,
     decode_errors: u64,
-    /// When keyframes failed to decode, within [`RETRY_WINDOW`].
-    failures: VecDeque<Duration>,
-    given_up: bool,
+    factory: Option<Factory<D>>,
+    budget: RecoveryBudget,
+    failed: bool,
 }
 
 impl<D: Decoder> ShareReceiver<D> {
+    /// Lets the receiver recreate its decoder on an error, then ask for
+    /// an IDR: up to [`RECOVERY_ATTEMPTS`](crate::RECOVERY_ATTEMPTS) in
+    /// [`RECOVERY_WINDOW`](crate::RECOVERY_WINDOW). Past that it is
+    /// [`failed`](Self::failed) and decodes nothing.
+    pub fn with_recovery(mut self, factory: Factory<D>) -> Self {
+        self.factory = Some(factory);
+        self
+    }
+
+    /// The decoder gave out past its budget.
+    pub fn failed(&self) -> bool {
+        self.failed
+    }
+
     pub fn new(share_id: ShareId, decoder: D) -> Self {
         ShareReceiver {
             share_id,
@@ -174,18 +183,21 @@ impl<D: Decoder> ShareReceiver<D> {
             display: Arc::new(Slot::new()),
             asked_keyframe: false,
             decode_errors: 0,
-            failures: VecDeque::new(),
-            given_up: false,
+            factory: None,
+            budget: RecoveryBudget::new(),
+            failed: false,
         }
     }
 
     /// Decodes with `decoder` from now on, as after a codec switch: it
-    /// waits for the new stream's IDR and its budget starts afresh.
-    pub fn set_decoder(&mut self, decoder: D) {
+    /// waits for the new stream's IDR and its budget starts afresh. Its
+    /// `factory` makes the decoders recovery replaces it with.
+    pub fn set_decoder(&mut self, decoder: D, factory: Option<Factory<D>>) {
         self.decoder = decoder;
+        self.factory = factory;
+        self.budget = RecoveryBudget::new();
+        self.failed = false;
         self.asked_keyframe = false;
-        self.failures.clear();
-        self.given_up = false;
     }
 
     pub fn share_id(&self) -> ShareId {
@@ -216,6 +228,12 @@ impl<D: Decoder> ShareReceiver<D> {
         {
             return ReceiveOutcome::default();
         }
+        if self.failed {
+            return ReceiveOutcome {
+                failed: true,
+                ..Default::default()
+            };
+        }
         self.generation = header.generation;
         match self.decoder.decode(payload) {
             Ok(mut frame) => {
@@ -229,34 +247,47 @@ impl<D: Decoder> ShareReceiver<D> {
             Err(e) => {
                 if !matches!(e, CodecError::NeedKeyframe) {
                     self.decode_errors += 1;
-                }
-                if header.is_keyframe() && !matches!(e, CodecError::NeedKeyframe) {
-                    // The IDR we waited for failed: that is a retry spent.
-                    self.asked_keyframe = false;
-                    self.failures.push_back(now);
-                    while self
-                        .failures
-                        .front()
-                        .is_some_and(|t| now.saturating_sub(*t) > RETRY_WINDOW)
-                    {
-                        self.failures.pop_front();
-                    }
-                    if self.failures.len() > RETRY_BUDGET {
-                        let first = !self.given_up;
-                        self.given_up = true;
-                        return ReceiveOutcome {
-                            keyframe_needed: None,
-                            gave_up: first,
-                        };
+                    if self.factory.is_some() {
+                        return self.recover(now);
                     }
                 }
-                if self.asked_keyframe || self.given_up {
+                if self.asked_keyframe {
                     return ReceiveOutcome::default();
                 }
                 self.asked_keyframe = true;
                 ReceiveOutcome {
                     keyframe_needed: Some(KeyframeReason::DecoderReset),
-                    gave_up: false,
+                    ..Default::default()
+                }
+            }
+        }
+    }
+}
+
+impl<D: Decoder> ShareReceiver<D> {
+    /// Replaces a decoder that errored and asks for an IDR to start from.
+    /// A new decoder that cannot be made spends the attempt too.
+    fn recover(&mut self, now: Duration) -> ReceiveOutcome {
+        let made = match &mut self.factory {
+            Some(factory) if self.budget.attempt(now) => Some(factory()),
+            _ => None,
+        };
+        match made {
+            Some(made) => {
+                if let Ok(decoder) = made {
+                    self.decoder = decoder;
+                }
+                self.asked_keyframe = true;
+                ReceiveOutcome {
+                    keyframe_needed: Some(KeyframeReason::DecoderReset),
+                    failed: false,
+                }
+            }
+            None => {
+                self.failed = true;
+                ReceiveOutcome {
+                    keyframe_needed: None,
+                    failed: true,
                 }
             }
         }
@@ -275,9 +306,10 @@ pub struct ReceiverThread {
     keyframes: mpsc::Receiver<KeyframeReason>,
     display: Arc<Slot<GpuFrame>>,
     decode_errors: Arc<AtomicU64>,
-    /// A decoder for the thread to switch to before its next frame.
+    /// A decoder (and its recovery factory) for the thread to switch to
+    /// before its next frame.
     mailbox: Arc<Mutex<Option<Box<dyn Any + Send>>>>,
-    gave_up: Arc<AtomicBool>,
+    failed: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -292,23 +324,24 @@ impl<D: Decoder + 'static> ShareReceiver<D> {
         let errors = decode_errors.clone();
         let mailbox: Arc<Mutex<Option<Box<dyn Any + Send>>>> = Arc::default();
         let new_decoder = mailbox.clone();
-        let gave_up = Arc::new(AtomicBool::new(false));
-        let gave_up_flag = gave_up.clone();
+        let failed = Arc::new(AtomicBool::new(false));
+        let failed_flag = failed.clone();
         let share_id = self.share_id;
         let thread = thread::Builder::new()
             .name(format!("ruda-decode-{}", share_id.0))
             .spawn(move || {
                 for (now, bytes) in rx {
                     let swap = new_decoder.lock().unwrap_or_else(|e| e.into_inner()).take();
-                    if let Some(decoder) = swap.and_then(|d| d.downcast::<D>().ok()) {
-                        self.set_decoder(*decoder);
+                    if let Some(next) =
+                        swap.and_then(|d| d.downcast::<(D, Option<Factory<D>>)>().ok())
+                    {
+                        let (decoder, factory) = *next;
+                        self.set_decoder(decoder, factory);
                     }
                     let before = self.display.stats().puts;
                     let out = self.receive(now, &bytes);
-                    if out.gave_up {
-                        gave_up_flag.store(true, Ordering::Relaxed);
-                    }
                     errors.store(self.decode_errors, Ordering::Relaxed);
+                    failed_flag.store(self.failed, Ordering::Relaxed);
                     if let Some(reason) = out.keyframe_needed {
                         let _ = keyframe_tx.send(reason);
                     }
@@ -325,7 +358,7 @@ impl<D: Decoder + 'static> ShareReceiver<D> {
             display,
             decode_errors,
             mailbox,
-            gave_up,
+            failed,
             thread: Some(thread),
         }
     }
@@ -344,15 +377,10 @@ impl ReceiverThread {
     }
 
     /// Decodes with `decoder` from the next frame on, after a codec switch.
-    pub fn set_decoder<D: Decoder + 'static>(&self, decoder: D) {
-        *self.mailbox.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(decoder));
-        self.gave_up.store(false, Ordering::Relaxed);
-    }
-
-    /// Whether the decoder failed past its retry budget; true until a new
-    /// decoder is set.
-    pub fn gave_up(&self) -> bool {
-        self.gave_up.load(Ordering::Relaxed)
+    pub fn set_decoder<D: Decoder + 'static>(&self, decoder: D, factory: Option<Factory<D>>) {
+        *self.mailbox.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(Box::new((decoder, factory)));
+        self.failed.store(false, Ordering::Relaxed);
     }
 
     /// An IDR request from the decoder, if any.
@@ -366,6 +394,11 @@ impl ReceiverThread {
 
     pub fn decode_errors(&self) -> u64 {
         self.decode_errors.load(Ordering::Relaxed)
+    }
+
+    /// The decoder gave out past its recovery budget.
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Relaxed)
     }
 }
 

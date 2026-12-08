@@ -7,11 +7,13 @@
 //! how the deterministic simulation drives it. [`MediaEngine::threaded`]
 //! is the app's: capture, encode and each decode get their own threads.
 
-use crate::share::{Clock, Notify, Share, ShareHandle, ShareThreads};
+use crate::share::{Clock, Factory, Notify, Share, ShareHandle, ShareThreads};
 use crate::viewer::{Outgoing, ReceiverThread, ShareReceiver, ViewerSender, Wake};
 use crate::{Error, ShareSettings, Slot, StallWatch, Tile};
 use crate::{LayerSelector, PathSample, RateController, SharerHint};
-use ruda_capture::{Capture, GpuFrame};
+#[cfg(feature = "fake")]
+use ruda_capture::fake::FakeFaults;
+use ruda_capture::{Capture, GpuFrame, Source, SourceKind};
 use ruda_codec::{Decoder, Encoder, Kind};
 use ruda_proto::{
     Caps, Codec, DATAGRAM_FEEDBACK, Delivery, EndpointId, Feedback, FrameReport, KeyframeReason,
@@ -38,6 +40,17 @@ pub trait Backend {
         self.capture(settings.preset())
     }
 
+    /// Capture of `source`, the main Display for `None`, with a Sharer's
+    /// own settings. Backends that can capture a chosen Source override it.
+    fn capture_source(
+        &mut self,
+        settings: &ShareSettings,
+        source: Option<&Source>,
+    ) -> Result<Self::Capture, Error> {
+        let _ = source;
+        self.capture_with(settings)
+    }
+
     /// An encoder for a Sharer's own settings, see
     /// [`capture_with`](Self::capture_with).
     fn encoder_with(
@@ -46,6 +59,34 @@ pub trait Backend {
         size: (u32, u32),
     ) -> Result<Self::Encoder, Error> {
         self.encoder(settings.preset(), size)
+    }
+
+    /// Makes a new capture like the one `capture_with` made, for a Share
+    /// to recreate it after a failure. None: the Share fails at once.
+    fn capture_factory(
+        &mut self,
+        settings: &ShareSettings,
+        source: Option<&Source>,
+    ) -> Option<Factory<Self::Capture>> {
+        let _ = (settings, source);
+        None
+    }
+
+    /// Makes a new encoder like the one `encoder_with` made, see
+    /// [`capture_factory`](Self::capture_factory).
+    fn encoder_factory(
+        &mut self,
+        settings: &ShareSettings,
+        size: (u32, u32),
+    ) -> Option<Factory<Self::Encoder>> {
+        let _ = (settings, size);
+        None
+    }
+
+    /// Makes a new decoder, for a watched Share to recreate its own after
+    /// an error. None: the first error asks for an IDR and nothing more.
+    fn decoder_factory(&mut self) -> Option<Factory<Self::Decoder>> {
+        None
     }
 
     /// An encoder making `codec`. Backends without HEVC keep the default:
@@ -74,6 +115,16 @@ pub trait Backend {
     fn caps(&self) -> Caps {
         Caps::empty()
     }
+
+    /// Makes a new decoder of `codec`, see
+    /// [`decoder_factory`](Self::decoder_factory). Backends with HEVC
+    /// override it: without a factory a Viewer never gives up on a codec.
+    fn decoder_factory_for(&mut self, codec: Codec) -> Option<Factory<Self::Decoder>> {
+        match codec {
+            Codec::H264 => self.decoder_factory(),
+            _ => None,
+        }
+    }
 }
 
 /// The codec crate's kind of a wire codec; `None` for one this build does
@@ -91,31 +142,59 @@ pub fn kind_of(codec: Codec) -> Option<Kind> {
 #[derive(Default)]
 pub struct FakeBackend;
 
+/// [`FakeBackend`] whose capture and codecs fail as a [`FakeFaults`]
+/// script says, and which recreates them after a failure.
 #[cfg(feature = "fake")]
-impl Backend for FakeBackend {
+#[derive(Clone, Default)]
+pub struct ScriptedBackend {
+    faults: FakeFaults,
+    /// Every HEVC decode fails, as on a driver that advertised HEVC but
+    /// breaks when used.
+    pub broken_hevc_decode: bool,
+}
+
+#[cfg(feature = "fake")]
+impl ScriptedBackend {
+    pub fn new(faults: FakeFaults) -> Self {
+        ScriptedBackend {
+            faults,
+            broken_hevc_decode: false,
+        }
+    }
+}
+
+#[cfg(feature = "fake")]
+impl Backend for ScriptedBackend {
     type Capture = ruda_capture::fake::FakeCapture;
     type Encoder = ruda_codec::fake::FakeEncoder;
-    type Decoder = ruda_codec::fake::FakeDecoder;
+    type Decoder = FlakyDecoder;
 
     fn capture(&mut self, preset: Preset) -> Result<Self::Capture, Error> {
-        Ok(ruda_capture::fake::FakeCapture::new(crate::preset_fps(
-            preset,
-        )))
+        Ok(ruda_capture::fake::FakeCapture::with_faults(
+            crate::preset_fps(preset),
+            self.faults.clone(),
+        ))
     }
 
     /// Frames are padded to the preset's bitrate, so links feel it.
     fn encoder(&mut self, preset: Preset, size: (u32, u32)) -> Result<Self::Encoder, Error> {
-        Ok(ruda_codec::fake::FakeEncoder::new(crate::encode_config(
-            preset, size,
-        )))
+        Ok(ruda_codec::fake::FakeEncoder::with_faults(
+            Some(crate::encode_config(preset, size)),
+            self.faults.clone(),
+        ))
     }
 
     fn decoder(&mut self) -> Result<Self::Decoder, Error> {
-        Ok(Default::default())
+        Ok(FlakyDecoder::Fake(
+            ruda_codec::fake::FakeDecoder::with_faults(self.faults.clone()),
+        ))
     }
 
     fn capture_with(&mut self, settings: &ShareSettings) -> Result<Self::Capture, Error> {
-        Ok(ruda_capture::fake::FakeCapture::new(settings.fps))
+        Ok(ruda_capture::fake::FakeCapture::with_faults(
+            settings.fps,
+            self.faults.clone(),
+        ))
     }
 
     fn encoder_with(
@@ -123,9 +202,122 @@ impl Backend for FakeBackend {
         settings: &ShareSettings,
         size: (u32, u32),
     ) -> Result<Self::Encoder, Error> {
-        Ok(ruda_codec::fake::FakeEncoder::new(
-            settings.encode_config(size),
+        Ok(ruda_codec::fake::FakeEncoder::with_faults(
+            Some(settings.encode_config(size)),
+            self.faults.clone(),
         ))
+    }
+
+    fn capture_source(
+        &mut self,
+        settings: &ShareSettings,
+        source: Option<&Source>,
+    ) -> Result<Self::Capture, Error> {
+        Ok(match source {
+            Some(source) => ruda_capture::fake::FakeCapture::of_with_faults(
+                source,
+                settings.fps,
+                self.faults.clone(),
+            ),
+            None => self.capture_with(settings)?,
+        })
+    }
+
+    fn capture_factory(
+        &mut self,
+        settings: &ShareSettings,
+        source: Option<&Source>,
+    ) -> Option<Factory<Self::Capture>> {
+        let (mut backend, settings, source) = (self.clone(), *settings, source.cloned());
+        Some(Box::new(move || {
+            backend.capture_source(&settings, source.as_ref())
+        }))
+    }
+
+    fn encoder_factory(
+        &mut self,
+        settings: &ShareSettings,
+        size: (u32, u32),
+    ) -> Option<Factory<Self::Encoder>> {
+        let (mut backend, settings) = (self.clone(), *settings);
+        Some(Box::new(move || backend.encoder_with(&settings, size)))
+    }
+
+    fn decoder_factory(&mut self) -> Option<Factory<Self::Decoder>> {
+        let mut backend = self.clone();
+        Some(Box::new(move || backend.decoder()))
+    }
+
+    fn encoder_for(
+        &mut self,
+        settings: &ShareSettings,
+        size: (u32, u32),
+        codec: Codec,
+    ) -> Result<Self::Encoder, Error> {
+        let kind = kind_of(codec).ok_or(ruda_codec::Error::NoHardware)?;
+        Ok(self.encoder_with(settings, size)?.of_kind(kind))
+    }
+
+    fn decoder_for(&mut self, codec: Codec) -> Result<Self::Decoder, Error> {
+        let kind = kind_of(codec).ok_or(ruda_codec::Error::NoHardware)?;
+        if codec == Codec::Hevc && self.broken_hevc_decode {
+            return Ok(FlakyDecoder::Broken);
+        }
+        Ok(FlakyDecoder::Fake(
+            ruda_codec::fake::FakeDecoder::with_faults(self.faults.clone()).of_kind(kind),
+        ))
+    }
+
+    fn decoder_factory_for(&mut self, codec: Codec) -> Option<Factory<Self::Decoder>> {
+        let mut backend = self.clone();
+        Some(Box::new(move || backend.decoder_for(codec)))
+    }
+
+    /// A fake machine decodes and encodes everything.
+    fn caps(&self) -> Caps {
+        Caps(Caps::HEVC_DECODE.0 | Caps::HEVC_ENCODE.0)
+    }
+}
+
+#[cfg(feature = "fake")]
+impl Backend for FakeBackend {
+    type Capture = ruda_capture::fake::FakeCapture;
+    type Encoder = ruda_codec::fake::FakeEncoder;
+    type Decoder = ruda_codec::fake::FakeDecoder;
+
+    fn capture(&mut self, preset: Preset) -> Result<Self::Capture, Error> {
+        ScriptedBackend::default().capture(preset)
+    }
+
+    fn encoder(&mut self, preset: Preset, size: (u32, u32)) -> Result<Self::Encoder, Error> {
+        ScriptedBackend::default().encoder(preset, size)
+    }
+
+    fn decoder(&mut self) -> Result<Self::Decoder, Error> {
+        Ok(ruda_codec::fake::FakeDecoder::default())
+    }
+
+    fn capture_with(&mut self, settings: &ShareSettings) -> Result<Self::Capture, Error> {
+        ScriptedBackend::default().capture_with(settings)
+    }
+
+    fn encoder_with(
+        &mut self,
+        settings: &ShareSettings,
+        size: (u32, u32),
+    ) -> Result<Self::Encoder, Error> {
+        ScriptedBackend::default().encoder_with(settings, size)
+    }
+
+    fn capture_source(
+        &mut self,
+        settings: &ShareSettings,
+        source: Option<&Source>,
+    ) -> Result<Self::Capture, Error> {
+        Ok(match source {
+            Some(source) => ruda_capture::fake::FakeCapture::of(source, settings.fps),
+            None => ruda_capture::fake::FakeCapture::new(settings.fps),
+        })
     }
 
     fn encoder_for(
@@ -152,17 +344,7 @@ impl Backend for FakeBackend {
     }
 }
 
-/// [`FakeBackend`] whose HEVC decoder can be made to fail, as one whose
-/// driver advertised HEVC but breaks when used.
-#[cfg(feature = "fake")]
-#[derive(Default)]
-pub struct FlakyBackend {
-    fake: FakeBackend,
-    /// Every HEVC decode fails.
-    pub broken_hevc_decode: bool,
-}
-
-/// What [`FlakyBackend`] decodes with.
+/// What [`ScriptedBackend`] decodes with.
 #[cfg(feature = "fake")]
 pub enum FlakyDecoder {
     Fake(ruda_codec::fake::FakeDecoder),
@@ -176,57 +358,6 @@ impl Decoder for FlakyDecoder {
             FlakyDecoder::Fake(d) => d.decode(data),
             FlakyDecoder::Broken => Err(ruda_codec::Error::Backend("HEVC decode failed".into())),
         }
-    }
-}
-
-#[cfg(feature = "fake")]
-impl Backend for FlakyBackend {
-    type Capture = ruda_capture::fake::FakeCapture;
-    type Encoder = ruda_codec::fake::FakeEncoder;
-    type Decoder = FlakyDecoder;
-
-    fn capture(&mut self, preset: Preset) -> Result<Self::Capture, Error> {
-        self.fake.capture(preset)
-    }
-
-    fn encoder(&mut self, preset: Preset, size: (u32, u32)) -> Result<Self::Encoder, Error> {
-        self.fake.encoder(preset, size)
-    }
-
-    fn decoder(&mut self) -> Result<FlakyDecoder, Error> {
-        Ok(FlakyDecoder::Fake(self.fake.decoder()?))
-    }
-
-    fn capture_with(&mut self, settings: &ShareSettings) -> Result<Self::Capture, Error> {
-        self.fake.capture_with(settings)
-    }
-
-    fn encoder_with(
-        &mut self,
-        settings: &ShareSettings,
-        size: (u32, u32),
-    ) -> Result<Self::Encoder, Error> {
-        self.fake.encoder_with(settings, size)
-    }
-
-    fn encoder_for(
-        &mut self,
-        settings: &ShareSettings,
-        size: (u32, u32),
-        codec: Codec,
-    ) -> Result<Self::Encoder, Error> {
-        self.fake.encoder_for(settings, size, codec)
-    }
-
-    fn decoder_for(&mut self, codec: Codec) -> Result<FlakyDecoder, Error> {
-        if codec == Codec::Hevc && self.broken_hevc_decode {
-            return Ok(FlakyDecoder::Broken);
-        }
-        Ok(FlakyDecoder::Fake(self.fake.decoder_for(codec)?))
-    }
-
-    fn caps(&self) -> Caps {
-        self.fake.caps()
     }
 }
 
@@ -298,11 +429,35 @@ struct Report {
     last_sent: Option<Duration>,
 }
 
+/// The wire form of what a Share captures.
+pub fn share_source(
+    share_id: ShareId,
+    generation: u32,
+    source: &Source,
+) -> ruda_proto::ShareSource {
+    ruda_proto::ShareSource {
+        share_id,
+        generation,
+        kind: match source.kind {
+            SourceKind::Display => ruda_proto::SourceKind::Display,
+            SourceKind::Window => ruda_proto::SourceKind::Window,
+        },
+        name: ruda_proto::normalize_source_name(&source.name),
+    }
+}
+
 /// What media tells the Room.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MediaEvent {
     /// The local Share changed; the Room sends it to every Member.
     ShareState(ShareState),
+    /// What the local Share captures: sent after every start and Change
+    /// Source, once the `ShareState` of that generation.
+    ShareSource {
+        share_id: ShareId,
+        generation: u32,
+        source: Source,
+    },
     /// A watched Share needs an IDR from its Sharer.
     KeyframeNeeded {
         share_id: ShareId,
@@ -320,6 +475,10 @@ pub enum MediaEvent {
     /// A watched Share's decoder failed past its retry budget: this device
     /// cannot play its codec. The Room tells every Member.
     DecodeFailed { share_id: ShareId },
+    /// The local Share stopped by itself: its encoder (or the GPU) kept
+    /// failing past the recovery budget. The Room is told it ended in a
+    /// `ShareState` event too.
+    ShareFailed { share_id: ShareId, reason: String },
 }
 
 /// Probe frame ids: apart from every id the encoder gives out.
@@ -360,6 +519,13 @@ impl<D: Decoder> Decode<D> {
             Decode::Thread(t) => t.decode_errors(),
         }
     }
+
+    fn failed(&self) -> bool {
+        match self {
+            Decode::Inline(r) => r.failed(),
+            Decode::Thread(t) => t.failed(),
+        }
+    }
 }
 
 /// How the app runs media on threads.
@@ -373,8 +539,8 @@ pub struct MediaEngine<B: Backend> {
     backend: B,
     threads: Option<Threads>,
     share: Option<Own<B>>,
-    /// Settings of the local Share, for a later encoder.
-    settings: Option<ShareSettings>,
+    /// Codec each watched Share is decoded as.
+    codecs: BTreeMap<ShareId, Codec>,
     /// Watched Shares whose decode failure was already reported.
     failed: std::collections::BTreeSet<ShareId>,
     senders: BTreeMap<EndpointId, ViewerSender>,
@@ -383,6 +549,8 @@ pub struct MediaEngine<B: Backend> {
     stalls: BTreeMap<ShareId, StallWatch>,
     /// Bitrate policy of the local Share.
     rate: Option<RateController>,
+    /// Settings and Source of the local Share, kept for a Change Source.
+    live: Option<(ShareSettings, Source)>,
     /// Layer and pause policy of the local Share's Viewers.
     layers: Option<LayerSelector>,
     /// Frames reset on deadline so far, by Peer.
@@ -402,12 +570,13 @@ impl<B: Backend> MediaEngine<B> {
             backend,
             threads: None,
             share: None,
-            settings: None,
+            codecs: BTreeMap::new(),
             failed: std::collections::BTreeSet::new(),
             senders: BTreeMap::new(),
             receivers: BTreeMap::new(),
             stalls: BTreeMap::new(),
             rate: None,
+            live: None,
             layers: None,
             resets: BTreeMap::new(),
             hint: SharerHint::default(),
@@ -444,6 +613,14 @@ impl<B: Backend> MediaEngine<B> {
     }
 
     pub fn poll_event(&mut self) -> Option<MediaEvent> {
+        if let Some(handle) = self.share()
+            && let Some(reason) = handle.failure()
+        {
+            let share_id = handle.state().share_id;
+            self.stop_share(share_id);
+            self.events
+                .push_back(MediaEvent::ShareFailed { share_id, reason });
+        }
         for (share_id, decode) in &self.receivers {
             if let Decode::Thread(t) = decode {
                 if let Some(reason) = t.poll_keyframe_needed() {
@@ -452,7 +629,10 @@ impl<B: Backend> MediaEngine<B> {
                         reason,
                     });
                 }
-                if t.gave_up() && self.failed.insert(*share_id) {
+                if t.failed()
+                    && self.codecs.get(share_id).is_some_and(|c| *c != Codec::H264)
+                    && self.failed.insert(*share_id)
+                {
                     self.events.push_back(MediaEvent::DecodeFailed {
                         share_id: *share_id,
                     });
@@ -475,25 +655,64 @@ impl<B: Backend> MediaEngine<B> {
         self.start_share_with(share_id, &ShareSettings::from_preset(preset))
     }
 
-    /// Starts the local Share with a Sharer's own settings.
+    /// Starts the local Share with a Sharer's own settings, on the main
+    /// Display.
     pub fn start_share_with(
         &mut self,
         share_id: ShareId,
         settings: &ShareSettings,
     ) -> Result<(), Error> {
+        self.start_share_from(share_id, settings, None)
+    }
+
+    /// Starts the local Share capturing `source`, the main Display for
+    /// `None`.
+    pub fn start_share_from(
+        &mut self,
+        share_id: ShareId,
+        settings: &ShareSettings,
+        source: Option<&Source>,
+    ) -> Result<(), Error> {
         if self.share.is_some() {
             return Err(Error::AlreadySharing);
         }
-        let capture = self.backend.capture_with(settings)?;
+        let capture = self.backend.capture_source(settings, source)?;
         let codec = settings.requested_codec();
         let encoder = self.backend.encoder_for(settings, capture.size(), codec)?;
-        let share = Share::with_codec(share_id, settings, codec, capture, encoder);
-        self.settings = Some(*settings);
+        let known = source.cloned().unwrap_or_else(|| Source {
+            kind: SourceKind::Display,
+            id: 0,
+            name: "Display 1".into(),
+            app: None,
+            size: capture.size(),
+        });
+        let (capture_factory, encoder_factory) = (
+            self.backend.capture_factory(settings, source),
+            self.backend.encoder_factory(settings, capture.size()),
+        );
+        let mut share = Share::with_codec(share_id, settings, codec, capture, encoder);
+        // A recreated encoder makes H.264: only a Share on it recovers.
+        if let (Some(capture), Some(encoder), Codec::H264) =
+            (capture_factory, encoder_factory, codec)
+        {
+            share = share.with_recovery(capture, encoder);
+        }
         self.rate = Some(RateController::for_settings(settings));
         self.layers = Some(LayerSelector::for_settings(settings));
-        self.events
-            .push_back(MediaEvent::ShareState(share.handle().state()));
-        self.share = Some(match &self.threads {
+        let state = share.handle().state();
+        self.events.push_back(MediaEvent::ShareState(state));
+        self.events.push_back(MediaEvent::ShareSource {
+            share_id,
+            generation: state.generation,
+            source: known.clone(),
+        });
+        self.live = Some((*settings, known));
+        self.share = Some(self.run(share));
+        Ok(())
+    }
+
+    fn run(&self, share: OwnShare<B>) -> Own<B> {
+        match &self.threads {
             None => Own::Stepped(share),
             Some(threads) => {
                 if let Some(notify) = &threads.on_encoded {
@@ -501,8 +720,62 @@ impl<B: Backend> MediaEngine<B> {
                 }
                 Own::Running(share.spawn(threads.clock.clone()))
             }
+        }
+    }
+
+    /// Change Source: captures `source` from now on, as the same Share. The
+    /// generation goes up and an IDR is forced, so Viewers drop what the old
+    /// Source sent and carry on with one continuous Share. On failure the
+    /// old Source keeps running.
+    pub fn change_source(&mut self, share_id: ShareId, source: &Source) -> Result<(), Error> {
+        let Some(old) = self.own(share_id) else {
+            return Ok(());
+        };
+        let Some((settings, _)) = self.live.clone() else {
+            return Ok(());
+        };
+        let capture = self.backend.capture_source(&settings, Some(source))?;
+        let codec = old.state().codec;
+        let encoder = self.backend.encoder_for(&settings, capture.size(), codec)?;
+        let generation = old.state().generation + 1;
+        let (capture_factory, encoder_factory) = (
+            self.backend.capture_factory(&settings, Some(source)),
+            self.backend.encoder_factory(&settings, capture.size()),
+        );
+        let mut share = Share::with_codec(share_id, &settings, codec, capture, encoder);
+        if let (Some(capture), Some(encoder), Codec::H264) =
+            (capture_factory, encoder_factory, codec)
+        {
+            share = share.with_recovery(capture, encoder);
+        }
+        let handle = share.handle();
+        handle.set_generation(generation);
+        handle.set_bitrate(old.bitrate());
+        // The Viewers move to the new pipeline; each gets an IDR first.
+        for viewer in old.viewer_ids() {
+            let slot = handle.add_viewer(viewer);
+            self.senders
+                .insert(viewer, ViewerSender::new(&handle, slot));
+        }
+        self.past_wait = self.past_wait.max(old.max_slot_wait());
+        let own = self.run(share);
+        if let Some(Own::Running(threads)) = self.share.replace(own) {
+            threads.stop();
+        }
+        let state = handle.state();
+        self.live = Some((settings, source.clone()));
+        self.events.push_back(MediaEvent::ShareState(state));
+        self.events.push_back(MediaEvent::ShareSource {
+            share_id,
+            generation,
+            source: source.clone(),
         });
         Ok(())
+    }
+
+    /// What the local Share captures, if it is sharing.
+    pub fn source(&self) -> Option<&Source> {
+        self.live.as_ref().map(|(_, source)| source)
     }
 
     pub fn stop_share(&mut self, share_id: ShareId) {
@@ -514,8 +787,8 @@ impl<B: Backend> MediaEngine<B> {
             threads.stop();
         }
         self.senders.clear();
-        self.settings = None;
         self.rate = None;
+        self.live = None;
         self.layers = None;
         self.set_hint(SharerHint::default());
         let mut state = handle.state();
@@ -558,7 +831,9 @@ impl<B: Backend> MediaEngine<B> {
     /// generation and an IDR for every Viewer. The new `ShareState` comes
     /// back as an event.
     pub fn switch_codec(&mut self, share_id: ShareId, codec: Codec) -> Result<(), Error> {
-        let (Some(handle), Some(settings)) = (self.own(share_id), self.settings) else {
+        let (Some(handle), Some(settings)) =
+            (self.own(share_id), self.live.as_ref().map(|(s, _)| *s))
+        else {
             return Ok(());
         };
         let state = handle.state();
@@ -741,11 +1016,8 @@ impl<B: Backend> MediaEngine<B> {
     /// Starts the one decode of a subscribed Share of `codec`.
     pub fn watch_codec(&mut self, share_id: ShareId, codec: Codec) -> Result<(), Error> {
         if !self.receivers.contains_key(&share_id) {
-            let receiver = ShareReceiver::new(share_id, self.backend.decoder_for(codec)?);
-            let decode = match &self.threads {
-                None => Decode::Inline(receiver),
-                Some(threads) => Decode::Thread(receiver.spawn(threads.wake.clone())),
-            };
+            let decode = self.new_decode(share_id, codec)?;
+            self.codecs.insert(share_id, codec);
             self.receivers.insert(share_id, decode);
             self.reports.insert(share_id, Report::default());
         }
@@ -759,10 +1031,12 @@ impl<B: Backend> MediaEngine<B> {
             return Ok(());
         }
         let decoder = self.backend.decoder_for(codec)?;
+        let factory = self.backend.decoder_factory_for(codec);
         self.failed.remove(&share_id);
+        self.codecs.insert(share_id, codec);
         match self.receivers.get_mut(&share_id) {
-            Some(Decode::Inline(r)) => r.set_decoder(decoder),
-            Some(Decode::Thread(t)) => t.set_decoder(decoder),
+            Some(Decode::Inline(r)) => r.set_decoder(decoder, factory),
+            Some(Decode::Thread(t)) => t.set_decoder(decoder, factory),
             None => {}
         }
         Ok(())
@@ -773,8 +1047,60 @@ impl<B: Backend> MediaEngine<B> {
         self.backend.caps()
     }
 
+    fn new_decode(&mut self, share_id: ShareId, codec: Codec) -> Result<Decode<B::Decoder>, Error> {
+        let mut receiver = ShareReceiver::new(share_id, self.backend.decoder_for(codec)?);
+        if let Some(factory) = self.backend.decoder_factory_for(codec) {
+            receiver = receiver.with_recovery(factory);
+        }
+        Ok(match &self.threads {
+            None => Decode::Inline(receiver),
+            Some(threads) => Decode::Thread(receiver.spawn(threads.wake.clone())),
+        })
+    }
+
+    /// The decode of a watched Share gave out past its recovery budget:
+    /// its tile shows "Can't play this Share · Retry". Other Shares are
+    /// unaffected.
+    pub fn decode_failed(&self, share_id: ShareId) -> bool {
+        self.receivers.get(&share_id).is_some_and(Decode::failed)
+    }
+
+    /// Starts a watched Share's decode over with a fresh decoder and
+    /// recovery budget, and asks its Sharer for an IDR: the tile's
+    /// Retry, and what a lost GPU device does to every Share watched.
+    pub fn retry(&mut self, share_id: ShareId) -> Result<(), Error> {
+        if !self.receivers.contains_key(&share_id) {
+            return Ok(());
+        }
+        let codec = self.codecs.get(&share_id).copied().unwrap_or(Codec::H264);
+        let decode = self.new_decode(share_id, codec)?;
+        if let Some(old) = self.receivers.insert(share_id, decode) {
+            self.past_wait = self.past_wait.max(old.display().stats().max_wait);
+        }
+        self.events.push_back(MediaEvent::KeyframeNeeded {
+            share_id,
+            reason: KeyframeReason::DecoderReset,
+        });
+        Ok(())
+    }
+
+    /// The graphics device was lost and replaced: the local Share's
+    /// capture and encoder and every decoder are recreated on the new one
+    /// and every watched Share is resubscribed with an IDR. A decode that
+    /// cannot start again is left failed, for its tile's Retry.
+    pub fn device_lost(&mut self) {
+        if let Some(handle) = self.share() {
+            handle.device_lost();
+        }
+        let watched: Vec<_> = self.receivers.keys().copied().collect();
+        for share_id in watched {
+            let _ = self.retry(share_id);
+        }
+    }
+
     pub fn unwatch(&mut self, share_id: ShareId) {
         self.failed.remove(&share_id);
+        self.codecs.remove(&share_id);
         self.stalls.remove(&share_id);
         self.reports.remove(&share_id);
         if let Some(r) = self.receivers.remove(&share_id) {
@@ -827,7 +1153,13 @@ impl<B: Backend> MediaEngine<B> {
                         reason,
                     });
                 }
-                if outcome.gave_up && self.failed.insert(header.share_id) {
+                if outcome.failed
+                    && self
+                        .codecs
+                        .get(&header.share_id)
+                        .is_some_and(|c| *c != Codec::H264)
+                    && self.failed.insert(header.share_id)
+                {
                     self.events.push_back(MediaEvent::DecodeFailed {
                         share_id: header.share_id,
                     });

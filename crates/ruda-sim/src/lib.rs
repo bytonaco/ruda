@@ -5,7 +5,9 @@
 //! Scenarios run through [`check`], which prints the failing seed. Replay
 //! one with `RUDA_SIM_SEED=<seed>`; widen the sweep with `RUDA_SIM_SEEDS=<n>`.
 
-use ruda_media::{CodecChoice, FlakyBackend, MediaEngine, MediaEvent, SEND_DEADLINE, SharerHint};
+use ruda_media::{
+    CodecChoice, FakeFaults, MediaEngine, MediaEvent, SEND_DEADLINE, ScriptedBackend, SharerHint,
+};
 use ruda_media::{ShareSettings, Tile};
 use ruda_proto::{
     Caps, CloseCode, Codec, ControlMessage, Delivery, EndpointId, FrameDecoder, Hello, HelloKind,
@@ -116,9 +118,11 @@ struct Peer {
     /// What this Peer's device can do, as its `Hello` says.
     caps: Caps,
     shares: Shares,
-    media: MediaEngine<FlakyBackend>,
+    media: MediaEngine<ScriptedBackend>,
     /// The codec each watched Share's decoder was made for.
     decoding: BTreeMap<ShareId, Codec>,
+    /// Failures scripted into this Peer's fake capture and codecs.
+    faults: FakeFaults,
     /// Roster last given to `shares`.
     roster_seen: Vec<EndpointId>,
     /// Members with a working link, as last given to `shares`.
@@ -133,6 +137,8 @@ struct Peer {
     frames_to: BTreeMap<EndpointId, u64>,
     /// When the local Share encoded an IDR.
     keyframe_times: Vec<Duration>,
+    /// Why the local Share ended by itself.
+    share_failure: Option<String>,
 }
 
 pub struct Sim {
@@ -187,6 +193,7 @@ impl Sim {
             self.net.set_link(id, other.id, link);
         }
         let role = role(id, endpoint.relay_url());
+        let faults = FakeFaults::new();
         self.peers.push(Peer {
             id,
             endpoint,
@@ -199,8 +206,9 @@ impl Sim {
             notices: Vec::new(),
             caps,
             shares: Shares::with_caps(id, caps),
-            media: MediaEngine::new(FlakyBackend::default()),
+            media: MediaEngine::new(ScriptedBackend::new(faults.clone())),
             decoding: BTreeMap::new(),
+            faults,
             roster_seen: Vec::new(),
             members_seen: Vec::new(),
             watched: BTreeSet::new(),
@@ -208,6 +216,7 @@ impl Sim {
             frames_from: BTreeMap::new(),
             frames_to: BTreeMap::new(),
             keyframe_times: Vec::new(),
+            share_failure: None,
         });
         let ix = self.peers.len() - 1;
         self.flush(ix);
@@ -476,6 +485,27 @@ impl Sim {
         Ok(share_id)
     }
 
+    /// The Peer changes what its live Share captures, without ending it.
+    pub fn change_source(&mut self, peer: PeerIx, source: ruda_media::Source) {
+        let p = &mut self.peers[peer];
+        if let Some(handle) = p.media.share() {
+            let share_id = handle.state().share_id;
+            p.media
+                .change_source(share_id, &source)
+                .expect("fake capture");
+        }
+        media_events(p);
+        self.flush(peer);
+    }
+
+    /// What `sharer`'s Share captures, as `peer` was told.
+    pub fn source_seen(&self, peer: PeerIx, sharer: PeerIx) -> Option<ruda_proto::ShareSource> {
+        self.peers[peer]
+            .shares
+            .source_of(self.peers[sharer].id)
+            .cloned()
+    }
+
     /// The Peer starts a Share asking for `codec`; the Room decides.
     pub fn start_share_codec(&mut self, peer: PeerIx, codec: Codec) -> Result<ShareId, ShareError> {
         let share_id = ShareId(self.rng.next_u64());
@@ -549,6 +579,44 @@ impl Sim {
     /// Video frames the Peer has received from anyone.
     pub fn frames_received(&self, peer: PeerIx) -> u64 {
         self.peers[peer].frames_from.values().sum()
+    }
+
+    /// The Peer's next `n` encodes fail.
+    pub fn fail_encodes(&mut self, peer: PeerIx, n: u32) {
+        self.peers[peer].faults.fail_encodes(n);
+    }
+
+    /// The Peer's next `n` decodes fail.
+    pub fn fail_decodes(&mut self, peer: PeerIx, n: u32) {
+        self.peers[peer].faults.fail_decodes(n);
+    }
+
+    /// The Peer's graphics device is lost; everything made on it fails
+    /// until recreated.
+    pub fn lose_device(&mut self, peer: PeerIx) {
+        self.peers[peer].faults.lose_device();
+    }
+
+    /// The Peer's own Share is running.
+    pub fn sharing(&self, peer: PeerIx) -> bool {
+        self.peers[peer].media.share().is_some()
+    }
+
+    /// Why the Peer's own Share stopped by itself, if it did.
+    pub fn share_failure(&self, peer: PeerIx) -> Option<&str> {
+        self.peers[peer].share_failure.as_deref()
+    }
+
+    /// The Viewer's decode of `share` gave out: "Can't play this Share".
+    pub fn decode_failed(&self, viewer: PeerIx, share: ShareId) -> bool {
+        self.peers[viewer].media.decode_failed(share)
+    }
+
+    /// The Viewer's Retry on a failed tile.
+    pub fn retry_watch(&mut self, viewer: PeerIx, share: ShareId) {
+        let peer = &mut self.peers[viewer];
+        let _ = peer.media.retry(share);
+        media_events(peer);
     }
 
     pub fn decode_errors(&self, peer: PeerIx) -> u64 {
@@ -655,7 +723,8 @@ impl Sim {
         let peer = &mut self.peers[ix];
         let share = peer.media.share();
         let before = share.as_ref().map(|h| h.keyframes());
-        peer.media.step(now).expect("fake media never fails");
+        // A Share whose codec gave out ended itself; media tells the Room.
+        let _ = peer.media.step(now);
         if before.is_some_and(|k| share.is_some_and(|h| h.keyframes() > k)) {
             peer.keyframe_times.push(now);
         }
@@ -997,6 +1066,11 @@ fn media_events(peer: &mut Peer) {
     while let Some(event) = peer.media.poll_event() {
         peer.shares.handle(match event {
             MediaEvent::ShareState(state) => ShareEvent::MediaState(state),
+            MediaEvent::ShareSource {
+                share_id,
+                generation,
+                source,
+            } => ShareEvent::MediaSource(ruda_media::share_source(share_id, generation, &source)),
             MediaEvent::KeyframeNeeded { share_id, reason } => {
                 ShareEvent::RequestKeyframe { share_id, reason }
             }
@@ -1011,6 +1085,10 @@ fn media_events(peer: &mut Peer) {
             },
             MediaEvent::DecodeFailed { .. } => ShareEvent::DecodeFailed,
             MediaEvent::SharerHint(_) => continue,
+            MediaEvent::ShareFailed { reason, .. } => {
+                peer.share_failure = Some(reason);
+                continue;
+            }
         });
     }
 }

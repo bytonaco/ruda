@@ -37,11 +37,18 @@ const ENCODE_TIMEOUT: Duration = Duration::from_secs(1);
 const SPIN: Duration = Duration::from_millis(20);
 
 fn backend(what: &str, e: windows::core::Error) -> Error {
-    Error::Backend(format!("{what}: {e}"))
+    if ruda_capture::windows::is_device_lost(&e) {
+        Error::DeviceLost(format!("{what}: {e}"))
+    } else {
+        Error::Backend(format!("{what}: {e}"))
+    }
 }
 
 fn capture(e: ruda_capture::Error) -> Error {
-    Error::Backend(e.to_string())
+    match e {
+        ruda_capture::Error::DeviceLost(e) => Error::DeviceLost(e),
+        e => Error::Backend(e.to_string()),
+    }
 }
 
 /// Starts COM and Media Foundation once per process. A Windows without

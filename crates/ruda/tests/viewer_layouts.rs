@@ -23,6 +23,7 @@ fn share(n: u8, watching: bool) -> ShareView {
         delivery: ruda_proto::Delivery::Full,
         codec: ruda_proto::Codec::H264,
         unsupported: false,
+        failed: false,
     }
 }
 
