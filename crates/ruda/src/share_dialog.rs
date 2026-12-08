@@ -2,11 +2,13 @@
 //! settings, and the upload estimate. No GPUI here.
 
 use crate::state::{HevcView, Intent, SourceView};
+use ruda_capture::audio_apps::{App, AppKey, AppPicker, AppRow};
 use ruda_media::{
     CodecChoice, MAX_BITRATE, MIN_BITRATE, ResolutionCap, ShareSettings, Source, SourceKind,
     audio_bitrate, clamp_bitrate,
 };
 use ruda_proto::Preset;
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 /// One step of the bitrate control, in bits per second.
@@ -39,6 +41,11 @@ pub struct ShareDialog {
     current: Option<SourceView>,
     /// The Source picked in this dialog, if any.
     picked: Option<Source>,
+    /// Per-app audio: share only the checked apps' sound.
+    per_app: bool,
+    apps: AppPicker,
+    /// The apps the dialog opened with: Apply resends them only if changed.
+    opened_apps: Option<BTreeSet<AppKey>>,
 }
 
 impl ShareDialog {
@@ -51,7 +58,48 @@ impl ShareDialog {
             current: None,
             picked: None,
             hevc: HevcView::default(),
+            per_app: false,
+            apps: AppPicker::default(),
+            opened_apps: None,
         }
+    }
+
+    /// Opens on the live Share's per-app choice: `Some` is per-app mode
+    /// with those apps checked.
+    pub fn with_audio_apps(mut self, apps: Option<BTreeSet<AppKey>>) -> Self {
+        self.per_app = apps.is_some();
+        self.apps =
+            AppPicker::with_checked(apps.iter().flatten().map(|k| (k.clone(), app_name_of(k))));
+        self.opened_apps = apps;
+        self
+    }
+
+    /// Per-app audio: only checked apps are shared, system sounds never.
+    pub fn per_app(&self) -> bool {
+        self.per_app
+    }
+
+    pub fn set_per_app(&mut self, on: bool) {
+        self.per_app = on;
+    }
+
+    /// The apps running now, for the per-app list.
+    pub fn refresh_apps(&mut self, apps: Vec<App>) {
+        self.apps.refresh(apps);
+    }
+
+    pub fn toggle_app(&mut self, key: &AppKey) {
+        self.apps.toggle(key);
+    }
+
+    /// The per-app list: running apps, then checked apps that quit.
+    pub fn app_rows(&self) -> Vec<AppRow> {
+        self.apps.rows()
+    }
+
+    /// What the Share's audio is limited to: `None` for all audio.
+    pub fn audio_apps(&self) -> Option<BTreeSet<AppKey>> {
+        self.per_app.then(|| self.apps.checked())
     }
 
     /// Whether HEVC can be picked, from the Room as it is now.
@@ -111,10 +159,12 @@ impl ShareDialog {
     /// Everything Start sharing, or Apply, sends, in order: a picked Source
     /// first, so a live Share changes Source before its settings apply.
     pub fn intents(&self) -> Vec<Intent> {
+        let apps = self.audio_apps();
         self.picked
             .iter()
             .cloned()
             .map(Intent::PickSource)
+            .chain((apps != self.opened_apps).then_some(Intent::SetAudioApps(apps)))
             .chain([self.confirm()])
             .collect()
     }
@@ -219,6 +269,13 @@ impl ShareDialog {
             Intent::StartShare(self.settings)
         }
     }
+}
+
+/// A name for an app known only by its key, until it runs again: the
+/// exe's name on Windows, the bundle ID on macOS.
+fn app_name_of(key: &AppKey) -> String {
+    let last = key.0.rsplit(['/', '\\']).next().unwrap_or(&key.0);
+    last.strip_suffix(".exe").unwrap_or(last).to_string()
 }
 
 /// `bps` in Mbps with at most one decimal: `1.5 Mbps`, `15 Mbps`.

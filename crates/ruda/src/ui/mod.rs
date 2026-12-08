@@ -223,6 +223,10 @@ pub struct RudaApp {
     source_grid: Vec<GridItem>,
     /// The grid refresh loop, while the Source tab shows.
     grid_task: Option<Task<()>>,
+    /// Lists the apps for per-app audio; the platform's, or a test's.
+    audio_app_lister: fn() -> Vec<ruda_capture::audio_apps::App>,
+    /// The per-app list refresh loop, while the dialog is in per-app mode.
+    apps_task: Option<Task<()>>,
     _ticker: Task<()>,
 }
 
@@ -311,6 +315,8 @@ impl RudaApp {
             preset_menu: false,
             source_grid: Vec::new(),
             grid_task: None,
+            audio_app_lister: crate::audio_apps::running_apps,
+            apps_task: None,
             _ticker: ticker,
         }
     }

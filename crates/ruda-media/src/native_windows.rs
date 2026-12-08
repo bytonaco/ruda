@@ -124,6 +124,18 @@ impl Backend for NativeBackend {
         ))
     }
 
+    fn app_audio_capture(
+        &mut self,
+        _: &ShareSettings,
+        apps: &std::collections::BTreeSet<ruda_capture::audio_apps::AppKey>,
+    ) -> Result<Box<dyn ruda_capture::audio::AudioCapture>, Error> {
+        Ok(Box::new(ruda_capture::audio_apps::PerAppCapture::new(
+            ruda_capture::windows::audio_apps::WindowsApps,
+            apps.clone(),
+            std::process::id(),
+        )))
+    }
+
     fn decoder(&mut self) -> Result<MfDecoder, Error> {
         Ok(MfDecoder::new()?)
     }
