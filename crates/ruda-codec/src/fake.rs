@@ -113,6 +113,12 @@ impl Encoder for FakeEncoder {
         Ok(())
     }
 
+    fn reconfigure(&mut self, config: EncodeConfig) -> Result<(), Error> {
+        self.since_keyframe = 0;
+        self.rate = Some((config.bitrate_bps, config.fps.max(1)));
+        Ok(())
+    }
+
     fn temporal_layers(&self) -> u8 {
         2
     }

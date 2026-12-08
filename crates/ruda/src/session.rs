@@ -312,6 +312,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
             .engine
             .source()
             .map(|s| source_view(s.kind, &s.name));
+        view.share_status = self.media.engine.share().map(|h| h.state().state);
         view.invites = self.invites.iter().map(|(id, st)| (*id, *st)).collect();
         if let Some(shares) = &self.media.shares {
             view.audio_shares = shares
@@ -347,6 +348,11 @@ impl<T: Transport, B: Backend> Session<T, B> {
                     delivery: shares.delivery(state.share_id),
                     failed: self.media.engine.decode_failed(state.share_id),
                 })
+                .collect();
+            view.statuses = shares
+                .shares()
+                .into_iter()
+                .map(|(sharer, state)| (sharer, state.state))
                 .collect();
             view.sources = shares
                 .shares()

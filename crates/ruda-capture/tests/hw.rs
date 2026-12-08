@@ -3,7 +3,7 @@
 #![cfg(all(feature = "hw", target_os = "macos"))]
 
 use ruda_capture::macos::{PIXEL_420F, ScreenCapture};
-use ruda_capture::{Capture, GpuFrame};
+use ruda_capture::{Capture, GpuFrame, SourceStatus};
 use std::time::{Duration, Instant};
 
 fn probe() -> bool {
@@ -56,5 +56,32 @@ fn stops_and_starts_again() {
         let mut cap = ScreenCapture::start(320, 180, 30).unwrap();
         first_frame(&mut cap);
         drop(cap);
+    }
+}
+
+#[test]
+#[ignore = "hw: needs Screen Recording permission"]
+fn resize_changes_the_size_of_the_next_frames() {
+    if !probe() {
+        return;
+    }
+    let mut cap = ScreenCapture::start(640, 360, 30).unwrap();
+    first_frame(&mut cap);
+    assert_eq!(cap.status(), SourceStatus::Live);
+    let (w, h) = cap.native_size();
+    assert!(w > 0 && h > 0);
+    cap.resize((320, 180)).unwrap();
+    assert_eq!(cap.size(), (320, 180));
+    // A frame already in flight may still be the old size; the new size
+    // arrives within a few frames.
+    let start = Instant::now();
+    loop {
+        let GpuFrame::Native(frame) = first_frame(&mut cap) else {
+            panic!("not a native frame")
+        };
+        if frame.buffer.size() == (320, 180) {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(3), "no resized frame");
     }
 }

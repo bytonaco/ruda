@@ -17,7 +17,7 @@ pub use d3d::{
 pub use picking::{Thumbnail, list_sources, thumbnail};
 
 use crate::pace::Pacer;
-use crate::{Capture, Error, GpuFrame, Source, SourceKind};
+use crate::{Capture, Error, GpuFrame, Source, SourceKind, SourceStatus};
 use d3d::backend;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -40,7 +40,8 @@ use windows::Win32::System::WinRT::Direct3D11::{
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+    EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindow, SetWindowDisplayAffinity,
+    WDA_EXCLUDEFROMCAPTURE,
 };
 use windows::core::{BOOL, Interface};
 
@@ -154,6 +155,8 @@ impl Pool {
 struct Latest {
     frame: Option<(Texture, Instant)>,
     error: Option<String>,
+    /// The capture item closed: its window or monitor is gone.
+    closed: bool,
 }
 
 type Shared = Arc<Mutex<Latest>>;
@@ -218,6 +221,9 @@ impl Arrival {
 pub struct ScreenCapture {
     pool: Direct3D11CaptureFramePool,
     session: GraphicsCaptureSession,
+    item: GraphicsCaptureItem,
+    source: Option<Source>,
+    arrival: Arc<Mutex<Arrival>>,
     latest: Shared,
     size: (u32, u32),
     next_id: u64,
@@ -307,7 +313,7 @@ impl ScreenCapture {
         // Windows 11: no yellow border (needs the Borderless access).
         let _ = session.SetIsBorderRequired(false);
         let latest = Shared::default();
-        let arrival = Mutex::new(Arrival {
+        let arrival = Arc::new(Mutex::new(Arrival {
             device,
             pacer: Pacer::new(fps),
             started: Instant::now(),
@@ -317,12 +323,13 @@ impl ScreenCapture {
                 textures: Vec::new(),
             },
             latest: latest.clone(),
-        });
+        }));
+        let on_frame = arrival.clone();
         let errors = latest.clone();
         pool.FrameArrived(&TypedEventHandler::new(
             move |pool: windows::core::Ref<Direct3D11CaptureFramePool>, _| {
                 let result = guard("capture callback", || match pool.as_ref() {
-                    Some(pool) => arrival
+                    Some(pool) => on_frame
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .on_frame(pool),
@@ -338,7 +345,7 @@ impl ScreenCapture {
         .map_err(fail("FrameArrived"))?;
         let closed = latest.clone();
         item.Closed(&TypedEventHandler::new(move |_, _| {
-            lock(&closed).error = Some("the Source went away".into());
+            lock(&closed).closed = true;
             Ok(())
         }))
         .map_err(fail("Closed"))?;
@@ -346,6 +353,9 @@ impl ScreenCapture {
         Ok(ScreenCapture {
             pool,
             session,
+            item,
+            source: source.cloned(),
+            arrival,
             latest,
             size: (width, height),
             next_id: 0,
@@ -358,6 +368,54 @@ impl ScreenCapture {
 impl Capture for ScreenCapture {
     fn size(&self) -> (u32, u32) {
         self.size
+    }
+
+    /// A closed item, a destroyed window or a gone monitor is a closed
+    /// Source, not a capture failure; a minimised window is paused too.
+    fn status(&mut self) -> SourceStatus {
+        if lock(&self.latest).closed {
+            return SourceStatus::Closed;
+        }
+        if let Some(Source {
+            kind: SourceKind::Window,
+            id,
+            ..
+        }) = &self.source
+        {
+            let hwnd = HWND(*id as isize as *mut _);
+            // SAFETY: plain calls; a stale handle answers false.
+            unsafe {
+                if !IsWindow(Some(hwnd)).as_bool() {
+                    lock(&self.latest).closed = true;
+                    return SourceStatus::Closed;
+                }
+                if IsIconic(hwnd).as_bool() {
+                    return SourceStatus::Minimised;
+                }
+            }
+        }
+        SourceStatus::Live
+    }
+
+    fn native_size(&mut self) -> (u32, u32) {
+        match self.item.Size() {
+            Ok(s) if s.Width > 0 && s.Height > 0 => (s.Width as u32, s.Height as u32),
+            _ => self.size,
+        }
+    }
+
+    /// New frames come out at `size`: the converter and the textures are
+    /// rebuilt on the next frame.
+    fn resize(&mut self, size: (u32, u32)) -> Result<(), Error> {
+        let mut arrival = self.arrival.lock().unwrap_or_else(|e| e.into_inner());
+        arrival.pool = Pool {
+            size,
+            textures: Vec::new(),
+        };
+        arrival.converter = None;
+        lock(&self.latest).frame = None;
+        self.size = size;
+        Ok(())
     }
 
     fn poll(&mut self, now: Duration) -> Result<Option<GpuFrame>, Error> {

@@ -90,10 +90,39 @@ pub struct Source {
     pub size: (u32, u32),
 }
 
+/// Whether a Source can be captured right now.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SourceStatus {
+    #[default]
+    Live,
+    /// The window is minimised: no new frames until it is restored.
+    Minimised,
+    /// The window closed or the Display went away. Final for this capture.
+    Closed,
+}
+
 /// A running capture of one Source.
 pub trait Capture: Send {
-    /// Source size in pixels.
+    /// The size the capture delivers frames at, in pixels.
     fn size(&self) -> (u32, u32);
+
+    /// Whether the Source can be captured now. Closed Sources stay closed.
+    fn status(&mut self) -> SourceStatus {
+        SourceStatus::Live
+    }
+
+    /// The Source's own size now, which differs from [`size`](Self::size)
+    /// after the Source was resized or moved to a Display of another scale.
+    /// Frames are scaled into `size` meanwhile.
+    fn native_size(&mut self) -> (u32, u32) {
+        self.size()
+    }
+
+    /// Delivers frames at `size` from now on.
+    fn resize(&mut self, size: (u32, u32)) -> Result<(), Error> {
+        let _ = size;
+        Ok(())
+    }
     /// The newest frame captured since the last poll, if any. Older ones
     /// are dropped: latency beats completeness. `now` is the pipeline clock.
     fn poll(&mut self, now: Duration) -> Result<Option<GpuFrame>, Error>;
