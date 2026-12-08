@@ -59,7 +59,7 @@ impl Encoder for FakeEncoder {
             // An LTR-P frame restarts the pattern on the base layer.
             self.since_keyframe = 0;
         }
-        let ltr_mark = self.ltr && self.since_keyframe % LTR_EVERY == 0;
+        let ltr_mark = self.ltr && self.since_keyframe.is_multiple_of(LTR_EVERY);
         let layer = (self.since_keyframe % 2) as u8;
         self.since_keyframe += 1;
         let mut data = Vec::with_capacity(LEN);

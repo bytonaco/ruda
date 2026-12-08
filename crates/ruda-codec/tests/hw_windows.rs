@@ -128,6 +128,54 @@ fn two_temporal_layers_or_one_and_the_base_layer_decodes_alone() {
     }
 }
 
+#[test]
+#[ignore = "hw: needs a hardware H.264 encoder and decoder with LTR"]
+fn lost_base_frames_recover_from_an_acked_ltr_without_an_idr() {
+    let Some(mut enc) = encoder() else { return };
+    let Some(mut dec) = decoder() else { return };
+    if !enc.ltr() {
+        eprintln!("skipped: this MFT has no LTR with acks");
+        return;
+    }
+    let luma = |i: u64| 40 + (i % 12) as u8 * 15;
+    let mut acked = None;
+    // Decode in order until an LTR frame was marked and acked.
+    let mut i = 0;
+    while acked.is_none() || i < 4 {
+        assert!(i < 120, "no LTR frame marked in 120 frames");
+        let out = enc.encode(frame(i, luma(i)), i == 0).unwrap();
+        dec.decode(&out.data).unwrap();
+        if out.ltr_mark && acked.is_none() {
+            enc.ack_ltr(out.frame_id);
+            acked = Some(out.frame_id);
+        }
+        i += 1;
+    }
+    // Two frames, base layer included, never reach the decoder.
+    for _ in 0..2 {
+        assert!(!enc.encode(frame(i, luma(i)), false).unwrap().keyframe);
+        i += 1;
+    }
+    assert!(enc.refresh_ltr(), "an acked LTR frame is there");
+    let p = enc.encode(frame(i, luma(i)), false).unwrap();
+    assert!(p.refs_ltr && !p.keyframe, "an LTR-P frame, not an IDR");
+    let GpuFrame::Native(img) = dec.decode(&p.data).unwrap() else {
+        panic!("not a native frame")
+    };
+    let got = img.image.expect("a readback").mean_luma();
+    assert!(got.abs_diff(luma(i)) < 12, "LTR-P frame: {got}");
+    for _ in 0..4 {
+        i += 1;
+        let out = enc.encode(frame(i, luma(i)), false).unwrap();
+        assert!(!out.keyframe);
+        let GpuFrame::Native(img) = dec.decode(&out.data).unwrap() else {
+            panic!("not a native frame")
+        };
+        let got = img.image.expect("a readback").mean_luma();
+        assert!(got.abs_diff(luma(i)) < 12, "frame {i}: {got}");
+    }
+}
+
 /// Four frames from VideoToolbox (macOS), grey levels 60, 180, 180, 120,
 /// each led by its 4-byte big-endian length.
 const VIDEOTOOLBOX: &[u8] = include_bytes!("fixtures/videotoolbox_320x180.h264");
