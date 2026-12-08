@@ -6,6 +6,7 @@
 use anyhow::Result;
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use ruda::fl;
+use ruda::instance::{self, Claim};
 use ruda::link;
 use ruda::peers;
 use ruda::profile;
@@ -52,6 +53,22 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let profile_path = profile::default_path();
+    let launch_link = link::invite_from_args(std::env::args().skip(1));
+    // One Rudá per device: a later launch hands its link over and exits.
+    let first = match profile_path.as_deref().and_then(std::path::Path::parent) {
+        Some(dir) => match instance::claim(dir) {
+            Ok(Claim::First(first)) => Some(first),
+            Ok(Claim::Running(running)) => {
+                running.hand_over(launch_link.as_deref())?;
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("could not check for a running Rudá: {e}");
+                None
+            }
+        },
+        None => None,
+    };
     // The rolling file log; the guard flushes it when `main` returns.
     let _log = profile_path.as_deref().and_then(|p| {
         ruda::logging::init(&ruda::logging::log_dir(p), ruda::logging::load_level(p))
@@ -70,15 +87,22 @@ fn main() -> Result<()> {
     rt.spawn(drive(origin, intent_rx, snapshot_tx, frame_tx));
 
     let name = profile_path.as_deref().and_then(profile::load);
-    // `ruda://` links: launch args now, open-URL events (macOS) while running.
-    let (link_tx, link_rx) = unbounded_channel::<String>();
-    if let Some(link) = link::invite_from_args(std::env::args().skip(1)) {
-        let _ = link_tx.send(link);
+    // `ruda://` links: launch args now, open-URL events (macOS) and later
+    // launches while running. `None` only brings the window forward.
+    let (link_tx, link_rx) = unbounded_channel::<Option<String>>();
+    if launch_link.is_some() {
+        let _ = link_tx.send(launch_link);
+    }
+    if let Some(first) = first {
+        let tx = link_tx.clone();
+        first.listen(move |link| {
+            let _ = tx.send(link);
+        });
     }
     let app = gpui_platform::application();
     app.on_open_urls(move |urls| {
         if let Some(link) = link::invite_from_args(urls) {
-            let _ = link_tx.send(link);
+            let _ = link_tx.send(Some(link));
         }
     });
     app.run(move |cx: &mut App| {
@@ -138,10 +162,11 @@ fn main() -> Result<()> {
     Ok(())
 }
 
-/// Puts each opened `ruda://` link in the window's join field.
+/// Puts each opened `ruda://` link in the window's join field, and brings
+/// the window forward for it or for a later launch without one.
 fn route_links(
     window: gpui::Task<Result<gpui::WindowHandle<RudaApp>>>,
-    mut rx: UnboundedReceiver<String>,
+    mut rx: UnboundedReceiver<Option<String>>,
     cx: &mut App,
 ) {
     cx.spawn(async move |cx| {
@@ -154,9 +179,12 @@ fn route_links(
         };
         while let Some(link) = rx.recv().await {
             let _ = window.update(cx, |app, window, cx| {
-                app.open_link(&link, cx);
+                if let Some(link) = &link {
+                    app.open_link(link, cx);
+                }
                 window.activate_window();
             });
+            cx.update(|cx| cx.activate(true));
         }
     })
     .detach();

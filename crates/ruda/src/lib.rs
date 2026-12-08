@@ -5,6 +5,7 @@ pub mod avatar;
 pub mod diagnostics;
 pub mod fingerprint;
 pub mod i18n;
+pub mod instance;
 pub mod link;
 pub mod logging;
 pub mod network;
