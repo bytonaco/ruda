@@ -97,6 +97,7 @@ fn open(cx: &mut TestAppContext, sharing: bool) -> Harness<'_> {
                     watching: false,
                     stall: ruda_media::Tile::Live,
                     delivery: ruda_proto::Delivery::Full,
+                    failed: false,
                 }],
                 sources: vec![(
                     BIA,

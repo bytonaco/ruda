@@ -15,18 +15,19 @@ mod native;
 #[path = "native_windows.rs"]
 mod native;
 mod rate;
+mod recovery;
 mod settings;
 mod share;
 mod slot;
 mod stall;
 mod viewer;
 
-#[cfg(feature = "fake")]
-pub use engine::FakeBackend;
 pub use engine::{
     Backend, FEEDBACK_INTERVAL, MediaEngine, MediaEvent, NoMedia, STALL_GAP, Unavailable,
     share_source,
 };
+#[cfg(feature = "fake")]
+pub use engine::{FakeBackend, ScriptedBackend};
 pub use keyframe::{KEYFRAME_MERGE, KeyframeGate};
 pub use layers::{
     LayerSelector, PAUSE_AFTER, PAUSE_DELAY, PROBE_ON_TIME, PathSample, RECOVER_AFTER,
@@ -35,14 +36,17 @@ pub use layers::{
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use native::NativeBackend;
 pub use rate::{RateController, preset_floor};
+pub use recovery::{RECOVERY_ATTEMPTS, RECOVERY_WINDOW, RecoveryBudget};
+#[cfg(feature = "fake")]
+pub use ruda_capture::fake::FakeFaults;
 pub use ruda_capture::{GpuFrame, Source, SourceKind, SourceStatus};
 pub use settings::{
     FPS_CHOICES, MAX_BITRATE, MIN_BITRATE, ResolutionCap, ShareSettings, audio_bitrate,
     clamp_bitrate,
 };
 pub use share::{
-    Clock, Notify, RESIZE_DEBOUNCE, Share, ShareHandle, ShareThreads, ViewerSlot, encode_config,
-    preset_bitrate, preset_fps,
+    Clock, Factory, Notify, RESIZE_DEBOUNCE, Share, ShareHandle, ShareThreads, ViewerSlot,
+    encode_config, preset_bitrate, preset_fps,
 };
 pub use slot::{Slot, SlotStats};
 pub use stall::{STALL_UI_AFTER, StallWatch, Tile};

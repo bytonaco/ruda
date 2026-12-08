@@ -36,6 +36,7 @@ fn room(sharing: bool, watching: bool, error: Option<ShareProblem>) -> RoomView 
             watching,
             stall: MediaTile::Live,
             delivery: Delivery::Full,
+            failed: false,
         }],
         share_error: error,
         share_settings: sharing.then(ruda_media::ShareSettings::default),
@@ -156,6 +157,7 @@ fn the_stage_shows_one_tile_per_watched_share(cx: &mut TestAppContext) {
             stall: MediaTile::Live,
             delivery: Delivery::Full,
             status: ruda_proto::ShareStatus::Live,
+            failed: false,
         }]
     );
 }
@@ -319,4 +321,41 @@ fn the_sharer_sees_hints_but_its_preset_is_left_alone(cx: &mut TestAppContext) {
     );
     // Hints are advice only: nothing is sent.
     assert!(h.sent().is_empty());
+}
+
+#[gpui::test]
+fn a_failed_encoder_stops_the_share_with_copy_diagnostics(cx: &mut TestAppContext) {
+    let mut h = open(
+        cx,
+        room(
+            true,
+            false,
+            Some(ShareProblem::EncoderFailed("device removed".into())),
+        ),
+    );
+    assert_eq!(
+        h.bar().unwrap().error.as_deref(),
+        Some("Video encoder failed")
+    );
+    h.click("copy-diagnostics");
+    let copied = h.cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
+    assert!(
+        copied.contains("Video encoder failed: device removed"),
+        "{copied}"
+    );
+}
+
+#[gpui::test]
+fn a_tile_that_cant_play_offers_retry_and_only_that_tile(cx: &mut TestAppContext) {
+    let mut view = room(false, true, None);
+    view.shares[0].failed = true;
+    let mut h = open(cx, view);
+    assert_eq!(
+        h.app.read_with(h.cx, |app, cx| app.tile_note(0, cx)),
+        Some("Can’t play this Share".to_string())
+    );
+    h.cx.run_until_parked();
+    assert!(h.cx.debug_bounds("tile-cant-play-0").is_some());
+    h.click("retry-tile-0");
+    assert_eq!(h.sent(), [Intent::RetryWatch(SHARE)]);
 }

@@ -1,12 +1,12 @@
 //! The Sharer side: capture → encode → one `Arc<EncodedFrame>` per frame,
 //! handed to every Viewer's latest-wins slot.
 
-use crate::{Error, KeyframeGate, ShareSettings, Slot};
+use crate::{Error, KeyframeGate, RecoveryBudget, ShareSettings, Slot};
 use ruda_capture::{Capture, GpuFrame, SourceStatus};
 use ruda_codec::{EncodeConfig, EncodedFrame, Encoder, Error as CodecError};
 use ruda_proto::{Codec, EndpointId, PauseReason, Preset, ShareId, ShareState, ShareStatus};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -45,6 +45,9 @@ pub fn encode_config(preset: Preset, source: (u32, u32)) -> EncodeConfig {
     ShareSettings::from_preset(preset).encode_config(source)
 }
 
+/// Makes a fresh capture or encoder of the same Share, after a failure.
+pub type Factory<T> = Box<dyn FnMut() -> Result<T, Error> + Send>;
+
 struct Fanout {
     state: ShareState,
     gate: KeyframeGate,
@@ -62,6 +65,8 @@ struct Fanout {
     reconfigure: Option<EncodeConfig>,
     /// The next frame is an IDR whatever the merge window says.
     force_idr: bool,
+    /// Why the pipeline gave up, if it did.
+    failure: Option<String>,
 }
 
 /// A callback from a pipeline thread.
@@ -72,6 +77,8 @@ pub type Notify = Arc<dyn Fn() + Send + Sync>;
 pub struct ShareHandle {
     fanout: Arc<Mutex<Fanout>>,
     captured: Arc<Slot<GpuFrame>>,
+    /// Counts device losses: each stage recreates its part once per count.
+    device_epoch: Arc<AtomicU64>,
 }
 
 impl ShareHandle {
@@ -177,6 +184,26 @@ impl ShareHandle {
             .max(self.captured.stats().max_wait)
     }
 
+    /// The graphics device was lost: capture and encoder are recreated on
+    /// a new one, then an IDR goes out. Returns the new epoch.
+    pub fn device_lost(&self) -> u64 {
+        self.device_epoch.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn device_epoch(&self) -> u64 {
+        self.device_epoch.load(Ordering::SeqCst)
+    }
+
+    /// Why the Share stopped by itself, if a codec or the GPU gave out
+    /// past its recovery budget.
+    pub fn failure(&self) -> Option<String> {
+        self.lock().failure.clone()
+    }
+
+    fn fail(&self, why: String) {
+        self.lock().failure.get_or_insert(why);
+    }
+
     fn end(&self) {
         self.lock().state.state = ShareStatus::Ended;
         self.captured.close();
@@ -190,10 +217,19 @@ struct CaptureStage<C> {
     settings: ShareSettings,
     /// The size the Source changed to, and since when.
     resizing: Option<((u32, u32), Duration)>,
+    factory: Option<Factory<C>>,
+    budget: RecoveryBudget,
+    seen_epoch: u64,
 }
 
 impl<C: Capture> CaptureStage<C> {
     fn run(&mut self, now: Duration) -> Result<(), Error> {
+        let epoch = self.handle.device_epoch();
+        if epoch > self.seen_epoch {
+            // Another stage lost the device: capture moves to the new one.
+            self.seen_epoch = epoch;
+            self.recreate(now, "graphics device lost".into())?;
+        }
         let status = self.capture.status();
         self.handle.set_source_status(status);
         if status != SourceStatus::Live {
@@ -202,8 +238,16 @@ impl<C: Capture> CaptureStage<C> {
             return Ok(());
         }
         self.watch_size(now)?;
-        if let Some(frame) = self.capture.poll(now)? {
-            self.out.put(frame, now);
+        match self.capture.poll(now) {
+            Ok(Some(frame)) => {
+                self.out.put(frame, now);
+            }
+            Ok(None) => {}
+            Err(e) if e.is_device_lost() => {
+                self.seen_epoch = self.handle.device_lost();
+                self.recreate(now, e.to_string())?;
+            }
+            Err(e) => return Err(e.into()),
         }
         Ok(())
     }
@@ -237,15 +281,77 @@ impl<C: Capture> CaptureStage<C> {
         let _ = self.out.take(now);
         Ok(())
     }
+
+    /// Replaces the capture, within the budget; the encoder owes an IDR.
+    fn recreate(&mut self, now: Duration, why: String) -> Result<(), Error> {
+        let made = match &mut self.factory {
+            Some(factory) if self.budget.attempt(now) => Some(factory()),
+            _ => None,
+        };
+        match made {
+            Some(Ok(capture)) => {
+                self.capture = capture;
+                self.handle.request_keyframe();
+                Ok(())
+            }
+            // The attempt is spent; the next poll fails again and retries.
+            Some(Err(_)) => Ok(()),
+            None => {
+                self.handle.fail(why.clone());
+                Err(ruda_capture::Error::DeviceLost(why).into())
+            }
+        }
+    }
 }
 
 struct EncodeStage<E> {
     encoder: E,
     handle: ShareHandle,
+    factory: Option<Factory<E>>,
+    budget: RecoveryBudget,
+    seen_epoch: u64,
+    /// Added to every id a recreated encoder gives, which restart at 0.
+    id_base: u64,
+    last_id: Option<u64>,
 }
 
 impl<E: Encoder> EncodeStage<E> {
+    /// Replaces the encoder, within the budget. The new one starts with an
+    /// IDR and the bitrate the rate control last asked for. When the budget
+    /// is used up the Share fails with `why`.
+    fn recreate(&mut self, now: Duration, why: Error) -> Result<(), Error> {
+        let made = match &mut self.factory {
+            Some(factory) if self.budget.attempt(now) => Some(factory()),
+            _ => None,
+        };
+        match made {
+            Some(Ok(encoder)) => {
+                self.encoder = encoder;
+                self.id_base = self.last_id.map_or(0, |id| id + 1);
+                let mut f = self.handle.lock();
+                f.gate.request();
+                f.bitrate_changed = true;
+                Ok(())
+            }
+            // The attempt is spent; the next frame fails again and retries.
+            Some(Err(_)) => Ok(()),
+            None => {
+                self.handle.fail(why.to_string());
+                Err(why)
+            }
+        }
+    }
+
     fn encode(&mut self, frame: GpuFrame, now: Duration) -> Result<(), Error> {
+        let epoch = self.handle.device_epoch();
+        if epoch > self.seen_epoch {
+            // Capture lost the device: the encoder moves to the new one.
+            self.seen_epoch = epoch;
+            self.recreate(
+                now,
+                ruda_codec::Error::DeviceLost("graphics device lost".into()).into(),
+            )?;
+        }
         let (keyframe, bitrate, reconfigure) = {
             let mut f = self.handle.lock();
             let bitrate = std::mem::take(&mut f.bitrate_changed).then_some(f.bitrate);
@@ -263,7 +369,11 @@ impl<E: Encoder> EncodeStage<E> {
             let _ = self.encoder.set_bitrate(bps);
         }
         let encoded = match self.encoder.encode(frame, keyframe) {
-            Ok(encoded) => Arc::new(encoded),
+            Ok(mut encoded) => {
+                encoded.frame_id += self.id_base;
+                self.last_id = Some(encoded.frame_id);
+                Arc::new(encoded)
+            }
             Err(CodecError::FrameDropped) => {
                 // The IDR is still owed.
                 if keyframe {
@@ -271,7 +381,13 @@ impl<E: Encoder> EncodeStage<E> {
                 }
                 return Ok(());
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => {
+                if e.is_device_lost() {
+                    self.seen_epoch = self.handle.device_lost();
+                }
+                // The frame is lost; the new encoder opens with an IDR.
+                return self.recreate(now, e.into());
+            }
         };
         let notify = {
             let mut f = self.handle.lock();
@@ -337,8 +453,10 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
                 bitrate_changed: false,
                 reconfigure: None,
                 force_idr: false,
+                failure: None,
             })),
             captured: captured.clone(),
+            device_epoch: Arc::new(AtomicU64::new(0)),
         };
         Share {
             capture: CaptureStage {
@@ -347,9 +465,32 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
                 handle: handle.clone(),
                 settings: *settings,
                 resizing: None,
+                factory: None,
+                budget: RecoveryBudget::new(),
+                seen_epoch: 0,
             },
-            encode: EncodeStage { encoder, handle },
+            encode: EncodeStage {
+                encoder,
+                handle,
+                factory: None,
+                budget: RecoveryBudget::new(),
+                seen_epoch: 0,
+                id_base: 0,
+                last_id: None,
+            },
         }
+    }
+
+    /// Lets the Share recreate its capture and encoder when they fail: up
+    /// to [`RECOVERY_ATTEMPTS`](crate::RECOVERY_ATTEMPTS) in
+    /// [`RECOVERY_WINDOW`](crate::RECOVERY_WINDOW) each, an IDR after every
+    /// recreation. Past that the Share ends with a
+    /// [`failure`](ShareHandle::failure). Without factories any codec
+    /// error ends it at once.
+    pub fn with_recovery(mut self, capture: Factory<C>, encoder: Factory<E>) -> Self {
+        self.capture.factory = Some(capture);
+        self.encode.factory = Some(encoder);
+        self
     }
 
     pub fn handle(&self) -> ShareHandle {

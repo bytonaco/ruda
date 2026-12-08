@@ -5,7 +5,7 @@
 use crate::Error;
 use std::any::Any;
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use windows::Win32::Foundation::{HMODULE, POINT, RECT};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_UNKNOWN, D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
@@ -16,8 +16,25 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::{MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
 use windows::core::Interface;
 
-pub(crate) fn backend(what: &str, e: windows::core::Error) -> Error {
-    Error::Backend(format!("{what}: {e}"))
+/// Whether `e` says the GPU or its driver went away (a timeout recovery,
+/// a driver update, an unplugged eGPU), so every resource on that device
+/// is gone with it.
+pub fn is_device_lost(e: &windows::core::Error) -> bool {
+    [
+        DXGI_ERROR_DEVICE_REMOVED,
+        DXGI_ERROR_DEVICE_RESET,
+        DXGI_ERROR_DEVICE_HUNG,
+        DXGI_ERROR_DRIVER_INTERNAL_ERROR,
+    ]
+    .contains(&e.code())
+}
+
+pub fn backend(what: &str, e: windows::core::Error) -> Error {
+    if is_device_lost(&e) {
+        Error::DeviceLost(format!("{what}: {e}"))
+    } else {
+        Error::Backend(format!("{what}: {e}"))
+    }
 }
 
 /// A D3D11 device and its immediate context. The shared one is on the
@@ -40,13 +57,27 @@ unsafe impl Send for Device {}
 unsafe impl Sync for Device {}
 
 impl Device {
-    /// The shared device, created on first use.
+    /// The shared device, created on first use and again after it was
+    /// lost. Whatever was made on a lost device must be made again from
+    /// the new one. The lost device is leaked: it is dead, and holders
+    /// that still reference it must stay valid until they notice.
     pub fn shared() -> Result<&'static Device, Error> {
-        static DEVICE: OnceLock<Result<Device, String>> = OnceLock::new();
-        DEVICE
-            .get_or_init(|| Device::create().map_err(|e| e.to_string()))
-            .as_ref()
-            .map_err(|e| Error::Backend(e.clone()))
+        static DEVICE: Mutex<Option<&'static Device>> = Mutex::new(None);
+        let mut shared = DEVICE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(device) = *shared
+            && !device.is_lost()
+        {
+            return Ok(device);
+        }
+        let device: &'static Device = Box::leak(Box::new(Device::create()?));
+        *shared = Some(device);
+        Ok(device)
+    }
+
+    /// Whether this device was removed or reset since it was made.
+    pub fn is_lost(&self) -> bool {
+        // SAFETY: a plain query on a valid device.
+        unsafe { self.device.GetDeviceRemovedReason() }.is_err()
     }
 
     /// Wraps a device made elsewhere (the UI's), protecting it for use

@@ -15,6 +15,16 @@ use std::time::Duration;
 pub enum Error {
     #[error("backend failure: {0}")]
     Backend(String),
+    /// The graphics device under the capture was lost (a GPU reset or
+    /// removal): capture must be recreated on a new device.
+    #[error("graphics device lost: {0}")]
+    DeviceLost(String),
+}
+
+impl Error {
+    pub fn is_device_lost(&self) -> bool {
+        matches!(self, Error::DeviceLost(_))
+    }
 }
 
 /// One captured frame as a native GPU handle. There is no cross-platform

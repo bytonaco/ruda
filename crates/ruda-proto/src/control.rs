@@ -200,6 +200,13 @@ pub enum ControlMessage {
     /// `ShareState` of the same generation.
     #[n(11)]
     ShareSource(#[n(0)] ShareSource),
+    /// A Member's home Relay changed: sent to the Room Owner, which
+    /// updates the roster entry and resends the roster.
+    #[n(12)]
+    RelayChanged {
+        #[n(0)]
+        url: String,
+    },
 }
 
 /// How much of a Share one Viewer gets, as its Sharer measures the path.

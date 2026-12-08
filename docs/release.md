@@ -42,6 +42,8 @@ The `.pkg` itself is not signed: a self-signed certificate cannot sign installer
 
 ## Manual checks (not covered by CI)
 
+The full list, ticked before each stable tag, is [release-checklist.md](release-checklist.md); the testing strategy is in [testing.md](testing.md). Short form:
+
 - Install and uninstall on macOS and on Windows.
 - `ruda://` link opens Rudá at the join step on both.
 - Update from the previous release keeps macOS permissions.

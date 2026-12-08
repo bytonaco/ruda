@@ -4,7 +4,7 @@
 #![cfg(all(feature = "hw", target_os = "windows"))]
 
 use ruda_capture::windows::ScreenCapture;
-use ruda_capture::{Capture, GpuFrame};
+use ruda_capture::{Capture, GpuFrame, SourceStatus};
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
 
@@ -61,4 +61,25 @@ fn stops_and_starts_again() {
         first_frame(&mut cap);
         drop(cap);
     }
+}
+
+#[test]
+#[ignore = "hw: needs a capturable monitor"]
+fn resize_changes_the_size_of_the_next_frames() {
+    if !probe() {
+        return;
+    }
+    let mut cap = ScreenCapture::start(640, 360, 30).unwrap();
+    if first_frame(&mut cap).is_none() {
+        return;
+    }
+    assert_eq!(cap.status(), SourceStatus::Live);
+    let (w, h) = cap.native_size();
+    assert!(w > 0 && h > 0);
+    cap.resize((320, 180)).unwrap();
+    assert_eq!(cap.size(), (320, 180));
+    let Some(GpuFrame::Native(frame)) = first_frame(&mut cap) else {
+        return;
+    };
+    assert_eq!(frame.texture.size, (320, 180));
 }

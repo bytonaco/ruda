@@ -38,6 +38,7 @@ share-screen = Share screen
 share-stop = Stop sharing
 share-no-hardware = hardware video not available
 share-failed = Can’t share: { $error }
+share-encoder-failed = Video encoder failed
 member-watch = Watch
 member-watching = Watching
 tile-waiting = Waiting for video…
@@ -45,6 +46,8 @@ tile-reconnecting = Reconnecting…
 tile-weak = weak connection
 tile-very-weak = very weak connection
 tile-too-slow = Connection too slow for this Share
+tile-cant-play = Can’t play this Share
+tile-retry = Retry
 share-hint-cant-keep-up = { $count ->
     [one] { $count } Viewer can’t keep up
    *[other] { $count } Viewers can’t keep up
@@ -239,6 +242,16 @@ share-cancel = Cancel
 share-start = Start sharing
 share-apply = Apply
 
+member-relayed-tip = Connected through a Relay: slower, and your IP address stays hidden from this Member
+relay-unreachable = Your relay is unreachable · Settings
+tile-relay-hint = This connection goes through a Relay · Use your own in Settings
+home-join-ip-warning = Members of a Room can see each other’s IP addresses.
+settings-relays = Your own Relays
+settings-relays-help = One or more iroh-relay URLs, separated by spaces. They replace the default Relays, with no fallback. Leave blank for the defaults.
+settings-relays-placeholder = https://relay.example
+settings-relays-invalid = Not a valid Relay URL: { $url }
+settings-portmapper = Port mapping (UPnP, NAT-PMP)
+settings-restart-note = Applies after you restart Rudá.
 tile-paused-by = Paused by { $name }
 tile-minimised = Window minimised
 share-window-closed = Your window closed · Change Source / Stop Share

@@ -45,6 +45,8 @@ pub enum OwnerEvent {
     EndRoom,
     /// The Room Owner swaps the Invite token; the caller supplies it.
     ResetInvite(InviteToken),
+    /// The Room Owner's own home Relay changed.
+    RelayChanged(String),
 }
 
 struct Pending {
@@ -171,7 +173,16 @@ impl OwnerRoom {
                 from,
                 msg: ControlMessage::Profile(profile),
             } => self.rename(from, &profile.name),
+            OwnerEvent::Received {
+                from,
+                msg: ControlMessage::RelayChanged { url },
+            } => self.set_relay(from, url),
             OwnerEvent::Received { .. } => {}
+            OwnerEvent::RelayChanged(url) => {
+                self.config.relay_url = url.clone();
+                let me = self.config.id;
+                self.set_relay(me, url);
+            }
             OwnerEvent::SetProfile(profile) => {
                 self.config.profile.name = normalize_name(&profile.name);
                 let me = self.config.id;
@@ -271,6 +282,29 @@ impl OwnerRoom {
             return;
         }
         entry.name = name;
+        self.epoch += 1;
+        let roster = self.roster();
+        let to: Vec<_> = self.members[1..].iter().map(|m| m.endpoint_id).collect();
+        for to in to {
+            self.commands.push_back(Command::Send {
+                to,
+                msg: ControlMessage::Roster(roster.clone()),
+            });
+        }
+    }
+
+    /// A Member re-homed: the roster follows and every Member hears it.
+    fn set_relay(&mut self, id: EndpointId, url: String) {
+        if self.ended {
+            return;
+        }
+        let Some(entry) = self.members.iter_mut().find(|m| m.endpoint_id == id) else {
+            return;
+        };
+        if entry.relay_url == url {
+            return;
+        }
+        entry.relay_url = url;
         self.epoch += 1;
         let roster = self.roster();
         let to: Vec<_> = self.members[1..].iter().map(|m| m.endpoint_id).collect();

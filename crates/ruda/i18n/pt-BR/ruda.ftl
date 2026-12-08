@@ -34,6 +34,7 @@ share-screen = Compartilhar tela
 share-stop = Parar de compartilhar
 share-no-hardware = vídeo por hardware indisponível
 share-failed = Não foi possível compartilhar: { $error }
+share-encoder-failed = O codificador de vídeo falhou
 member-watch = Assistir
 member-watching = Assistindo
 tile-waiting = Aguardando o vídeo…
@@ -185,6 +186,8 @@ tile-reconnecting = Reconectando…
 tile-weak = conexão fraca
 tile-very-weak = conexão muito fraca
 tile-too-slow = Conexão lenta demais para este Compartilhamento
+tile-cant-play = Não foi possível reproduzir este Compartilhamento
+tile-retry = Tentar de novo
 share-hint-cant-keep-up = { $count ->
     [one] { $count } Espectador não está acompanhando
    *[other] { $count } Espectadores não estão acompanhando
@@ -237,6 +240,16 @@ share-cancel = Cancelar
 share-start = Começar a compartilhar
 share-apply = Aplicar
 
+member-relayed-tip = Conectado por um Relé: mais lento, e seu endereço IP fica oculto para este Membro
+relay-unreachable = Seu relé está inacessível · Configurações
+tile-relay-hint = Esta conexão passa por um Relé · Use o seu nas Configurações
+home-join-ip-warning = Os Membros de uma Sala podem ver os endereços IP uns dos outros.
+settings-relays = Seus próprios Relés
+settings-relays-help = Uma ou mais URLs de iroh-relay, separadas por espaços. Elas substituem os Relés padrão, sem alternativa. Deixe em branco para usar os padrão.
+settings-relays-placeholder = https://relay.example
+settings-relays-invalid = Não é uma URL de Relé válida: { $url }
+settings-portmapper = Mapeamento de portas (UPnP, NAT-PMP)
+settings-restart-note = Vale depois de reiniciar o Rudá.
 tile-paused-by = Pausado por { $name }
 tile-minimised = Janela minimizada
 share-window-closed = Sua janela foi fechada · Alterar fonte / Parar de compartilhar

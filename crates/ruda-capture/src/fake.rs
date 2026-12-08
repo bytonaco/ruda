@@ -1,7 +1,68 @@
 //! Fake capture: a frame every interval of the pipeline clock, no pixels.
 
 use crate::{Capture, Error, GpuFrame, Source, SourceStatus};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::time::Duration;
+
+/// Failures a test or the simulation scripts into fake capture and codecs.
+/// Clones share one script.
+#[derive(Clone, Debug, Default)]
+pub struct FakeFaults(Arc<Script>);
+
+#[derive(Debug, Default)]
+struct Script {
+    encodes: AtomicU32,
+    decodes: AtomicU32,
+    device: AtomicU64,
+}
+
+impl FakeFaults {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The next `n` encodes fail with a backend error.
+    pub fn fail_encodes(&self, n: u32) {
+        self.0.encodes.store(n, Ordering::SeqCst);
+    }
+
+    /// The next `n` decodes fail with a backend error.
+    pub fn fail_decodes(&self, n: u32) {
+        self.0.decodes.store(n, Ordering::SeqCst);
+    }
+
+    /// The graphics device is lost: every capture, encoder and decoder
+    /// made before now fails until it is recreated.
+    pub fn lose_device(&self) {
+        self.0.device.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// The device generation a new component is made on.
+    pub fn device(&self) -> u64 {
+        self.0.device.load(Ordering::SeqCst)
+    }
+
+    /// Whether a component made on device `generation` is lost.
+    pub fn is_lost(&self, generation: u64) -> bool {
+        self.device() > generation
+    }
+
+    /// Takes one scripted encode failure, if any is left.
+    pub fn take_encode_failure(&self) -> bool {
+        take(&self.0.encodes)
+    }
+
+    /// Takes one scripted decode failure, if any is left.
+    pub fn take_decode_failure(&self) -> bool {
+        take(&self.0.decodes)
+    }
+}
+
+fn take(n: &AtomicU32) -> bool {
+    n.try_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_sub(1))
+        .is_ok()
+}
 
 pub struct FakeCapture {
     interval: Duration,
@@ -10,11 +71,19 @@ pub struct FakeCapture {
     size: (u32, u32),
     native: (u32, u32),
     status: SourceStatus,
+    faults: FakeFaults,
+    device: u64,
 }
 
 impl FakeCapture {
     pub fn new(fps: u32) -> Self {
+        Self::with_faults(fps, FakeFaults::new())
+    }
+
+    pub fn with_faults(fps: u32, faults: FakeFaults) -> Self {
         FakeCapture {
+            device: faults.device(),
+            faults,
             interval: Duration::from_secs(1) / fps.max(1),
             next_due: Duration::ZERO,
             next_id: 0,
@@ -39,10 +108,15 @@ impl FakeCapture {
 
     /// Captures `source`: the frames have its size.
     pub fn of(source: &Source, fps: u32) -> Self {
+        Self::of_with_faults(source, fps, FakeFaults::new())
+    }
+
+    /// [`of`](Self::of) with scripted failures.
+    pub fn of_with_faults(source: &Source, fps: u32, faults: FakeFaults) -> Self {
         FakeCapture {
             size: source.size,
             native: source.size,
-            ..Self::new(fps)
+            ..Self::with_faults(fps, faults)
         }
     }
 }
@@ -66,6 +140,9 @@ impl Capture for FakeCapture {
     }
 
     fn poll(&mut self, now: Duration) -> Result<Option<GpuFrame>, Error> {
+        if self.faults.is_lost(self.device) {
+            return Err(Error::DeviceLost("fake device lost".into()));
+        }
         if now < self.next_due {
             return Ok(None);
         }
