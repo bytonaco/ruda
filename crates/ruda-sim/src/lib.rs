@@ -162,6 +162,9 @@ struct Peer {
     keyframe_times: Vec<Duration>,
     /// Why the local Share ended by itself.
     share_failure: Option<String>,
+    /// The Peer's own Share stopped because capture permission was taken
+    /// away.
+    capture_revoked: bool,
     /// The next Share this Peer starts carries audio.
     audio: bool,
     /// Playback steps with sound, per watched Share.
@@ -246,6 +249,7 @@ impl Sim {
             frames_to: BTreeMap::new(),
             keyframe_times: Vec::new(),
             share_failure: None,
+            capture_revoked: false,
             audio: false,
             sounding: BTreeMap::new(),
         });
@@ -701,6 +705,18 @@ impl Sim {
     /// until recreated.
     pub fn lose_device(&mut self, peer: PeerIx) {
         self.peers[peer].faults.lose_device();
+    }
+
+    /// The user takes away the Peer's screen capture permission: its
+    /// capture fails from the next frame on.
+    pub fn revoke_capture(&mut self, peer: PeerIx) {
+        self.peers[peer].faults.revoke_capture();
+    }
+
+    /// The Peer's own Share stopped because capture permission was taken
+    /// away: "Screen recording permission removed · Open Settings".
+    pub fn capture_revoked(&self, peer: PeerIx) -> bool {
+        self.peers[peer].capture_revoked
     }
 
     /// The Peer's own Share is running.
@@ -1266,6 +1282,10 @@ fn media_events(peer: &mut Peer) {
             MediaEvent::SharerHint(_) | MediaEvent::AudioStopped { .. } => continue,
             MediaEvent::ShareFailed { reason, .. } => {
                 peer.share_failure = Some(reason);
+                continue;
+            }
+            MediaEvent::CaptureRevoked { .. } => {
+                peer.capture_revoked = true;
                 continue;
             }
         });

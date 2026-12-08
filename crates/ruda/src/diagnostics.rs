@@ -101,6 +101,9 @@ impl Report {
             out.push_str(&format!("Sharing: {}\n", room.sharing));
             match &room.share_error {
                 Some(ShareProblem::NoHardware) => out.push_str("Share error: no hardware video\n"),
+                Some(ShareProblem::CaptureRevoked) => {
+                    out.push_str("Share error: capture permission removed\n")
+                }
                 Some(ShareProblem::Failed(e)) => out.push_str(&format!("Share error: {e}\n")),
                 Some(ShareProblem::EncoderFailed(e)) => {
                     out.push_str(&format!("Video encoder failed: {e}\n"))

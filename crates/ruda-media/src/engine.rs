@@ -537,6 +537,11 @@ pub enum MediaEvent {
     /// failing past the recovery budget. The Room is told it ended in a
     /// `ShareState` event too.
     ShareFailed { share_id: ShareId, reason: String },
+    /// The local Share stopped because capture permission was taken away
+    /// (or a Windows capture stream failed): "Screen recording permission
+    /// removed · Open Settings". The Room is told it ended in a
+    /// `ShareState` event too.
+    CaptureRevoked { share_id: ShareId },
     /// The local Share's audio stopped or never started (the loopback
     /// failed): the Sharer sees an "Audio stopped" toast. Video goes on.
     AudioStopped { share_id: ShareId },
@@ -749,9 +754,13 @@ impl<B: Backend> MediaEngine<B> {
             && let Some(reason) = handle.failure()
         {
             let share_id = handle.state().share_id;
+            let revoked = handle.revoked();
             self.stop_share(share_id);
-            self.events
-                .push_back(MediaEvent::ShareFailed { share_id, reason });
+            self.events.push_back(if revoked {
+                MediaEvent::CaptureRevoked { share_id }
+            } else {
+                MediaEvent::ShareFailed { share_id, reason }
+            });
         }
         if self.audio_failed.swap(false, Ordering::Relaxed) {
             self.stop_audio();

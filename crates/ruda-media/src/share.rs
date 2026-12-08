@@ -79,6 +79,8 @@ struct Fanout {
     switches: u32,
     /// Why the pipeline gave up, if it did.
     failure: Option<String>,
+    /// It gave up because capture permission was taken away.
+    revoked: bool,
     ltr: LtrState,
 }
 
@@ -320,6 +322,20 @@ impl ShareHandle {
         self.lock().failure.get_or_insert(why);
     }
 
+    /// Whether the Share stopped because capture permission was taken
+    /// away (or, on Windows, its capture stream failed).
+    pub fn revoked(&self) -> bool {
+        self.lock().revoked
+    }
+
+    fn revoke(&self, why: String) {
+        let mut f = self.lock();
+        if f.failure.is_none() {
+            f.failure = Some(why);
+            f.revoked = true;
+        }
+    }
+
     fn end(&self) {
         self.lock().state.state = ShareStatus::Ended;
         self.captured.close();
@@ -362,6 +378,11 @@ impl<C: Capture> CaptureStage<C> {
             Err(e) if e.is_device_lost() => {
                 self.seen_epoch = self.handle.device_lost();
                 self.recreate(now, e.to_string())?;
+            }
+            Err(e) if e.is_revoked() => {
+                // Never retried: capture is not allowed any more.
+                self.handle.revoke(e.to_string());
+                return Err(e.into());
             }
             Err(e) => return Err(e.into()),
         }
@@ -648,6 +669,7 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
                 replacement: None,
                 switches: 0,
                 failure: None,
+                revoked: false,
             })),
             captured: captured.clone(),
             device_epoch: Arc::new(AtomicU64::new(0)),
