@@ -528,6 +528,21 @@ impl Sim {
         self.flush(peer);
     }
 
+    /// Scripts the Source of the Peer's live Share: closed, minimised or
+    /// restored.
+    pub fn set_source_status(&mut self, peer: PeerIx, status: ruda_media::SourceStatus) {
+        if let Some(capture) = self.peers[peer].media.capture_mut() {
+            capture.set_status(status);
+        }
+    }
+
+    /// Scripts the Peer's Source being resized to `size`.
+    pub fn resize_source(&mut self, peer: PeerIx, size: (u32, u32)) {
+        if let Some(capture) = self.peers[peer].media.capture_mut() {
+            capture.set_native_size(size);
+        }
+    }
+
     /// What `sharer`'s Share captures, as `peer` was told.
     pub fn source_seen(&self, peer: PeerIx, sharer: PeerIx) -> Option<ruda_proto::ShareSource> {
         self.peers[peer]

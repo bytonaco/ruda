@@ -156,6 +156,7 @@ fn the_stage_shows_one_tile_per_watched_share(cx: &mut TestAppContext) {
             has_frame: false,
             stall: MediaTile::Live,
             delivery: Delivery::Full,
+            status: ruda_proto::ShareStatus::Live,
             failed: false,
         }]
     );

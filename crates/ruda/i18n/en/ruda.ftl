@@ -255,3 +255,7 @@ settings-relays-placeholder = https://relay.example
 settings-relays-invalid = Not a valid Relay URL: { $url }
 settings-portmapper = Port mapping (UPnP, NAT-PMP)
 settings-restart-note = Applies after you restart Rudá.
+tile-paused-by = Paused by { $name }
+tile-minimised = Window minimised
+share-window-closed = Your window closed · Change Source / Stop Share
+share-display-closed = Your Display was unplugged · Change Source / Stop Share

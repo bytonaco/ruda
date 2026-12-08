@@ -12,7 +12,7 @@ pub mod picker;
 
 use filters::filter_for;
 
-use crate::{Capture, Error, GpuFrame, Source};
+use crate::{Capture, Error, GpuFrame, Source, SourceStatus};
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, ProtocolObject};
@@ -275,6 +275,10 @@ impl Output {
 /// A running ScreenCaptureKit capture of the main Display.
 pub struct ScreenCapture {
     stream: Retained<SCStream>,
+    config: Retained<SCStreamConfiguration>,
+    source: Option<Source>,
+    /// When the Source was last looked up, and what was found.
+    probed: Option<(Instant, SourceStatus, (u32, u32))>,
     _output: Retained<Output>,
     latest: Shared,
     size: (u32, u32),
@@ -340,7 +344,7 @@ impl ScreenCapture {
         let latest = Shared::default();
         let output = Output::new(latest.clone());
         // SAFETY: plain ScreenCaptureKit calls on objects we hold.
-        let stream = unsafe {
+        let (stream, config) = unsafe {
             let filter = filter_for(source)?;
             let cfg = SCStreamConfiguration::new();
             cfg.setWidth(width as usize);
@@ -369,7 +373,7 @@ impl ScreenCapture {
                     None,
                 )
                 .map_err(|e| Error::Backend(e.localizedDescription().to_string()))?;
-            stream
+            (stream, cfg)
         };
         let (tx, rx) = mpsc::channel();
         let done = RcBlock::new(move |err: *mut NSError| {
@@ -385,6 +389,9 @@ impl ScreenCapture {
         }
         Ok(ScreenCapture {
             stream,
+            config,
+            source: source.cloned(),
+            probed: None,
             _output: output,
             latest,
             size: (width, height),
@@ -393,9 +400,73 @@ impl ScreenCapture {
     }
 }
 
+/// How often the Source is looked up for closing, minimising and resizing.
+const SOURCE_PROBE: Duration = Duration::from_millis(250);
+
+impl ScreenCapture {
+    /// What the system says of the Source now, at most once per
+    /// [`SOURCE_PROBE`] unless `force`. `None` while it cannot tell (no
+    /// Screen Recording access of our own, e.g. a picker's grant).
+    fn look(&mut self, force: bool) -> Option<(SourceStatus, (u32, u32))> {
+        if let Some((at, status, size)) = self.probed
+            && !force
+            && at.elapsed() < SOURCE_PROBE
+        {
+            return Some((status, size));
+        }
+        let found = filters::probe_source(self.source.as_ref()).ok()?;
+        self.probed = Some((Instant::now(), found.0, found.1));
+        Some(found)
+    }
+}
+
 impl Capture for ScreenCapture {
     fn size(&self) -> (u32, u32) {
         self.size
+    }
+
+    /// A stream that stopped because its window or Display went away is a
+    /// closed Source, not a failure.
+    fn status(&mut self) -> SourceStatus {
+        let stopped = lock(&self.latest).error.is_some();
+        match self.look(stopped) {
+            Some((SourceStatus::Closed, _)) => {
+                lock(&self.latest).error = None;
+                SourceStatus::Closed
+            }
+            Some((status, _)) => status,
+            None => SourceStatus::Live,
+        }
+    }
+
+    fn native_size(&mut self) -> (u32, u32) {
+        match self.look(false) {
+            Some((SourceStatus::Live, size)) if size.0 > 0 && size.1 > 0 => size,
+            _ => self.size,
+        }
+    }
+
+    fn resize(&mut self, size: (u32, u32)) -> Result<(), Error> {
+        let (tx, rx) = mpsc::channel();
+        let done = RcBlock::new(move |err: *mut NSError| {
+            // SAFETY: null or a valid NSError for the call.
+            let _ = tx.send(unsafe { err.as_ref() }.map(|e| e.localizedDescription().to_string()));
+        });
+        // SAFETY: plain calls on objects we hold; SCK copies the block.
+        unsafe {
+            self.config.setWidth(size.0 as usize);
+            self.config.setHeight(size.1 as usize);
+            self.stream
+                .updateConfiguration_completionHandler(&self.config, Some(&done));
+        }
+        match rx.recv_timeout(SCK_TIMEOUT) {
+            Ok(None) => {
+                self.size = size;
+                Ok(())
+            }
+            Ok(Some(e)) => Err(Error::Backend(format!("capture did not resize: {e}"))),
+            Err(_) => Err(Error::Backend("capture did not resize in time".into())),
+        }
     }
 
     fn poll(&mut self, now: Duration) -> Result<Option<GpuFrame>, Error> {
@@ -429,6 +500,11 @@ impl Drop for ScreenCapture {
 }
 
 fn shareable_content() -> Result<Retained<SCShareableContent>, Error> {
+    shareable_content_of(true)
+}
+
+/// Displays and windows, the ones on screen only if `on_screen_only`.
+fn shareable_content_of(on_screen_only: bool) -> Result<Retained<SCShareableContent>, Error> {
     let (tx, rx) = mpsc::channel();
     let handler = RcBlock::new(move |content: *mut SCShareableContent, err: *mut NSError| {
         // SAFETY: each is null or valid for the call.
@@ -443,7 +519,9 @@ fn shareable_content() -> Result<Retained<SCShareableContent>, Error> {
     // SAFETY: the block outlives the call; SCK copies it.
     unsafe {
         SCShareableContent::getShareableContentExcludingDesktopWindows_onScreenWindowsOnly_completionHandler(
-            false, true, &handler,
+            false,
+            on_screen_only,
+            &handler,
         );
     }
     rx.recv_timeout(SCK_TIMEOUT)

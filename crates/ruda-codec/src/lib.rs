@@ -84,6 +84,13 @@ pub trait Encoder: Send {
         Ok(())
     }
 
+    /// Reopens the encoder for `config`, e.g. after the Source was resized.
+    /// The next frame must be an IDR.
+    fn reconfigure(&mut self, config: EncodeConfig) -> Result<(), Error> {
+        let _ = config;
+        Err(Error::Backend("encoder cannot be reconfigured".into()))
+    }
+
     /// Temporal layers in the output: 2 puts every other frame on an
     /// enhancement layer nothing refers to; 1 puts every frame on the base
     /// layer, leaving deadline drops as the only relief.

@@ -492,6 +492,8 @@ pub struct MediaEngine<B: Backend> {
     live: Option<(ShareSettings, Source)>,
     /// Layer and pause policy of the local Share's Viewers.
     layers: Option<LayerSelector>,
+    /// The `ShareState` the Room was last told of the local Share.
+    announced: Option<ShareState>,
     /// Frames reset on deadline so far, by Peer.
     resets: BTreeMap<EndpointId, u64>,
     hint: SharerHint,
@@ -531,6 +533,7 @@ impl<B: Backend> MediaEngine<B> {
             rate: None,
             live: None,
             layers: None,
+            announced: None,
             resets: BTreeMap::new(),
             hint: SharerHint::default(),
             next_probe: PROBE_IDS,
@@ -598,7 +601,31 @@ impl<B: Backend> MediaEngine<B> {
                 }
             }
         }
+        self.announce_share();
         self.events.pop_front()
+    }
+
+    /// Tells the Room when the Source closed, was minimised or restored,
+    /// or was resized: the pipeline notices these on its own threads.
+    fn announce_share(&mut self) {
+        let Some(handle) = self.share() else { return };
+        let state = handle.state();
+        let Some(old) = self.announced else { return };
+        if state.state != ShareStatus::Ended
+            && (state.state, state.width, state.height) != (old.state, old.width, old.height)
+        {
+            self.announced = Some(state);
+            self.events.push_back(MediaEvent::ShareState(state));
+        }
+    }
+
+    /// The local Share's capture, when it runs on the caller's thread.
+    /// Scripts a fake Source in the simulation.
+    pub fn capture_mut(&mut self) -> Option<&mut B::Capture> {
+        match &mut self.share {
+            Some(Own::Stepped(share)) => Some(share.capture_mut()),
+            _ => None,
+        }
     }
 
     /// The local Share, if one is running.
@@ -659,6 +686,7 @@ impl<B: Backend> MediaEngine<B> {
             self.start_audio(share_id, settings, &share.handle());
         }
         let state = share.handle().state();
+        self.announced = Some(state);
         self.events.push_back(MediaEvent::ShareState(state));
         self.events.push_back(MediaEvent::ShareSource {
             share_id,
@@ -723,6 +751,7 @@ impl<B: Backend> MediaEngine<B> {
             threads.stop();
         }
         let state = handle.state();
+        self.announced = Some(state);
         self.live = Some((settings, source.clone()));
         self.events.push_back(MediaEvent::ShareState(state));
         self.events.push_back(MediaEvent::ShareSource {
@@ -751,6 +780,7 @@ impl<B: Backend> MediaEngine<B> {
         self.rate = None;
         self.live = None;
         self.layers = None;
+        self.announced = None;
         self.set_hint(SharerHint::default());
         let mut state = handle.state();
         state.state = ShareStatus::Ended;
