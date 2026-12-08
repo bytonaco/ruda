@@ -13,7 +13,7 @@ use crate::{
 };
 use ruda_proto::CloseCode;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -52,6 +52,10 @@ struct Net {
     down: BTreeMap<(PeerId, PeerId), Duration>,
     conns: Vec<Conn>,
     next_frame: u64,
+    /// Home Relays set by `set_home_relay`, by endpoint.
+    home: BTreeMap<PeerId, String>,
+    /// Endpoints whose own Relay is unreachable.
+    relay_down: BTreeSet<PeerId>,
 }
 
 struct Queued {
@@ -213,6 +217,8 @@ impl MemNetwork {
             down: BTreeMap::new(),
             conns: Vec::new(),
             next_frame: 0,
+            home: BTreeMap::new(),
+            relay_down: BTreeSet::new(),
         })))
     }
 
@@ -246,6 +252,21 @@ impl MemNetwork {
     pub fn relay_url_of(id: PeerId) -> String {
         let hex: String = id.0[..4].iter().map(|b| format!("{b:02x}")).collect();
         format!("mem://relay/{hex}")
+    }
+
+    /// Re-homes `id` to another Relay, as iroh does when its Relay changes.
+    pub fn set_home_relay(&self, id: PeerId, url: &str) {
+        self.0.borrow_mut().home.insert(id, url.to_string());
+    }
+
+    /// Marks `id`'s own Relay as unreachable, or reachable again.
+    pub fn set_relay_unreachable(&self, id: PeerId, down: bool) {
+        let mut net = self.0.borrow_mut();
+        if down {
+            net.relay_down.insert(id);
+        } else {
+            net.relay_down.remove(&id);
+        }
     }
 
     /// Joins the network as `id`.
@@ -293,7 +314,14 @@ impl Transport for MemEndpoint {
     }
 
     fn relay_url(&self) -> String {
-        MemNetwork::relay_url_of(self.id)
+        match self.net.0.borrow().home.get(&self.id) {
+            Some(url) => url.clone(),
+            None => MemNetwork::relay_url_of(self.id),
+        }
+    }
+
+    fn relay_unreachable(&self) -> bool {
+        self.net.0.borrow().relay_down.contains(&self.id)
     }
 
     fn connect(&mut self, to: PeerId, _relay_url: &str) -> Result<MemConnection, Error> {

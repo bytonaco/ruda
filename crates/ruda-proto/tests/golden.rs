@@ -140,6 +140,13 @@ fn control_vectors() -> Vec<(&'static str, ControlMessage, &'static str)> {
             },
             "05820a820701",
         ),
+        (
+            "relay_changed",
+            ControlMessage::RelayChanged {
+                url: "https://r.example".into(),
+            },
+            "15820c817168747470733a2f2f722e6578616d706c65",
+        ),
     ]
 }
 
@@ -184,6 +191,7 @@ fn control_message_indices_are_frozen() {
             ("incompatible", 8),
             ("profile", 9),
             ("delivery", 10),
+            ("relay_changed", 12),
         ]
     );
 }

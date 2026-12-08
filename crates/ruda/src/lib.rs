@@ -6,6 +6,7 @@ pub mod fingerprint;
 pub mod i18n;
 pub mod link;
 pub mod logging;
+pub mod network;
 pub mod peers;
 pub mod profile;
 pub mod session;
