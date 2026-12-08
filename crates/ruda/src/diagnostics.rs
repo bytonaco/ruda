@@ -102,6 +102,9 @@ impl Report {
             match &room.share_error {
                 Some(ShareProblem::NoHardware) => out.push_str("Share error: no hardware video\n"),
                 Some(ShareProblem::Failed(e)) => out.push_str(&format!("Share error: {e}\n")),
+                Some(ShareProblem::EncoderFailed(e)) => {
+                    out.push_str(&format!("Video encoder failed: {e}\n"))
+                }
                 None => {}
             }
         }

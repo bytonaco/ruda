@@ -10,7 +10,8 @@ mod d3d;
 mod picking;
 
 pub use d3d::{
-    Converter, CpuImage, Device, Direction, Readback, Texture, render_device, set_render_device,
+    Converter, CpuImage, Device, Direction, Readback, Texture, is_device_lost, render_device,
+    set_render_device,
 };
 pub use picking::{Thumbnail, list_sources, thumbnail};
 
@@ -220,6 +221,7 @@ pub struct ScreenCapture {
     size: (u32, u32),
     next_id: u64,
     swept: Instant,
+    device: &'static Device,
 }
 
 // SAFETY: the frame pool is free threaded and the session agile; both
@@ -347,6 +349,7 @@ impl ScreenCapture {
             size: (width, height),
             next_id: 0,
             swept: Instant::now(),
+            device,
         })
     }
 }
@@ -362,6 +365,11 @@ impl Capture for ScreenCapture {
             self.swept = Instant::now();
         }
         let mut latest = lock(&self.latest);
+        // A lost device stops the frame pool without a word: say so.
+        if self.device.is_lost() {
+            let why = latest.error.take().unwrap_or_default();
+            return Err(Error::DeviceLost(why));
+        }
         if let Some(e) = latest.error.take() {
             return Err(Error::Backend(e));
         }

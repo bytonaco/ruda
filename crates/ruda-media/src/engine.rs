@@ -7,10 +7,12 @@
 //! how the deterministic simulation drives it. [`MediaEngine::threaded`]
 //! is the app's: capture, encode and each decode get their own threads.
 
-use crate::share::{Clock, Notify, Share, ShareHandle, ShareThreads};
+use crate::share::{Clock, Factory, Notify, Share, ShareHandle, ShareThreads};
 use crate::viewer::{Outgoing, ReceiverThread, ShareReceiver, ViewerSender, Wake};
 use crate::{Error, ShareSettings, Slot, StallWatch, Tile};
 use crate::{LayerSelector, PathSample, RateController, SharerHint};
+#[cfg(feature = "fake")]
+use ruda_capture::fake::FakeFaults;
 use ruda_capture::{Capture, GpuFrame, Source, SourceKind};
 use ruda_codec::{Decoder, Encoder};
 use ruda_proto::{
@@ -58,12 +60,141 @@ pub trait Backend {
     ) -> Result<Self::Encoder, Error> {
         self.encoder(settings.preset(), size)
     }
+
+    /// Makes a new capture like the one `capture_with` made, for a Share
+    /// to recreate it after a failure. None: the Share fails at once.
+    fn capture_factory(
+        &mut self,
+        settings: &ShareSettings,
+        source: Option<&Source>,
+    ) -> Option<Factory<Self::Capture>> {
+        let _ = (settings, source);
+        None
+    }
+
+    /// Makes a new encoder like the one `encoder_with` made, see
+    /// [`capture_factory`](Self::capture_factory).
+    fn encoder_factory(
+        &mut self,
+        settings: &ShareSettings,
+        size: (u32, u32),
+    ) -> Option<Factory<Self::Encoder>> {
+        let _ = (settings, size);
+        None
+    }
+
+    /// Makes a new decoder, for a watched Share to recreate its own after
+    /// an error. None: the first error asks for an IDR and nothing more.
+    fn decoder_factory(&mut self) -> Option<Factory<Self::Decoder>> {
+        None
+    }
 }
 
 /// Fake capture and codecs: frames without pixels.
 #[cfg(feature = "fake")]
 #[derive(Default)]
 pub struct FakeBackend;
+
+/// [`FakeBackend`] whose capture and codecs fail as a [`FakeFaults`]
+/// script says, and which recreates them after a failure.
+#[cfg(feature = "fake")]
+#[derive(Clone, Default)]
+pub struct ScriptedBackend {
+    faults: FakeFaults,
+}
+
+#[cfg(feature = "fake")]
+impl ScriptedBackend {
+    pub fn new(faults: FakeFaults) -> Self {
+        ScriptedBackend { faults }
+    }
+}
+
+#[cfg(feature = "fake")]
+impl Backend for ScriptedBackend {
+    type Capture = ruda_capture::fake::FakeCapture;
+    type Encoder = ruda_codec::fake::FakeEncoder;
+    type Decoder = ruda_codec::fake::FakeDecoder;
+
+    fn capture(&mut self, preset: Preset) -> Result<Self::Capture, Error> {
+        Ok(ruda_capture::fake::FakeCapture::with_faults(
+            crate::preset_fps(preset),
+            self.faults.clone(),
+        ))
+    }
+
+    /// Frames are padded to the preset's bitrate, so links feel it.
+    fn encoder(&mut self, preset: Preset, size: (u32, u32)) -> Result<Self::Encoder, Error> {
+        Ok(ruda_codec::fake::FakeEncoder::with_faults(
+            Some(crate::encode_config(preset, size)),
+            self.faults.clone(),
+        ))
+    }
+
+    fn decoder(&mut self) -> Result<Self::Decoder, Error> {
+        Ok(ruda_codec::fake::FakeDecoder::with_faults(
+            self.faults.clone(),
+        ))
+    }
+
+    fn capture_with(&mut self, settings: &ShareSettings) -> Result<Self::Capture, Error> {
+        Ok(ruda_capture::fake::FakeCapture::with_faults(
+            settings.fps,
+            self.faults.clone(),
+        ))
+    }
+
+    fn encoder_with(
+        &mut self,
+        settings: &ShareSettings,
+        size: (u32, u32),
+    ) -> Result<Self::Encoder, Error> {
+        Ok(ruda_codec::fake::FakeEncoder::with_faults(
+            Some(settings.encode_config(size)),
+            self.faults.clone(),
+        ))
+    }
+
+    fn capture_source(
+        &mut self,
+        settings: &ShareSettings,
+        source: Option<&Source>,
+    ) -> Result<Self::Capture, Error> {
+        Ok(match source {
+            Some(source) => ruda_capture::fake::FakeCapture::of_with_faults(
+                source,
+                settings.fps,
+                self.faults.clone(),
+            ),
+            None => self.capture_with(settings)?,
+        })
+    }
+
+    fn capture_factory(
+        &mut self,
+        settings: &ShareSettings,
+        source: Option<&Source>,
+    ) -> Option<Factory<Self::Capture>> {
+        let (mut backend, settings, source) = (self.clone(), *settings, source.cloned());
+        Some(Box::new(move || {
+            backend.capture_source(&settings, source.as_ref())
+        }))
+    }
+
+    fn encoder_factory(
+        &mut self,
+        settings: &ShareSettings,
+        size: (u32, u32),
+    ) -> Option<Factory<Self::Encoder>> {
+        let (mut backend, settings) = (self.clone(), *settings);
+        Some(Box::new(move || backend.encoder_with(&settings, size)))
+    }
+
+    fn decoder_factory(&mut self) -> Option<Factory<Self::Decoder>> {
+        let mut backend = self.clone();
+        Some(Box::new(move || backend.decoder()))
+    }
+}
 
 #[cfg(feature = "fake")]
 impl Backend for FakeBackend {
@@ -72,24 +203,19 @@ impl Backend for FakeBackend {
     type Decoder = ruda_codec::fake::FakeDecoder;
 
     fn capture(&mut self, preset: Preset) -> Result<Self::Capture, Error> {
-        Ok(ruda_capture::fake::FakeCapture::new(crate::preset_fps(
-            preset,
-        )))
+        ScriptedBackend::default().capture(preset)
     }
 
-    /// Frames are padded to the preset's bitrate, so links feel it.
     fn encoder(&mut self, preset: Preset, size: (u32, u32)) -> Result<Self::Encoder, Error> {
-        Ok(ruda_codec::fake::FakeEncoder::new(crate::encode_config(
-            preset, size,
-        )))
+        ScriptedBackend::default().encoder(preset, size)
     }
 
     fn decoder(&mut self) -> Result<Self::Decoder, Error> {
-        Ok(Default::default())
+        ScriptedBackend::default().decoder()
     }
 
     fn capture_with(&mut self, settings: &ShareSettings) -> Result<Self::Capture, Error> {
-        Ok(ruda_capture::fake::FakeCapture::new(settings.fps))
+        ScriptedBackend::default().capture_with(settings)
     }
 
     fn encoder_with(
@@ -97,9 +223,7 @@ impl Backend for FakeBackend {
         settings: &ShareSettings,
         size: (u32, u32),
     ) -> Result<Self::Encoder, Error> {
-        Ok(ruda_codec::fake::FakeEncoder::new(
-            settings.encode_config(size),
-        ))
+        ScriptedBackend::default().encoder_with(settings, size)
     }
 
     fn capture_source(
@@ -225,6 +349,10 @@ pub enum MediaEvent {
     },
     /// Advice for the Sharer changed. Media never changes the preset.
     SharerHint(SharerHint),
+    /// The local Share stopped by itself: its encoder (or the GPU) kept
+    /// failing past the recovery budget. The Room is told it ended in a
+    /// `ShareState` event too.
+    ShareFailed { share_id: ShareId, reason: String },
 }
 
 /// Probe frame ids: apart from every id the encoder gives out.
@@ -263,6 +391,13 @@ impl<D: Decoder> Decode<D> {
         match self {
             Decode::Inline(r) => r.decode_errors(),
             Decode::Thread(t) => t.decode_errors(),
+        }
+    }
+
+    fn failed(&self) -> bool {
+        match self {
+            Decode::Inline(r) => r.failed(),
+            Decode::Thread(t) => t.failed(),
         }
     }
 }
@@ -341,6 +476,14 @@ impl<B: Backend> MediaEngine<B> {
     }
 
     pub fn poll_event(&mut self) -> Option<MediaEvent> {
+        if let Some(handle) = self.share()
+            && let Some(reason) = handle.failure()
+        {
+            let share_id = handle.state().share_id;
+            self.stop_share(share_id);
+            self.events
+                .push_back(MediaEvent::ShareFailed { share_id, reason });
+        }
         for (share_id, decode) in &self.receivers {
             if let Decode::Thread(t) = decode
                 && let Some(reason) = t.poll_keyframe_needed()
@@ -397,7 +540,14 @@ impl<B: Backend> MediaEngine<B> {
             app: None,
             size: capture.size(),
         });
-        let share = Share::with_settings(share_id, settings, capture, encoder);
+        let (capture_factory, encoder_factory) = (
+            self.backend.capture_factory(settings, source),
+            self.backend.encoder_factory(settings, capture.size()),
+        );
+        let mut share = Share::with_settings(share_id, settings, capture, encoder);
+        if let (Some(capture), Some(encoder)) = (capture_factory, encoder_factory) {
+            share = share.with_recovery(capture, encoder);
+        }
         self.rate = Some(RateController::for_settings(settings));
         self.layers = Some(LayerSelector::for_settings(settings));
         let state = share.handle().state();
@@ -438,7 +588,14 @@ impl<B: Backend> MediaEngine<B> {
         let capture = self.backend.capture_source(&settings, Some(source))?;
         let encoder = self.backend.encoder_with(&settings, capture.size())?;
         let generation = old.state().generation + 1;
-        let share = Share::with_settings(share_id, &settings, capture, encoder);
+        let (capture_factory, encoder_factory) = (
+            self.backend.capture_factory(&settings, Some(source)),
+            self.backend.encoder_factory(&settings, capture.size()),
+        );
+        let mut share = Share::with_settings(share_id, &settings, capture, encoder);
+        if let (Some(capture), Some(encoder)) = (capture_factory, encoder_factory) {
+            share = share.with_recovery(capture, encoder);
+        }
         let handle = share.handle();
         handle.set_generation(generation);
         handle.set_bitrate(old.bitrate());
@@ -681,15 +838,61 @@ impl<B: Backend> MediaEngine<B> {
     /// Starts the one decode of a subscribed Share.
     pub fn watch(&mut self, share_id: ShareId) -> Result<(), Error> {
         if !self.receivers.contains_key(&share_id) {
-            let receiver = ShareReceiver::new(share_id, self.backend.decoder()?);
-            let decode = match &self.threads {
-                None => Decode::Inline(receiver),
-                Some(threads) => Decode::Thread(receiver.spawn(threads.wake.clone())),
-            };
+            let decode = self.new_decode(share_id)?;
             self.receivers.insert(share_id, decode);
             self.reports.insert(share_id, Report::default());
         }
         Ok(())
+    }
+
+    fn new_decode(&mut self, share_id: ShareId) -> Result<Decode<B::Decoder>, Error> {
+        let mut receiver = ShareReceiver::new(share_id, self.backend.decoder()?);
+        if let Some(factory) = self.backend.decoder_factory() {
+            receiver = receiver.with_recovery(factory);
+        }
+        Ok(match &self.threads {
+            None => Decode::Inline(receiver),
+            Some(threads) => Decode::Thread(receiver.spawn(threads.wake.clone())),
+        })
+    }
+
+    /// The decode of a watched Share gave out past its recovery budget:
+    /// its tile shows "Can't play this Share · Retry". Other Shares are
+    /// unaffected.
+    pub fn decode_failed(&self, share_id: ShareId) -> bool {
+        self.receivers.get(&share_id).is_some_and(Decode::failed)
+    }
+
+    /// Starts a watched Share's decode over with a fresh decoder and
+    /// recovery budget, and asks its Sharer for an IDR: the tile's
+    /// Retry, and what a lost GPU device does to every Share watched.
+    pub fn retry(&mut self, share_id: ShareId) -> Result<(), Error> {
+        if !self.receivers.contains_key(&share_id) {
+            return Ok(());
+        }
+        let decode = self.new_decode(share_id)?;
+        if let Some(old) = self.receivers.insert(share_id, decode) {
+            self.past_wait = self.past_wait.max(old.display().stats().max_wait);
+        }
+        self.events.push_back(MediaEvent::KeyframeNeeded {
+            share_id,
+            reason: KeyframeReason::DecoderReset,
+        });
+        Ok(())
+    }
+
+    /// The graphics device was lost and replaced: the local Share's
+    /// capture and encoder and every decoder are recreated on the new one
+    /// and every watched Share is resubscribed with an IDR. A decode that
+    /// cannot start again is left failed, for its tile's Retry.
+    pub fn device_lost(&mut self) {
+        if let Some(handle) = self.share() {
+            handle.device_lost();
+        }
+        let watched: Vec<_> = self.receivers.keys().copied().collect();
+        for share_id in watched {
+            let _ = self.retry(share_id);
+        }
     }
 
     pub fn unwatch(&mut self, share_id: ShareId) {

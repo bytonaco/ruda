@@ -173,6 +173,8 @@ pub struct Tile {
     pub stall: ruda_media::Tile,
     /// How much of the Share our path gets.
     pub delivery: Delivery,
+    /// The decoder gave out: "Can't play this Share · Retry".
+    pub failed: bool,
 }
 
 /// `m:ss` left, rounded up so it reads 0:00 only once time is up.
@@ -694,6 +696,7 @@ impl RudaApp {
             error: room.share_error.as_ref().map(|e| match e {
                 ShareProblem::NoHardware => fl!("share-no-hardware"),
                 ShareProblem::Failed(error) => fl!("share-failed", error = error.as_str()),
+                ShareProblem::EncoderFailed(_) => fl!("share-encoder-failed"),
             }),
         })
     }
@@ -712,6 +715,7 @@ impl RudaApp {
                 has_frame: video.frame(s.share_id).is_some(),
                 stall: s.stall,
                 delivery: s.delivery,
+                failed: s.failed,
             })
             .collect()
     }
@@ -1544,12 +1548,14 @@ impl RudaApp {
         let mut elements = tiles.iter().enumerate().map(|(i, t)| {
             let share_id = t.share_id;
             // A stalled tile keeps its last frame: nothing new reaches the slot.
-            let dimmed = t.stall.dimmed();
+            let dimmed = t.stall.dimmed() || t.failed;
             let picture = div()
                 .size_full()
                 .when(dimmed, |d| d.opacity(0.4))
                 .child(share_picture(video.picture(share_id)));
-            let selector = if dimmed {
+            let selector = if t.failed {
+                "tile-cant-play"
+            } else if dimmed {
                 "tile-reconnecting"
             } else {
                 "tile-too-slow"
@@ -1563,6 +1569,16 @@ impl RudaApp {
                     .justify_center()
                     .debug_selector(move || format!("{selector}-{i}"))
                     .child(note)
+                    .when(t.failed, |d| {
+                        d.gap_2().child(
+                            button(("retry-tile", i), fl!("tile-retry"), Kind::Ghost)
+                                .bg(theme::elevated())
+                                .debug_selector(move || format!("retry-tile-{i}"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.send(Intent::RetryWatch(share_id), cx)
+                                })),
+                        )
+                    })
             });
             let badge = tile_badge(t.delivery).map(|badge| {
                 div()
@@ -1853,7 +1869,9 @@ fn share_picture(picture: Option<AnyElement>) -> AnyElement {
 /// "Reconnecting…" over a dimmed tile, else "Connection too slow for this
 /// Share" while its Sharer has paused our path.
 fn tile_note(tile: &Tile) -> Option<String> {
-    if tile.stall.dimmed() {
+    if tile.failed {
+        Some(fl!("tile-cant-play"))
+    } else if tile.stall.dimmed() {
         Some(fl!("tile-reconnecting"))
     } else if tile.delivery == Delivery::Paused {
         Some(fl!("tile-too-slow"))

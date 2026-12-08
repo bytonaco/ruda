@@ -1,7 +1,7 @@
 //! Windows media: Windows.Graphics.Capture of a monitor or window and
 //! Media Foundation hardware H.264, sized by the Quality Preset.
 
-use crate::{Backend, Error, ShareSettings, encode_config};
+use crate::{Backend, Error, Factory, ShareSettings, encode_config};
 use ruda_capture::Source;
 use ruda_capture::windows::ScreenCapture;
 use ruda_codec::windows::{MfDecoder, MfEncoder, hardware_encode_available};
@@ -68,5 +68,31 @@ impl Backend for NativeBackend {
 
     fn decoder(&mut self) -> Result<MfDecoder, Error> {
         Ok(MfDecoder::new()?)
+    }
+
+    fn capture_factory(
+        &mut self,
+        settings: &ShareSettings,
+        source: Option<&Source>,
+    ) -> Option<Factory<Self::Capture>> {
+        let (settings, source) = (*settings, source.cloned());
+        Some(Box::new(move || {
+            NativeBackend.capture_source(&settings, source.as_ref())
+        }))
+    }
+
+    fn encoder_factory(
+        &mut self,
+        settings: &ShareSettings,
+        size: (u32, u32),
+    ) -> Option<Factory<Self::Encoder>> {
+        let settings = *settings;
+        Some(Box::new(move || {
+            NativeBackend.encoder_with(&settings, size)
+        }))
+    }
+
+    fn decoder_factory(&mut self) -> Option<Factory<Self::Decoder>> {
+        Some(Box::new(|| NativeBackend.decoder()))
     }
 }
