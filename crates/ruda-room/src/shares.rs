@@ -140,6 +140,10 @@ pub struct Shares {
     deliveries: BTreeMap<ShareId, Delivery>,
     /// Members whose link is down.
     down: BTreeSet<EndpointId>,
+    /// The local Share that ended last, while no new one runs: told again
+    /// to a Member whose link returns, as it may have missed the end
+    /// (e.g. this Peer went to sleep).
+    ended: Option<ShareState>,
     commands: VecDeque<Command>,
 }
 
@@ -161,6 +165,7 @@ impl Shares {
             watching: BTreeSet::new(),
             deliveries: BTreeMap::new(),
             down: BTreeSet::new(),
+            ended: None,
             commands: VecDeque::new(),
         }
     }
@@ -190,6 +195,7 @@ impl Shares {
         } else {
             Codec::H264
         };
+        self.ended = None;
         self.mine = Some(Mine {
             share_id,
             codec,
@@ -416,6 +422,11 @@ impl Shares {
     fn link_up(&mut self, id: EndpointId) {
         self.down.remove(&id);
         self.send_mine(id);
+        if self.mine.is_none()
+            && let Some(ended) = self.ended
+        {
+            self.send(id, ControlMessage::ShareState(ended));
+        }
         // Reconnect means resubscribe: the Sharer starts us with an IDR.
         if let Some(share_id) = self.remote.get(&id).map(|s| s.share_id)
             && self.watching.contains(&share_id)
@@ -575,6 +586,7 @@ impl Shares {
         }
         if state.state == ShareStatus::Ended {
             self.mine = None;
+            self.ended = Some(state);
         } else {
             mine.state = Some(state);
         }

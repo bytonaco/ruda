@@ -3,6 +3,7 @@
 
 use super::{Kind, RudaApp, button, card, muted, title};
 use crate::fl;
+use crate::permissions;
 use crate::share_dialog::{ShareDialog, Tab, mbps};
 use crate::source_picker::{self, GridItem};
 use crate::state::{Intent, STORE_HEVC_URL, SourceView};
@@ -128,7 +129,19 @@ impl RudaApp {
     }
 
     /// Opens the Share dialog on the live Share's settings, or Balanced.
+    /// Before the first Share where the OS asks for capture permission,
+    /// the primer comes first. Without a Profile folder to remember it in,
+    /// there is no primer.
     pub fn open_share_dialog(&mut self, cx: &mut Context<Self>) {
+        let seen = self
+            .profile_path
+            .as_deref()
+            .is_none_or(permissions::primer_seen);
+        if permissions::primer_due(permissions::os_asks(), seen) {
+            self.primer = true;
+            cx.notify();
+            return;
+        }
         let Some(room) = self.room(cx) else { return };
         let sharing = room.sharing;
         let settings = room.share_settings.unwrap_or_default();
@@ -348,6 +361,59 @@ impl RudaApp {
         }));
     }
 
+    /// The primer's Continue: it is not shown again, and the Share dialog
+    /// opens.
+    pub fn primer_continue(&mut self, cx: &mut Context<Self>) {
+        self.primer = false;
+        if let Some(path) = self.profile_path.as_deref()
+            && let Err(e) = permissions::save_primer_seen(path)
+        {
+            tracing::warn!("could not remember the capture primer: {e}");
+        }
+        self.open_share_dialog(cx);
+    }
+
+    pub(super) fn primer_view(&self, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(gpui::rgba(0x00000099))
+            .child(
+                card()
+                    .w(px(420.))
+                    .gap_3()
+                    .debug_selector(|| "capture-primer".into())
+                    .child(title(fl!("primer-title")))
+                    .child(muted(fl!("primer-body")))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                button(
+                                    "primer-open-settings",
+                                    fl!("share-open-settings"),
+                                    Kind::Ghost,
+                                )
+                                .debug_selector(|| "primer-open-settings".into())
+                                .on_click(|_, _, cx| cx.open_url(permissions::PRIMER_SETTINGS_URL)),
+                            )
+                            .child(
+                                button("primer-continue", fl!("primer-continue"), Kind::Primary)
+                                    .debug_selector(|| "primer-continue".into())
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.primer_continue(cx)),
+                                    ),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     pub fn close_share_dialog(&mut self, cx: &mut Context<Self>) {
         self.dialog = None;
         cx.notify();
@@ -484,6 +550,18 @@ impl RudaApp {
                     ),
             )
             .child(muted(fl!("share-audio-desc")))
+            // macOS denies the audio tap silently: no sound, no error.
+            .when(on && permissions::os_asks(), |d| {
+                d.child(
+                    div()
+                        .id("share-audio-permissions")
+                        .debug_selector(|| "share-audio-permissions".into())
+                        .cursor_pointer()
+                        .text_color(theme::muted())
+                        .child(fl!("share-audio-check-permissions"))
+                        .on_click(|_, _, cx| cx.open_url(permissions::PRIMER_SETTINGS_URL)),
+                )
+            })
             .into_any_element()
     }
 

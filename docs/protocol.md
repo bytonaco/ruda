@@ -49,6 +49,10 @@ and PPS NAL units; the access unit is length-prefixed HEVC NAL units.
 the `ShareState` of the same generation, on start and on every Change Source.
 A Member shows it as the Sharer's Source; the name is cut to 64 graphemes.
 
+When a link comes back, the Sharer sends its live Share's `ShareState`, or,
+with no Share running, the `Ended` `ShareState` of its last Share: the Peer may
+have missed the end while the link was down (e.g. the Sharer's system slept).
+
 Enum members that are indexed too (`HelloKind`, `ShareStatus`, `Codec`,
 `Preset`, `KeyframeReason`, `PauseReason`, `Delivery`, `SourceKind`) follow the
 same rule: an index is never reused or renumbered.

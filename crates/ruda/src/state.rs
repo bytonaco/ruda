@@ -71,6 +71,16 @@ pub enum Intent {
     /// Share only these apps' sound (`None`: all audio but Rudá's). Sent
     /// before Start sharing or Apply; a live Share taps again at once.
     SetAudioApps(Option<BTreeSet<AppKey>>),
+    /// Close the "Share ended" toast.
+    DismissShareEnded,
+    /// The system is about to sleep: the local Share stops and every link
+    /// drops into the normal grace.
+    SystemSleep,
+    /// The system woke after sleeping for `asleep` (wall-clock time). The
+    /// Share stays stopped; a Room Owner asleep past grace ends the Room.
+    SystemWake {
+        asleep: Duration,
+    },
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -242,6 +252,9 @@ pub struct RoomView {
     /// This Peer's Share lost its audio (the loopback failed) and went on
     /// with video: the "Audio stopped" toast, until dismissed.
     pub audio_stopped: bool,
+    /// A Share this Peer watched ended: the "Share ended" toast, until
+    /// dismissed.
+    pub share_ended: bool,
     /// The settings of this Peer's live Share.
     pub share_settings: Option<ShareSettings>,
     /// The apps this Peer's Share audio is limited to; `None` is all audio.
@@ -333,6 +346,10 @@ pub enum ShareProblem {
     Failed(String),
     /// The encoder kept failing: "Video encoder failed · Copy diagnostics".
     EncoderFailed(String),
+    /// Capture permission was taken away mid-Share (or a Windows capture
+    /// stream failed): "Screen recording permission removed · Open
+    /// Settings".
+    CaptureRevoked,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

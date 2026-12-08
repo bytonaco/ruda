@@ -21,11 +21,21 @@ pub enum Error {
     /// removal): capture must be recreated on a new device.
     #[error("graphics device lost: {0}")]
     DeviceLost(String),
+    /// The user took away this app's right to capture the screen (macOS
+    /// Screen Recording access), or a Windows capture stream failed. Final:
+    /// the Share stops, with no retry.
+    #[error("screen capture permission removed: {0}")]
+    Revoked(String),
 }
 
 impl Error {
     pub fn is_device_lost(&self) -> bool {
         matches!(self, Error::DeviceLost(_))
+    }
+
+    /// Capture may not go on: the Share stops and the Sharer is told why.
+    pub fn is_revoked(&self) -> bool {
+        matches!(self, Error::Revoked(_))
     }
 }
 

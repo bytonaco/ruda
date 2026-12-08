@@ -119,6 +119,30 @@ fn encoder_attempts_older_than_ten_seconds_are_forgiven() {
 }
 
 #[test]
+fn a_revoked_capture_stops_the_share_at_once_and_says_why() {
+    let faults = FakeFaults::new();
+    let mut p = Pair::new(&faults);
+    p.run(200 * MS);
+    faults.revoke_capture();
+    p.run(50 * MS);
+    assert!(p.sharer.share().is_none(), "no retry: the Share stops");
+    assert!(p.events.iter().any(|e| matches!(
+        e,
+        MediaEvent::CaptureRevoked { share_id } if *share_id == SHARE
+    )));
+    assert!(
+        !p.events
+            .iter()
+            .any(|e| matches!(e, MediaEvent::ShareFailed { .. })),
+        "not an encoder failure"
+    );
+    assert!(p.events.iter().any(|e| matches!(
+        e,
+        MediaEvent::ShareState(s) if s.state == ShareStatus::Ended
+    )));
+}
+
+#[test]
 fn a_decoder_error_is_recreated_and_asks_for_an_idr() {
     let faults = FakeFaults::new();
     let mut p = Pair::new(&faults);

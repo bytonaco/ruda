@@ -6478,6 +6478,7 @@ dependencies = [
  "unicode-segmentation",
  "velopack",
  "whoami",
+ "windows 0.62.2",
 ]
 
 [[package]]

@@ -430,8 +430,10 @@ impl Capture for ScreenCapture {
             let why = latest.error.take().unwrap_or_default();
             return Err(Error::DeviceLost(why));
         }
+        // Any other capture stream error stops the Share, as a revoked
+        // permission does: Windows gives no finer reason.
         if let Some(e) = latest.error.take() {
-            return Err(Error::Backend(e));
+            return Err(Error::Revoked(e));
         }
         let Some((texture, at)) = latest.frame.take() else {
             return Ok(None);

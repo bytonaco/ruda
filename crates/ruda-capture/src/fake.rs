@@ -16,6 +16,7 @@ struct Script {
     decodes: AtomicU32,
     device: AtomicU64,
     audio: AtomicBool,
+    revoked: AtomicBool,
 }
 
 impl FakeFaults {
@@ -37,6 +38,17 @@ impl FakeFaults {
     /// once. The loopback went away.
     pub fn fail_audio(&self) {
         self.0.audio.store(true, Ordering::SeqCst);
+    }
+
+    /// The user takes away screen capture permission: every capture fails
+    /// with [`Error::Revoked`] from its next poll on.
+    pub fn revoke_capture(&self) {
+        self.0.revoked.store(true, Ordering::SeqCst);
+    }
+
+    /// Whether screen capture permission is scripted as taken away.
+    pub fn capture_revoked(&self) -> bool {
+        self.0.revoked.load(Ordering::SeqCst)
     }
 
     /// Whether audio capture is scripted to fail.
@@ -152,6 +164,9 @@ impl Capture for FakeCapture {
     }
 
     fn poll(&mut self, now: Duration) -> Result<Option<GpuFrame>, Error> {
+        if self.faults.capture_revoked() {
+            return Err(Error::Revoked("fake capture permission removed".into()));
+        }
         if self.faults.is_lost(self.device) {
             return Err(Error::DeviceLost("fake device lost".into()));
         }

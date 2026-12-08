@@ -41,6 +41,8 @@ tracing-appender = "0.2"
 image = { version = "0.25", default-features = false }
 # Rudá's window handles, to keep them out of screen capture.
 raw-window-handle = "0.6"
+# Power requests and suspend/resume notices (`power`).
+windows.workspace = true
 
 # GPUI's D3D11 device, lent to decode for zero-copy drawing (ADR 0002).
 # Needs the patched GPUI; see `ui::video`.

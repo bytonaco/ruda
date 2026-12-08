@@ -209,7 +209,13 @@ impl From<Frame> for GpuFrame {
 struct Latest {
     frame: Option<(PixelBuffer, Instant)>,
     error: Option<String>,
+    /// The stream stopped because Screen Recording access was taken away.
+    revoked: bool,
 }
+
+/// `SCStreamErrorUserDeclined`: the stream stopped because the user took
+/// away Screen Recording access (TCC) while it ran.
+const SC_STREAM_ERROR_USER_DECLINED: isize = -3801;
 
 type Shared = Arc<Mutex<Latest>>;
 
@@ -260,7 +266,10 @@ define_class!(
                 error.localizedDescription().to_string()
             })
             .unwrap_or_else(|e| e.to_string());
-            lock(latest).error = Some(message);
+            let revoked = error.code() == SC_STREAM_ERROR_USER_DECLINED;
+            let mut latest = lock(latest);
+            latest.error = Some(message);
+            latest.revoked |= revoked;
         }
     }
 );
@@ -473,6 +482,9 @@ impl Capture for ScreenCapture {
     fn poll(&mut self, now: Duration) -> Result<Option<GpuFrame>, Error> {
         let mut latest = lock(&self.latest);
         if let Some(e) = latest.error.take() {
+            if latest.revoked {
+                return Err(Error::Revoked(e));
+            }
             return Err(Error::Backend(e));
         }
         let Some((buffer, at)) = latest.frame.take() else {

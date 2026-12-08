@@ -9,6 +9,8 @@ pub mod link;
 pub mod logging;
 pub mod network;
 pub mod peers;
+pub mod permissions;
+pub mod power;
 pub mod profile;
 pub mod session;
 pub mod share_dialog;
