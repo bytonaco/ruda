@@ -149,3 +149,20 @@ fn decodes_a_macos_share() {
         assert!(got.abs_diff(luma) < 12, "luma {got}, want {luma}");
     }
 }
+
+#[test]
+#[ignore = "hw: probes HEVC hardware"]
+fn hevc_probe_reports_what_a_session_can_do() {
+    use ruda_codec::Kind;
+    use ruda_codec::windows::{hardware_encode_available_for, hevc_decode_probe};
+    let probe = hevc_decode_probe();
+    eprintln!("HEVC decode: {probe:?}");
+    // Eligibility is all of its parts, and the decoder opens exactly then.
+    assert_eq!(
+        probe.eligible(),
+        probe.gpu_profile && probe.mft && probe.mft_on_device
+    );
+    assert_eq!(MfDecoder::with_kind(Kind::Hevc).is_ok(), probe.eligible());
+    let encode = hardware_encode_available_for(Kind::Hevc);
+    assert_eq!(MfEncoder::with_kind(BALANCED, Kind::Hevc).is_ok(), encode);
+}

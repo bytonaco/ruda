@@ -1,4 +1,4 @@
-//! Media Foundation hardware H.264 on the shared D3D11 device.
+//! Media Foundation hardware H.264 and HEVC on the shared D3D11 device.
 //!
 //! The encoder is the GPU vendor's hardware MFT (async), fed NV12
 //! textures zero-copy, in low-latency mode with an infinite GOP and two
@@ -11,8 +11,8 @@
 //! with no hardware path they fail with [`Error::NoHardware`].
 #![allow(non_upper_case_globals)]
 
-use crate::annexb::{Packetizer, unpack};
-use crate::avcc::ParameterSets;
+use crate::annexb::{Packed, Packetizer, unpack};
+use crate::{Kind, hevc};
 use crate::present::{Present, must_move, present};
 use crate::{Decoder, EncodeConfig, EncodedFrame, Encoder, Error, GpuFrame};
 use ruda_capture::windows::{Device, Frame, Readback, Texture, com_init, render_device};
@@ -22,6 +22,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_DECODER, D3D11_BIND_SHADER_RESOURCE, D3D11_DECODER_PROFILE_H264_VLD_NOFGT,
+    D3D11_DECODER_PROFILE_HEVC_VLD_MAIN,
     D3D11_TEXTURE2D_DESC, ID3D11Texture2D, ID3D11VideoDevice,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
@@ -79,7 +80,115 @@ pub fn hardware_decode_available() -> bool {
 
 /// Whether a hardware H.264 encoder MFT is installed.
 pub fn hardware_encode_available() -> bool {
-    startup().is_ok() && !hardware_encoders().is_empty()
+    hardware_encode_available_for(Kind::H264)
+}
+
+/// Whether a hardware encoder MFT of `kind` is installed.
+pub fn hardware_encode_available_for(kind: Kind) -> bool {
+    startup().is_ok() && !hardware_encoders(kind).is_empty()
+}
+
+fn subtype(kind: Kind) -> GUID {
+    match kind {
+        Kind::H264 => MFVideoFormat_H264,
+        Kind::Hevc => MFVideoFormat_HEVC,
+    }
+}
+
+/// What this machine offers for HEVC decode, probed once at launch: the
+/// eligibility rule of decision #28. Main 8-bit only; Rudá ships no
+/// decoder of its own.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HevcDecode {
+    /// The shared adapter lists `HEVC_VLD_MAIN` and decodes NV12 with it.
+    pub gpu_profile: bool,
+    /// A hardware HEVC to NV12 decoder MFT is installed (the Store
+    /// "HEVC Video Extensions").
+    pub mft: bool,
+    /// That MFT is D3D11 aware and takes the shared device manager.
+    pub mft_on_device: bool,
+}
+
+impl HevcDecode {
+    /// All of it holds: the Member counts as "HW-decodes HEVC".
+    pub fn eligible(&self) -> bool {
+        self.gpu_profile && self.mft && self.mft_on_device
+    }
+
+    /// The GPU could, but the extension is missing: the UI links the Store
+    /// listing (`9NMZLZ57R3T7`).
+    pub fn needs_extension(&self) -> bool {
+        self.gpu_profile && !self.mft
+    }
+}
+
+/// The hardware HEVC to NV12 decoder MFTs, best first.
+fn hevc_decoders() -> Vec<Mft> {
+    let input = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: MFVideoFormat_HEVC,
+    };
+    let output = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: MFVideoFormat_NV12,
+    };
+    enumerate(
+        MFT_CATEGORY_VIDEO_DECODER,
+        MFT_ENUM_FLAG_SYNCMFT
+            | MFT_ENUM_FLAG_ASYNCMFT
+            | MFT_ENUM_FLAG_HARDWARE
+            | MFT_ENUM_FLAG_SORTANDFILTER,
+        Some(&input),
+        Some(&output),
+    )
+}
+
+/// Runs the HEVC decode eligibility checks on the shared adapter (GPUI's).
+pub fn hevc_decode_probe() -> HevcDecode {
+    let Ok(device) = device() else {
+        return HevcDecode::default();
+    };
+    let gpu_profile = device
+        .device
+        .cast::<ID3D11VideoDevice>()
+        .is_ok_and(|video| {
+            // SAFETY: plain queries on a valid video device.
+            unsafe {
+                (0..video.GetVideoDecoderProfileCount()).any(|i| {
+                    video
+                        .GetVideoDecoderProfile(i)
+                        .is_ok_and(|p| p == D3D11_DECODER_PROFILE_HEVC_VLD_MAIN)
+                }) && video
+                    .CheckVideoDecoderFormat(&D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, DXGI_FORMAT_NV12)
+                    .is_ok_and(|ok| ok.as_bool())
+            }
+        });
+    let decoders = hevc_decoders();
+    let mft_on_device = decoders.first().is_some_and(|mft| {
+        // SAFETY: plain MFT setup, dropped at the end of the probe.
+        unsafe {
+            let Ok(transform) = mft.activate.ActivateObject::<IMFTransform>() else {
+                return false;
+            };
+            let aware = transform
+                .GetAttributes()
+                .is_ok_and(|a| a.GetUINT32(&MF_SA_D3D11_AWARE).unwrap_or(0) != 0);
+            let accepted = device_manager(device).is_ok_and(|manager| {
+                transform
+                    .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)
+                    .is_ok()
+            });
+            if let Ok(shutdown) = transform.cast::<IMFShutdown>() {
+                let _ = shutdown.Shutdown();
+            }
+            aware && accepted
+        }
+    });
+    HevcDecode {
+        gpu_profile,
+        mft: !decoders.is_empty(),
+        mft_on_device,
+    }
 }
 
 struct Mft {
@@ -87,15 +196,15 @@ struct Mft {
     vendor_id: Option<u32>,
 }
 
-/// Hardware NV12 to H.264 encoders, best first.
-fn hardware_encoders() -> Vec<Mft> {
+/// Hardware NV12 to `kind` encoders, best first.
+fn hardware_encoders(kind: Kind) -> Vec<Mft> {
     let input = MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
         guidSubtype: MFVideoFormat_NV12,
     };
     let output = MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
-        guidSubtype: MFVideoFormat_H264,
+        guidSubtype: subtype(kind),
     };
     enumerate(
         MFT_CATEGORY_VIDEO_ENCODER,
@@ -253,7 +362,36 @@ struct Meta {
     capture_ts_us: u64,
 }
 
-/// Hardware H.264 encoder MFT in low-latency mode.
+/// The wire packer of the encoder's codec.
+enum Packer {
+    H264(Packetizer),
+    Hevc(hevc::Packetizer),
+}
+
+impl Packer {
+    fn new(kind: Kind) -> Self {
+        match kind {
+            Kind::H264 => Packer::H264(Packetizer::default()),
+            Kind::Hevc => Packer::Hevc(hevc::Packetizer::default()),
+        }
+    }
+
+    fn set_sequence_header(&mut self, annexb: &[u8]) {
+        match self {
+            Packer::H264(p) => p.set_sequence_header(annexb),
+            Packer::Hevc(p) => p.set_sequence_header(annexb),
+        }
+    }
+
+    fn pack(&mut self, annexb: &[u8]) -> Result<Packed, Error> {
+        match self {
+            Packer::H264(p) => p.pack(annexb),
+            Packer::Hevc(p) => p.pack(annexb),
+        }
+    }
+}
+
+/// Hardware H.264 or HEVC encoder MFT in low-latency mode.
 pub struct MfEncoder {
     mft: IMFTransform,
     api: ICodecAPI,
@@ -263,7 +401,7 @@ pub struct MfEncoder {
     credits: u32,
     pending: VecDeque<Meta>,
     last_pts: i64,
-    packetizer: Packetizer,
+    packetizer: Packer,
     config: EncodeConfig,
     /// 2 if the MFT took the temporal layer count, else 1.
     layers: u8,
@@ -277,8 +415,13 @@ impl MfEncoder {
     /// Opens the adapter's hardware encoder; [`Error::NoHardware`] if
     /// there is none.
     pub fn new(config: EncodeConfig) -> Result<Self, Error> {
+        Self::with_kind(config, Kind::H264)
+    }
+
+    /// Opens the adapter's hardware encoder of `kind`.
+    pub fn with_kind(config: EncodeConfig, kind: Kind) -> Result<Self, Error> {
         let device = device()?;
-        let encoders = hardware_encoders();
+        let encoders = hardware_encoders(kind);
         // The MFT of the adapter that holds the textures, else the first.
         let mft = encoders
             .iter()
@@ -332,12 +475,16 @@ impl MfEncoder {
             } else {
                 1
             };
-            let output = video_type(&MFVideoFormat_H264, &config).map_err(fail("output type"))?;
+            let output = video_type(&subtype(kind), &config).map_err(fail("output type"))?;
             output
                 .SetUINT32(&MF_MT_AVG_BITRATE, config.bitrate_bps)
                 .map_err(fail("output type"))?;
+            let profile = match kind {
+                Kind::H264 => eAVEncH264VProfile_High.0,
+                Kind::Hevc => eAVEncH265VProfile_Main_420_8.0,
+            };
             output
-                .SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)
+                .SetUINT32(&MF_MT_MPEG2_PROFILE, profile as u32)
                 .map_err(fail("output type"))?;
             transform
                 .SetOutputType(0, &output, 0)
@@ -356,7 +503,7 @@ impl MfEncoder {
                 credits: 0,
                 pending: VecDeque::new(),
                 last_pts: -1,
-                packetizer: Packetizer::default(),
+                packetizer: Packer::new(kind),
                 config,
                 layers,
             };
@@ -602,15 +749,17 @@ unsafe impl Send for Keep {}
 // SAFETY: as above.
 unsafe impl Sync for Keep {}
 
-/// Microsoft's H.264 decoder MFT on DXVA, to NV12 textures on the UI's
-/// device, else the shared one. It starts on the first keyframe and
-/// restarts when the SPS/PPS change or the UI replaces its device.
+/// An H.264 decoder MFT on DXVA, or the installed HEVC one, to NV12
+/// textures on the UI's device, else the shared one. It starts on the
+/// first keyframe and restarts when the parameter sets change or the UI
+/// replaces its device.
 pub struct MfDecoder {
+    kind: Kind,
     mft: Option<IMFTransform>,
     _manager: Option<IMFDXGIDeviceManager>,
     /// The device decoding now, and whether it is the UI's.
     device: Option<(Device, bool)>,
-    params: Option<ParameterSets>,
+    params: Option<Vec<Vec<u8>>>,
     /// The picture size of the current output type.
     size: (u32, u32),
     /// Rising input sample times.
@@ -625,10 +774,21 @@ impl MfDecoder {
     /// A decoder; [`Error::NoHardware`] if this device has no hardware
     /// H.264 decode.
     pub fn new() -> Result<Self, Error> {
-        if !hardware_decode_available() {
+        Self::with_kind(Kind::H264)
+    }
+
+    /// A decoder of `kind`; [`Error::NoHardware`] without a hardware path
+    /// (for HEVC, the full eligibility of [`hevc_decode_probe`]).
+    pub fn with_kind(kind: Kind) -> Result<Self, Error> {
+        let capable = match kind {
+            Kind::H264 => hardware_decode_available(),
+            Kind::Hevc => hevc_decode_probe().eligible(),
+        };
+        if !capable {
             return Err(Error::NoHardware);
         }
         Ok(MfDecoder {
+            kind,
             mft: None,
             _manager: None,
             device: None,
@@ -639,7 +799,7 @@ impl MfDecoder {
         })
     }
 
-    fn open(&mut self, params: ParameterSets) -> Result<(), Error> {
+    fn open(&mut self, params: Vec<Vec<u8>>) -> Result<(), Error> {
         self.mft = None;
         self.params = None;
         self.device = None;
@@ -649,14 +809,17 @@ impl MfDecoder {
         };
         let input = MFT_REGISTER_TYPE_INFO {
             guidMajorType: MFMediaType_Video,
-            guidSubtype: MFVideoFormat_H264,
+            guidSubtype: subtype(self.kind),
         };
-        let decoders = enumerate(
-            MFT_CATEGORY_VIDEO_DECODER,
-            MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-            Some(&input),
-            None,
-        );
+        let decoders = match self.kind {
+            Kind::H264 => enumerate(
+                MFT_CATEGORY_VIDEO_DECODER,
+                MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+                Some(&input),
+                None,
+            ),
+            Kind::Hevc => hevc_decoders(),
+        };
         let fail = |what: &'static str| move |e| backend(what, e);
         // SAFETY: plain MFT setup; every object is owned by the decoder.
         unsafe {
@@ -694,7 +857,7 @@ impl MfDecoder {
                 fps: 60,
                 bitrate_bps: 0,
             };
-            let t = video_type(&MFVideoFormat_H264, &config).map_err(fail("input type"))?;
+            let t = video_type(&subtype(self.kind), &config).map_err(fail("input type"))?;
             mft.SetInputType(0, &t, 0).map_err(fail("SetInputType"))?;
             let _ = self.set_output(&mft);
             let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
@@ -785,7 +948,23 @@ impl MfDecoder {
 
 impl Decoder for MfDecoder {
     fn decode(&mut self, data: &[u8]) -> Result<GpuFrame, Error> {
-        let unpacked = unpack(data)?;
+        let (params, annexb) = match self.kind {
+            Kind::H264 => {
+                let u = unpack(data)?;
+                (
+                    u.params.map(|p| p.sps.into_iter().chain(p.pps).collect()),
+                    u.annexb,
+                )
+            }
+            Kind::Hevc => {
+                let u = hevc::unpack(data)?;
+                (
+                    u.params
+                        .map(|p| p.vps.into_iter().chain(p.sps).chain(p.pps).collect()),
+                    u.annexb,
+                )
+            }
+        };
         // The UI replaced its device (or lent one late): start over on it
         // at the next keyframe.
         if let Some((device, _)) = &self.device
@@ -796,7 +975,7 @@ impl Decoder for MfDecoder {
             self.device = None;
             self.params = None;
         }
-        if let Some(params) = unpacked.params
+        if let Some(params) = params
             && self.params.as_ref() != Some(&params)
         {
             self.open(params)?;
@@ -806,11 +985,11 @@ impl Decoder for MfDecoder {
         // released once MF has taken it.
         unsafe {
             let fail = |what: &'static str| move |e| backend(what, e);
-            let len = unpacked.annexb.len() as u32;
+            let len = annexb.len() as u32;
             let buffer = MFCreateMemoryBuffer(len).map_err(fail("MFCreateMemoryBuffer"))?;
             let mut ptr = std::ptr::null_mut();
             buffer.Lock(&mut ptr, None, None).map_err(fail("Lock"))?;
-            std::ptr::copy_nonoverlapping(unpacked.annexb.as_ptr(), ptr, unpacked.annexb.len());
+            std::ptr::copy_nonoverlapping(annexb.as_ptr(), ptr, annexb.len());
             buffer.Unlock().map_err(fail("Unlock"))?;
             buffer
                 .SetCurrentLength(len)
