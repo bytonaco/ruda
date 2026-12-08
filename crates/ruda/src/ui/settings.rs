@@ -1,5 +1,6 @@
 //! The settings window. For now it holds the Profile section.
 
+use super::language;
 use super::profile_form::ProfileForm;
 use super::{Kind, RudaApp, button, card, muted, title};
 use crate::fl;
@@ -14,6 +15,8 @@ pub struct SettingsView {
     form: Entity<ProfileForm>,
     saved: bool,
     _ticker: gpui::Task<()>,
+    /// The window title now shown, so a language change retitles it.
+    window_title: String,
 }
 
 impl SettingsView {
@@ -43,6 +46,7 @@ impl SettingsView {
             form,
             saved: false,
             _ticker: ticker,
+            window_title: String::new(),
         }
     }
 
@@ -81,7 +85,13 @@ impl SettingsView {
 }
 
 impl Render for SettingsView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let window_title = fl!("settings-title");
+        if window_title != self.window_title {
+            window.set_window_title(&window_title);
+            self.window_title = window_title;
+        }
+        let selected = self.app.read(cx).language();
         let auto_update = self.auto_update(cx);
         let level = self.app.read(cx).log_level();
         let readout = self.app.read(cx).glass_to_glass(cx);
@@ -122,6 +132,20 @@ impl Render for SettingsView {
             .p_4()
             .child(
                 card()
+                    .child(title(fl!("language-title")))
+                    .child(language::picker(
+                        selected,
+                        cx,
+                        |this: &mut Self, language, _, cx| {
+                            this.app
+                                .update(cx, |app, cx| app.set_language(language, cx));
+                        },
+                    ))
+                    .w(px(380.)),
+            )
+            .child(
+                card()
+                    .mt_3()
                     .child(title(fl!("settings-profile")))
                     .child(self.form.clone())
                     .child(

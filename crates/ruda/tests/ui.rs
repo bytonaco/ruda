@@ -218,7 +218,10 @@ fn room_window_names_the_room_and_copies_the_invite(cx: &mut TestAppContext) {
     assert_eq!(title.as_deref(), Some("Ana’s Room"));
     h.click("copy-invite");
     let copied = h.cx.read_from_clipboard().and_then(|c| c.text());
-    assert_eq!(copied.as_deref(), Some("ruda://join/abc"));
+    assert_eq!(
+        copied.as_deref(),
+        Some(format!("{} ruda://join/abc", ruda::fl!("invite-share-message")).as_str())
+    );
 }
 
 #[gpui::test]
