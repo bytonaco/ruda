@@ -83,6 +83,20 @@ pub trait Backend {
         None
     }
 
+    /// Like [`encoder_factory`](Self::encoder_factory) for an encoder making
+    /// `codec`. The default covers H.264 only.
+    fn encoder_factory_for(
+        &mut self,
+        settings: &ShareSettings,
+        size: (u32, u32),
+        codec: Codec,
+    ) -> Option<Factory<Self::Encoder>> {
+        match codec {
+            Codec::H264 => self.encoder_factory(settings, size),
+            _ => None,
+        }
+    }
+
     /// Makes a new decoder, for a watched Share to recreate its own after
     /// an error. None: the first error asks for an IDR and nothing more.
     fn decoder_factory(&mut self) -> Option<Factory<Self::Decoder>> {
@@ -241,6 +255,16 @@ impl Backend for ScriptedBackend {
     ) -> Option<Factory<Self::Encoder>> {
         let (mut backend, settings) = (self.clone(), *settings);
         Some(Box::new(move || backend.encoder_with(&settings, size)))
+    }
+
+    fn encoder_factory_for(
+        &mut self,
+        settings: &ShareSettings,
+        size: (u32, u32),
+        codec: Codec,
+    ) -> Option<Factory<Self::Encoder>> {
+        let (mut backend, settings) = (self.clone(), *settings);
+        Some(Box::new(move || backend.encoder_for(&settings, size, codec)))
     }
 
     fn decoder_factory(&mut self) -> Option<Factory<Self::Decoder>> {
@@ -688,13 +712,11 @@ impl<B: Backend> MediaEngine<B> {
         });
         let (capture_factory, encoder_factory) = (
             self.backend.capture_factory(settings, source),
-            self.backend.encoder_factory(settings, capture.size()),
+            self.backend
+                .encoder_factory_for(settings, capture.size(), codec),
         );
         let mut share = Share::with_codec(share_id, settings, codec, capture, encoder);
-        // A recreated encoder makes H.264: only a Share on it recovers.
-        if let (Some(capture), Some(encoder), Codec::H264) =
-            (capture_factory, encoder_factory, codec)
-        {
+        if let (Some(capture), Some(encoder)) = (capture_factory, encoder_factory) {
             share = share.with_recovery(capture, encoder);
         }
         self.rate = Some(RateController::for_settings(settings));
@@ -740,12 +762,11 @@ impl<B: Backend> MediaEngine<B> {
         let generation = old.state().generation + 1;
         let (capture_factory, encoder_factory) = (
             self.backend.capture_factory(&settings, Some(source)),
-            self.backend.encoder_factory(&settings, capture.size()),
+            self.backend
+                .encoder_factory_for(&settings, capture.size(), codec),
         );
         let mut share = Share::with_codec(share_id, &settings, codec, capture, encoder);
-        if let (Some(capture), Some(encoder), Codec::H264) =
-            (capture_factory, encoder_factory, codec)
-        {
+        if let (Some(capture), Some(encoder)) = (capture_factory, encoder_factory) {
             share = share.with_recovery(capture, encoder);
         }
         let handle = share.handle();
@@ -843,7 +864,14 @@ impl<B: Backend> MediaEngine<B> {
         let encoder = self
             .backend
             .encoder_for(&settings, (state.width, state.height), codec)?;
-        let state = handle.replace_encoder(codec, Box::new(encoder));
+        let size = (state.width, state.height);
+        let factory = self
+            .backend
+            .encoder_factory_for(&settings, size, codec)
+            .map(|mut make| -> Factory<Box<dyn Encoder>> {
+                Box::new(move || make().map(|e| Box::new(e) as Box<dyn Encoder>))
+            });
+        let state = handle.replace_encoder(codec, Box::new(encoder), factory);
         self.events.push_back(MediaEvent::ShareState(state));
         Ok(())
     }

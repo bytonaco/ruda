@@ -44,6 +44,12 @@ pub fn encode_config(preset: Preset, source: (u32, u32)) -> EncodeConfig {
 /// Makes a fresh capture or encoder of the same Share, after a failure.
 pub type Factory<T> = Box<dyn FnMut() -> Result<T, Error> + Send>;
 
+/// An encoder a Share switches to, with the way to make it again.
+pub struct Replacement {
+    encoder: Box<dyn Encoder>,
+    factory: Option<Factory<Box<dyn Encoder>>>,
+}
+
 struct Fanout {
     state: ShareState,
     gate: KeyframeGate,
@@ -59,7 +65,10 @@ struct Fanout {
     bitrate_changed: bool,
     /// An encoder for a new codec, taken by the encode stage before its
     /// next frame.
-    replacement: Option<Box<dyn Encoder>>,
+    replacement: Option<Replacement>,
+    /// Counts codec switches, so the encode stage drops frames an old codec
+    /// finished after a switch.
+    switches: u32,
     /// Why the pipeline gave up, if it did.
     failure: Option<String>,
 }
@@ -115,11 +124,18 @@ impl ShareHandle {
     /// Switches the Share to `encoder`'s codec: a new generation, so frames
     /// of the old encoder are dropped everywhere, and an IDR at once.
     /// Returns the new state for the Room to announce.
-    pub fn replace_encoder(&self, codec: Codec, encoder: Box<dyn Encoder>) -> ShareState {
+    /// `factory` makes the encoder again if it fails; None ends the Share.
+    pub fn replace_encoder(
+        &self,
+        codec: Codec,
+        encoder: Box<dyn Encoder>,
+        factory: Option<Factory<Box<dyn Encoder>>>,
+    ) -> ShareState {
         let mut f = self.lock();
         f.state.codec = codec;
         f.state.generation += 1;
-        f.replacement = Some(encoder);
+        f.switches += 1;
+        f.replacement = Some(Replacement { encoder, factory });
         f.bitrate_changed = true;
         f.gate.reset();
         for slot in f.viewers.values() {
@@ -251,7 +267,9 @@ struct EncodeStage<E> {
     encoder: E,
     /// Takes over from `encoder` after a codec switch.
     replaced: Option<Box<dyn Encoder>>,
-    /// The generation of the encoder in use.
+    /// Makes `replaced` again after a failure.
+    replaced_factory: Option<Factory<Box<dyn Encoder>>>,
+    /// The codec switch the encoder in use belongs to.
     epoch: u32,
     handle: ShareHandle,
     factory: Option<Factory<E>>,
@@ -267,18 +285,24 @@ impl<E: Encoder> EncodeStage<E> {
     /// IDR and the bitrate the rate control last asked for. When the budget
     /// is used up the Share fails with `why`.
     fn recreate(&mut self, now: Duration, why: Error) -> Result<(), Error> {
-        let made = match &mut self.factory {
-            Some(factory) if self.budget.attempt(now) => Some(factory()),
-            _ => None,
+        let attempt = self.budget.attempt(now);
+        let made = if self.replaced.is_some() {
+            match &mut self.replaced_factory {
+                Some(factory) if attempt => Some(factory().map(|e| {
+                    self.replaced = Some(e);
+                })),
+                _ => None,
+            }
+        } else {
+            match &mut self.factory {
+                Some(factory) if attempt => Some(factory().map(|e| {
+                    self.encoder = e;
+                })),
+                _ => None,
+            }
         };
         match made {
-            // A switched-to encoder has no factory: it ends the Share.
-            Some(_) if self.replaced.is_some() => {
-                self.handle.fail(why.to_string());
-                Err(why)
-            }
-            Some(Ok(encoder)) => {
-                self.encoder = encoder;
+            Some(Ok(())) => {
                 self.id_base = self.last_id.map_or(0, |id| id + 1);
                 let mut f = self.handle.lock();
                 f.gate.request();
@@ -307,9 +331,10 @@ impl<E: Encoder> EncodeStage<E> {
         let (keyframe, bitrate) = {
             let mut f = self.handle.lock();
             if let Some(new) = f.replacement.take() {
-                self.replaced = Some(new);
+                self.replaced = Some(new.encoder);
+                self.replaced_factory = new.factory;
                 self.id_base = self.last_id.map_or(0, |id| id + 1);
-                self.epoch = f.state.generation;
+                self.epoch = f.switches;
             }
             let bitrate = std::mem::take(&mut f.bitrate_changed).then_some(f.bitrate);
             (f.gate.take(now), bitrate)
@@ -348,7 +373,7 @@ impl<E: Encoder> EncodeStage<E> {
         };
         let notify = {
             let mut f = self.handle.lock();
-            if self.epoch != f.state.generation {
+            if self.epoch != f.switches {
                 // A codec switch landed during this encode: it is the old
                 // codec's frame.
                 return Ok(());
@@ -431,6 +456,7 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
                 bitrate: settings.target_bitrate(),
                 bitrate_changed: false,
                 replacement: None,
+                switches: 0,
                 failure: None,
             })),
             captured: captured.clone(),
@@ -448,6 +474,7 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
             encode: EncodeStage {
                 encoder,
                 replaced: None,
+                replaced_factory: None,
                 epoch: 0,
                 handle,
                 factory: None,

@@ -137,6 +137,18 @@ impl Backend for NativeBackend {
         }))
     }
 
+    fn encoder_factory_for(
+        &mut self,
+        settings: &ShareSettings,
+        size: (u32, u32),
+        codec: Codec,
+    ) -> Option<Factory<Self::Encoder>> {
+        let settings = *settings;
+        Some(Box::new(move || {
+            NativeBackend.encoder_for(&settings, size, codec)
+        }))
+    }
+
     fn decoder_factory(&mut self) -> Option<Factory<Self::Decoder>> {
         Some(Box::new(|| NativeBackend.decoder()))
     }
