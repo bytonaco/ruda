@@ -105,6 +105,9 @@ settings-auto-update = Check for updates automatically
 settings-on = On
 settings-off = Off
 update-restart = Restart to update
+language-title = Language
+language-system = System
+invite-share-message = Join my Room on Rudá:
 
 fingerprint-emoji-0 = dog
 fingerprint-emoji-1 = cat
