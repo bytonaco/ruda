@@ -43,6 +43,10 @@ pub fn endpoint_id(id: PeerId) -> Option<::iroh::EndpointId> {
     ::iroh::EndpointId::from_bytes(&id.0).ok()
 }
 
+/// How long a dial may take before it is given up on. A dial that cannot
+/// use the Invite's Relay falls back to address lookup within this time.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// Where relayed traffic goes.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Relays {
@@ -70,6 +74,25 @@ impl Default for Settings {
     }
 }
 
+impl Settings {
+    /// The endpoint's relay mode: n0's, or only the user's own.
+    pub fn relay_mode(&self) -> RelayMode {
+        match &self.relays {
+            Relays::N0 => RelayMode::Default,
+            Relays::Custom(urls) => RelayMode::Custom(urls.iter().cloned().collect::<RelayMap>()),
+        }
+    }
+
+    /// The endpoint's portmapper: on unless the user turned it off.
+    pub fn portmapper_config(&self) -> PortmapperConfig {
+        if self.portmapper {
+            PortmapperConfig::default()
+        } else {
+            PortmapperConfig::Disabled
+        }
+    }
+}
+
 /// QUIC settings of every Rudá connection: BBRv3 congestion control
 /// instead of the default Cubic, under media's own delay-based rate
 /// control.
@@ -85,15 +108,6 @@ pub fn endpoint_builder(
     identity: &DeviceIdentity,
     settings: &Settings,
 ) -> ::iroh::endpoint::Builder {
-    let relay_mode = match &settings.relays {
-        Relays::N0 => RelayMode::Default,
-        Relays::Custom(urls) => RelayMode::Custom(urls.iter().cloned().collect::<RelayMap>()),
-    };
-    let portmapper = if settings.portmapper {
-        PortmapperConfig::default()
-    } else {
-        PortmapperConfig::Disabled
-    };
     let quic = QuicTransportConfig::builder()
         .keep_alive_interval(crate::KEEP_ALIVE)
         .max_idle_timeout(Some(
@@ -105,8 +119,8 @@ pub fn endpoint_builder(
         .secret_key(identity.secret_key().clone())
         .alpns(vec![ALPN.to_vec()])
         .addr_filter(AddrFilter::relay_only())
-        .relay_mode(relay_mode)
-        .portmapper_config(portmapper)
+        .relay_mode(settings.relay_mode())
+        .portmapper_config(settings.portmapper_config())
         .transport_config(quic_config())
 }
 
@@ -115,6 +129,9 @@ pub struct IrohTransport {
     endpoint: Endpoint,
     rt: Handle,
     accepted: Arc<Mutex<VecDeque<IrohConnection>>>,
+    /// The user's own Relays replace n0's.
+    custom_relays: bool,
+    connect_timeout: Duration,
 }
 
 impl IrohTransport {
@@ -124,7 +141,8 @@ impl IrohTransport {
             .bind()
             .await
             .map_err(|e| Error::Bind(e.to_string()))?;
-        Ok(Self::from_endpoint(endpoint))
+        Ok(Self::from_endpoint(endpoint)
+            .with_custom_relays(matches!(settings.relays, Relays::Custom(_))))
     }
 
     /// Wraps an already bound endpoint, e.g. one built for tests. Its ALPNs
@@ -138,7 +156,22 @@ impl IrohTransport {
             endpoint,
             rt,
             accepted,
+            custom_relays: false,
+            connect_timeout: CONNECT_TIMEOUT,
         }
+    }
+
+    /// Marks the endpoint as using the user's own Relays, so no home Relay
+    /// means "Your relay is unreachable".
+    pub fn with_custom_relays(mut self, custom: bool) -> Self {
+        self.custom_relays = custom;
+        self
+    }
+
+    /// Changes how long a dial may take; [`CONNECT_TIMEOUT`] by default.
+    pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = timeout;
+        self
     }
 
     pub fn endpoint(&self) -> &Endpoint {
@@ -181,6 +214,10 @@ impl Transport for IrohTransport {
             .unwrap_or_default()
     }
 
+    fn relay_unreachable(&self) -> bool {
+        self.custom_relays && self.relay_url().is_empty()
+    }
+
     /// Returns at once; a failed dial shows up as `CloseReason::Lost`.
     fn connect(&mut self, to: PeerId, relay_url: &str) -> Result<IrohConnection, Error> {
         let id = endpoint_id(to).ok_or(Error::Unreachable)?;
@@ -193,7 +230,7 @@ impl Transport for IrohTransport {
             self.endpoint.clone(),
             to,
             relay_url.to_string(),
-            Dial::Connect(addr),
+            Dial::Connect(addr, self.connect_timeout),
         ))
     }
 
@@ -203,7 +240,7 @@ impl Transport for IrohTransport {
 }
 
 enum Dial {
-    Connect(EndpointAddr),
+    Connect(EndpointAddr, Duration),
     Ready(::iroh::endpoint::Connection),
 }
 
@@ -288,9 +325,14 @@ async fn drive(
 ) {
     let (conn, dialer) = match dial {
         Dial::Ready(conn) => (conn, false),
-        Dial::Connect(addr) => match ep.connect(addr, ALPN).await {
-            Ok(conn) => (conn, true),
-            Err(_) => {
+        Dial::Connect(addr, timeout) => match tokio::time::timeout(
+            timeout,
+            ep.connect(addr, ALPN),
+        )
+        .await
+        {
+            Ok(Ok(conn)) => (conn, true),
+            Ok(Err(_)) | Err(_) => {
                 let mut s = lock(&shared);
                 s.closed.get_or_insert(CloseReason::Lost);
                 s.control_done = true;
