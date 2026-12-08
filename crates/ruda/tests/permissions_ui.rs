@@ -69,12 +69,14 @@ impl Harness<'_> {
         std::iter::from_fn(|| self.intents.try_recv().ok()).collect()
     }
 
+    #[cfg(target_os = "macos")]
     fn dialog_open(&mut self) -> bool {
         self.app
             .read_with(self.cx, |app, _| app.share_dialog().is_some())
     }
 }
 
+#[cfg(target_os = "macos")]
 fn temp_profile(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("ruda-permui-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
