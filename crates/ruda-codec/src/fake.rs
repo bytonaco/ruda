@@ -7,8 +7,8 @@ const MAGIC: &[u8; 4] = b"FAKE";
 const LEN: usize = 4 + 8 + 8 + 1 + 1;
 
 /// Two temporal layers: base on every other frame, counted from each IDR.
-/// Opened with a config, it pads each frame to `bitrate / fps`, so a
-/// bandwidth-capped link feels the bitrate.
+/// Opened with a config, it pads frames so a bandwidth-capped link feels
+/// the bitrate: base frames carry 60% of it, enhancement frames 40%.
 #[derive(Default)]
 pub struct FakeEncoder {
     since_keyframe: u64,
@@ -47,7 +47,10 @@ impl Encoder for FakeEncoder {
         data.push(layer);
         data.push(u8::from(keyframe));
         if let Some((bps, fps)) = self.rate {
-            data.resize((bps / 8 / fps).max(LEN as u32) as usize, 0);
+            // Base frames carry 60% of the bitrate on half the frames.
+            let share = if layer == 0 { 6 } else { 4 };
+            let bytes = u64::from(bps) / 8 * share * 2 / 10 / u64::from(fps);
+            data.resize((bytes as usize).max(LEN), 0);
         }
         Ok(EncodedFrame {
             frame_id,
@@ -63,6 +66,10 @@ impl Encoder for FakeEncoder {
             *rate = bps;
         }
         Ok(())
+    }
+
+    fn temporal_layers(&self) -> u8 {
+        2
     }
 }
 

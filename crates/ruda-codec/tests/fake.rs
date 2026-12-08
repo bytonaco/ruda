@@ -60,8 +60,32 @@ fn a_configured_encoder_sizes_frames_to_its_bitrate() {
     let mut enc = FakeEncoder::new(config);
     let mut dec = FakeDecoder::default();
     let key = enc.encode(frame(1), true).unwrap();
-    assert_eq!(key.data.len(), 10_000);
+    // Base frames are 1.2x the mean, enhancement frames 0.8x.
+    assert_eq!(key.data.len(), 12_000);
     assert_eq!(dec.decode(&key.data).unwrap(), frame(1));
     enc.set_bitrate(1_200_000).unwrap();
-    assert_eq!(enc.encode(frame(2), false).unwrap().data.len(), 5_000);
+    assert_eq!(enc.encode(frame(2), false).unwrap().data.len(), 4_000);
+}
+
+#[test]
+fn the_base_layer_carries_sixty_percent_of_the_bitrate() {
+    let config = ruda_codec::EncodeConfig {
+        width: 1280,
+        height: 720,
+        fps: 30,
+        bitrate_bps: 2_400_000,
+    };
+    let mut enc = FakeEncoder::new(config);
+    assert_eq!(enc.temporal_layers(), 2);
+    let sizes: Vec<_> = (0..30)
+        .map(|i| {
+            let out = enc.encode(frame(i), i == 0).unwrap();
+            (out.layer, out.data.len())
+        })
+        .collect();
+    let base: usize = sizes.iter().filter(|(l, _)| *l == 0).map(|(_, n)| n).sum();
+    let all: usize = sizes.iter().map(|(_, n)| n).sum();
+    // 2.4 Mbps at 30 fps is 300 kB a second; 60% of it is base layer.
+    assert_eq!(all, 300_000);
+    assert_eq!(base, 180_000);
 }

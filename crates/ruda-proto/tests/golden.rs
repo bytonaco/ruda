@@ -3,11 +3,11 @@
 //! make this pass: add a new message or field instead (docs/protocol.md).
 
 use ruda_proto::{
-    Admitted, Caps, Codec, ControlMessage, Delivery, EndpointId, FrameDecoder, FrameFlags, Hello, HelloKind,
-    Incompatible, Invite, InviteToken, KeyframeReason, PauseReason, Preset, Profile, ProtoVersion,
-    RoomId, Roster, RosterEntry, STREAM_AVATAR, STREAM_VIDEO_FRAME, ShareId, ShareState,
-    ShareStatus, VIDEO_HEADER_LEN, VideoFrameHeader, Welcome, decode_video_frame, encode_frame,
-    encode_video_frame,
+    Admitted, Caps, Codec, ControlMessage, Delivery, EndpointId, FrameDecoder, FrameFlags, Hello,
+    HelloKind, Incompatible, Invite, InviteToken, KeyframeReason, PauseReason, Preset, Profile,
+    ProtoVersion, RoomId, Roster, RosterEntry, STREAM_AVATAR, STREAM_VIDEO_FRAME, ShareId,
+    ShareState, ShareStatus, VIDEO_HEADER_LEN, VideoFrameHeader, Welcome, decode_video_frame,
+    encode_frame, encode_video_frame,
 };
 
 fn unhex(s: &str) -> Vec<u8> {

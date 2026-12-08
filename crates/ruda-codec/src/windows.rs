@@ -260,6 +260,8 @@ pub struct MfEncoder {
     last_pts: i64,
     packetizer: Packetizer,
     config: EncodeConfig,
+    /// 2 if the MFT took the temporal layer count, else 1.
+    layers: u8,
 }
 
 // SAFETY: MF hardware MFTs are free threaded; the encoder is used from
@@ -314,12 +316,17 @@ impl MfEncoder {
             );
             // Infinite GOP: IDRs only when asked.
             set(&api, &CODECAPI_AVEncMPVGOPSize, VARIANT::from(0u32));
-            // Two temporal layers where the MFT has them (NVIDIA does).
-            set(
+            // Two temporal layers where the MFT has them (NVIDIA does);
+            // elsewhere one layer, and deadline drops do the rest.
+            let layers = if set(
                 &api,
                 &CODECAPI_AVEncVideoTemporalLayerCount,
                 VARIANT::from(2u32),
-            );
+            ) {
+                2
+            } else {
+                1
+            };
             let output = video_type(&MFVideoFormat_H264, &config).map_err(fail("output type"))?;
             output
                 .SetUINT32(&MF_MT_AVG_BITRATE, config.bitrate_bps)
@@ -346,6 +353,7 @@ impl MfEncoder {
                 last_pts: -1,
                 packetizer: Packetizer::default(),
                 config,
+                layers,
             };
             encoder.read_sequence_header();
             for message in [
@@ -542,6 +550,10 @@ impl Encoder for MfEncoder {
                 return Err(Error::FrameDropped);
             }
         }
+    }
+
+    fn temporal_layers(&self) -> u8 {
+        self.layers
     }
 
     /// CBR's mean bitrate, which MF encoders take while streaming.
