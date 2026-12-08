@@ -33,6 +33,8 @@ pub enum MemberEvent {
     SetProfile(Profile),
     /// This Member leaves: close every link with `Leave`.
     Leave,
+    /// iroh re-homed this Member to another Relay: tell the Room Owner.
+    RelayChanged(String),
 }
 
 /// Where this Member stands in the Room.
@@ -343,6 +345,10 @@ impl Member {
                     self.introduce(id);
                 }
             }
+            MemberEvent::RelayChanged(url) => self.commands.push_back(Command::Send {
+                to: self.config.owner,
+                msg: ControlMessage::RelayChanged { url },
+            }),
             MemberEvent::Leave => {
                 let mut to: Vec<_> = self.links.keys().copied().collect();
                 to.extend(self.held.keys().copied());
