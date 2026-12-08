@@ -152,6 +152,9 @@ fn sleep_drops_links_into_grace_and_they_come_back_after_wake() {
     assert!(w.bia.linked().is_empty(), "links dropped on sleep");
     w.run(100);
     assert!(in_room(&w.bia) && in_room(&w.ana), "within grace");
+    // The Room Owner reads the `InternalError` close as a lost link, not a
+    // leave: the Member stays on the roster through grace.
+    assert_eq!(view(&w.ana).member_ids, [ANA, BIA]);
     w.bia.handle(
         w.now(),
         Intent::SystemWake {
