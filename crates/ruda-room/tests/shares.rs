@@ -238,3 +238,77 @@ fn a_members_newer_share_replaces_its_old_one() {
         [(peer(1), state(ShareId(8), ShareStatus::Live))]
     );
 }
+
+#[test]
+fn a_dropped_link_keeps_the_tile_and_stalls_it() {
+    let mut s = room();
+    let theirs = ShareId(7);
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: ControlMessage::ShareState(state(theirs, ShareStatus::Live)),
+    });
+    s.handle(ShareEvent::Watch(theirs));
+    drain(&mut s);
+    s.handle(ShareEvent::LinkDown(peer(1)));
+    assert_eq!(
+        drain(&mut s),
+        [media(MediaCommand::Stalled { share_id: theirs })]
+    );
+    assert_eq!(s.shares(), [(peer(1), state(theirs, ShareStatus::Live))]);
+    assert!(s.is_watching(theirs));
+    assert!(s.is_reconnecting(peer(1)));
+}
+
+#[test]
+fn reconnect_resubscribes_so_the_viewer_gets_an_idr() {
+    let mut s = room();
+    let theirs = ShareId(7);
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: ControlMessage::ShareState(state(theirs, ShareStatus::Live)),
+    });
+    s.handle(ShareEvent::Watch(theirs));
+    s.handle(ShareEvent::LinkDown(peer(1)));
+    drain(&mut s);
+    s.handle(ShareEvent::LinkUp(peer(1)));
+    assert_eq!(
+        drain(&mut s),
+        [Command::Send {
+            to: peer(1),
+            msg: ControlMessage::Subscribe { share_id: theirs }
+        }]
+    );
+    assert!(!s.is_reconnecting(peer(1)));
+}
+
+#[test]
+fn sharer_drops_a_lost_viewer_and_retells_its_share_on_return() {
+    let mut s = sharing();
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: ControlMessage::Subscribe { share_id: MINE },
+    });
+    drain(&mut s);
+    s.handle(ShareEvent::LinkDown(peer(1)));
+    assert_eq!(
+        drain(&mut s),
+        [media(MediaCommand::RemoveViewer {
+            share_id: MINE,
+            viewer: peer(1)
+        })]
+    );
+    s.handle(ShareEvent::LinkUp(peer(1)));
+    assert_eq!(
+        drain(&mut s),
+        [Command::Send {
+            to: peer(1),
+            msg: ControlMessage::ShareState(state(MINE, ShareStatus::Live))
+        }]
+    );
+    // The returning Viewer resubscribes and becomes a Viewer again.
+    s.handle(ShareEvent::Received {
+        from: peer(1),
+        msg: ControlMessage::Subscribe { share_id: MINE },
+    });
+    assert_eq!(s.viewers(), [peer(1)]);
+}

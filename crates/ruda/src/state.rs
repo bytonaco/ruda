@@ -4,6 +4,7 @@
 //! main thread keeps the latest in a [`RoomStore`] entity and sends
 //! [`Intent`]s back. Times are offsets from the driver's origin `Instant`.
 
+use ruda_media::ShareSettings;
 use ruda_proto::{CloseCode, EndpointId, Invite, ShareId};
 use ruda_transport::Path;
 use std::collections::BTreeMap;
@@ -35,14 +36,24 @@ pub enum Intent {
     },
     /// Deletes a Known Peer's record and avatar.
     Forget(EndpointId),
+    /// Room Owner: offer a Known Peer this Room's Invite, in the app.
+    InviteKnownPeer(EndpointId),
+    /// Drop the Invite a Known Peer offered, without joining.
+    DismissInvite(EndpointId),
     /// Room Owner: remove a Member from the Room.
     Remove(EndpointId),
     /// Room Owner: replace the Invite; the old one stops working.
     ResetInvite,
     /// Cancel a knock, leave or end the Room, or dismiss a join outcome.
     Leave,
+    /// Out of the Room after grace: knock again with the stored Invite.
+    Rejoin,
     /// Share the main Display with the Room.
     ShareScreen,
+    /// Start sharing with the Share dialog's settings.
+    StartShare(ShareSettings),
+    /// While sharing: carry on with new settings.
+    ApplyShare(ShareSettings),
     StopSharing,
     /// Start or stop receiving another Member's Share.
     Watch(ShareId),
@@ -64,8 +75,32 @@ pub struct Snapshot {
     pub known: Vec<KnownPeerView>,
     /// This Peer's own id.
     pub local: Option<EndpointId>,
+    /// Invites Known Peers offered this Peer, newest last.
+    pub offers: Vec<InviteOfferView>,
     /// What Ping/Pong and the transport know of each linked Peer.
     pub diagnostics: Vec<PeerDiag>,
+}
+
+/// An Invite a Known Peer sent this Peer in the app.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InviteOfferView {
+    /// The Room Owner who offered it.
+    pub from: EndpointId,
+    /// Their Profile name, with the Nickname this device gave them.
+    pub name: String,
+    /// Joining it knocks like any Invite: the Room Owner still admits.
+    pub invite: Invite,
+}
+
+/// How an Invite this Room Owner offered a Known Peer went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InviteState {
+    /// Dialling, or waiting for the ack.
+    Sending,
+    /// The Peer acked it.
+    Sent,
+    /// The Peer was unreachable or refused it.
+    Failed,
 }
 
 /// One Known Peer as the Home list shows it.
@@ -100,6 +135,8 @@ impl Snapshot {
     }
 }
 
+// One `Phase` lives in each snapshot, sent only when the Room changes.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum Phase {
     #[default]
@@ -129,6 +166,9 @@ pub enum JoinOutcome {
     Removed,
     /// The Invite is wrong, reset or no longer usable.
     Refused,
+    /// This Member's link was down past grace: "Disconnected from Room",
+    /// with Rejoin.
+    Disconnected,
 }
 
 impl JoinOutcome {
@@ -142,10 +182,10 @@ impl JoinOutcome {
             CloseCode::RoomEnded => JoinOutcome::RoomEnded,
             CloseCode::Removed => JoinOutcome::Removed,
             CloseCode::Refused => JoinOutcome::Refused,
-            CloseCode::Leave
-            | CloseCode::DroppedAfterGrace
-            | CloseCode::Superseded
-            | CloseCode::InternalError => JoinOutcome::Unreachable,
+            CloseCode::DroppedAfterGrace => JoinOutcome::Disconnected,
+            CloseCode::Leave | CloseCode::Superseded | CloseCode::InternalError => {
+                JoinOutcome::Unreachable
+            }
         }
     }
 }
@@ -161,6 +201,13 @@ pub struct RoomView {
     pub invite: String,
     /// Pending join requests, oldest first. Only the Room Owner has any.
     pub requests: Vec<JoinRequest>,
+    /// How this Peer reaches each entry of `members`; itself is `Ok`.
+    pub links: Vec<MemberLink>,
+    /// The Room Owner's link is down: the Room ends at this time unless
+    /// it comes back.
+    pub owner_away: Option<Duration>,
+    /// Every link of this Member is down; silent redials are running.
+    pub reconnecting: bool,
     /// This Peer's own id.
     pub local: Option<EndpointId>,
     /// This Peer's Share is live.
@@ -169,6 +216,23 @@ pub struct RoomView {
     pub shares: Vec<ShareView>,
     /// Why the last Share or Watch failed.
     pub share_error: Option<ShareProblem>,
+    /// The settings of this Peer's live Share.
+    pub share_settings: Option<ShareSettings>,
+    /// When this Peer's live Share started, on the driver's clock.
+    pub share_started: Option<Duration>,
+    /// Invites offered to Known Peers from this Room, by Peer.
+    pub invites: Vec<(EndpointId, InviteState)>,
+}
+
+/// A Members sidebar row's link state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MemberLink {
+    #[default]
+    Ok,
+    /// Lost, within grace: redialing silently.
+    Reconnecting,
+    /// A Member↔Member link down past grace: "Can't reach <name>".
+    CantReach,
 }
 
 /// Another Member's live Share.
@@ -180,6 +244,9 @@ pub struct ShareView {
     pub name: String,
     /// This Peer receives it.
     pub watching: bool,
+    /// What its tile shows while frames stop: frozen, then dimmed with
+    /// "Reconnecting…". Audio follows `stall.audio_muted()`.
+    pub stall: ruda_media::Tile,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

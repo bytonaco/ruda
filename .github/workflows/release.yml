@@ -8,6 +8,8 @@ permissions:
   contents: write
 env:
   CARGO_TERM_COLOR: always
+  # A release build fails on es/pt-BR drift from en (a dev build only warns).
+  RUDA_I18N_STRICT: "1"
   PACK_ID: Ruda
   REPO_URL: https://github.com/${{ github.repository }}
 jobs:
@@ -18,7 +20,7 @@ jobs:
       - run: python3 -m unittest discover -s scripts
       - run: python3 scripts/release.py validate
       - run: python3 scripts/release.py version "$GITHUB_REF_NAME"
-      # The es/pt-BR drift gate belongs to the localization ticket; its test runs here.
+      # Fails on es/pt-BR message or InfoPlist.strings drift (RUDA_I18N_STRICT).
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1

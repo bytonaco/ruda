@@ -1,6 +1,6 @@
 //! Control messages. Indexed fields: never reuse or renumber an index.
 
-use crate::{EndpointId, InviteToken, RoomId, ShareId};
+use crate::{EndpointId, Invite, InviteToken, RoomId, ShareId};
 use minicbor::{Decode, Encode};
 
 /// `(major, minor)`. Major mismatch is incompatible; minor is additive.
@@ -70,13 +70,32 @@ pub enum HelloKind {
         #[n(1)]
         profile: Profile,
     },
-    // Index 1 is kept for `Resume`.
+    /// An admitted Member redials the Room Owner within the grace period.
+    /// No token: its key is already in the roster.
+    #[n(1)]
+    Resume {
+        /// Epoch of the latest roster the Member holds.
+        #[n(0)]
+        roster_epoch: u64,
+    },
     /// A Member dials another Member listed in the Room Owner's roster.
     #[n(2)]
     Mesh {
         /// Epoch of the roster the dialer saw the acceptor in.
         #[n(0)]
         roster_epoch: u64,
+    },
+    /// A Room Owner offers a Known Peer an Invite. The acceptor acks with
+    /// `Welcome`, the dialer closes with `Leave`, and the acceptor decides
+    /// whether to knock. A dialer that is not the acceptor's Known Peer is
+    /// closed with `Refused`.
+    #[n(3)]
+    InviteOffer {
+        #[n(0)]
+        invite: Invite,
+        /// The Room Owner's Profile, so the recipient sees who invited them.
+        #[n(1)]
+        profile: Profile,
     },
 }
 

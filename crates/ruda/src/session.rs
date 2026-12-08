@@ -7,18 +7,22 @@ use crate::avatar;
 use crate::diagnostics::ClockSync;
 use crate::peers::{KnownPeers, display_name, system_today};
 use crate::state::{
-    Intent, JoinOutcome, JoinRequest, Joining, KnownPeerView, PeerDiag, Phase, RoomView,
-    ShareProblem, ShareView, Snapshot,
+    Intent, InviteOfferView, InviteState, JoinOutcome, JoinRequest, Joining, KnownPeerView,
+    MemberLink, PeerDiag, Phase, RoomView, ShareProblem, ShareView, Snapshot,
 };
-use ruda_media::{Backend, GpuFrame, MediaEngine, MediaEvent, NoMedia, SEND_DEADLINE, Slot};
+use ruda_media::{
+    Backend, GpuFrame, MediaEngine, MediaEvent, NoMedia, SEND_DEADLINE, ShareSettings, Slot,
+};
 use ruda_proto::{
-    Caps, CloseCode, Codec, ControlMessage, Datagram, EndpointId, FrameDecoder, InviteToken,
-    Preset, Profile, RoomId, STREAM_AVATAR, ShareId, ShareState, ShareStatus, decode_datagram,
-    encode_avatar_stream, encode_frame, encode_ping, encode_pong, normalize_name, update_notice,
+    Caps, CloseCode, Codec, Compat, ControlMessage, Datagram, EndpointId, FrameDecoder, Hello,
+    HelloKind, Incompatible, Invite, InviteToken, PROTO, Profile, RoomId, STREAM_AVATAR, ShareId,
+    ShareState, ShareStatus, Welcome, decode_datagram, encode_avatar_stream, encode_frame,
+    encode_ping, encode_pong, negotiate, normalize_name, update_notice,
 };
 use ruda_room::{
     ADMISSION_TIMEOUT, Command, JoinEnd, JoinEvent, JoinState, Joiner, MediaCommand, Member,
-    MemberEvent, OwnerConfig, OwnerEvent, OwnerRoom, Remote, ShareEvent, Shares,
+    MemberEvent, MemberStatus, OwnerConfig, OwnerEvent, OwnerRoom, PeerLink, Remote, ShareEvent,
+    Shares,
 };
 use ruda_transport::{CloseReason, Connection, Priority, Transport};
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,6 +37,19 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// How long an avatar may take to reach a Peer before it is given up on.
 const AVATAR_DEADLINE: Duration = Duration::from_secs(20);
 
+/// How long a new connection may stay silent before it is dropped.
+const FIRST_MESSAGE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// How long an Invite offer waits for its ack, and an acked offer for its
+/// dialer to close.
+const OFFER_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// An Invite offer this Peer sent and has not seen acked yet.
+struct OutgoingOffer<C> {
+    conn: C,
+    dec: FrameDecoder,
+    deadline: Duration,
+}
 /// How often each linked Peer is sent a Ping.
 pub const PING_EVERY: Duration = Duration::from_secs(2);
 
@@ -58,9 +75,17 @@ struct Media<B: Backend> {
     shares: Option<Shares>,
     /// Members last given to `shares`.
     members: Vec<EndpointId>,
+    /// Members with a working link, as last given to `shares`.
+    linked: Vec<EndpointId>,
+    /// Time of the latest poll.
+    now: Duration,
     /// Shares the engine decodes.
     watched: BTreeSet<ShareId>,
     error: Option<ShareProblem>,
+    /// Settings of the Share being started or live.
+    settings: ShareSettings,
+    /// When it was started.
+    started: Option<Duration>,
 }
 
 pub struct Session<T: Transport, B: Backend = NoMedia> {
@@ -71,6 +96,8 @@ pub struct Session<T: Transport, B: Backend = NoMedia> {
     requests: Vec<JoinRequest>,
     /// Shown after a version refusal; cleared when the Peer leaves.
     notice: Option<String>,
+    /// The last Invite knocked with, and the name, for Rejoin.
+    last_knock: Option<(Invite, String)>,
     media: Media<B>,
     /// This Peer's own Profile name; empty until the UI sends it.
     name: String,
@@ -83,6 +110,17 @@ pub struct Session<T: Transport, B: Backend = NoMedia> {
     /// Forgotten Peers still in this Room; they are not recorded again
     /// until the Room is over.
     forgotten: BTreeSet<EndpointId>,
+    /// Accepted connections whose first message has not arrived: it says
+    /// whether they are Room links or Invite offers.
+    incoming: Vec<(T::Connection, FrameDecoder, Duration)>,
+    /// Invites Known Peers offered this Peer, oldest first.
+    offers: Vec<InviteOfferView>,
+    /// Acked offers' connections, until their dialer closes them.
+    lingering: Vec<(T::Connection, Duration)>,
+    /// Offers this Room Owner sent, until acked.
+    outgoing: BTreeMap<EndpointId, OutgoingOffer<T::Connection>>,
+    /// How each offer from this Room went.
+    invites: BTreeMap<EndpointId, InviteState>,
     /// Clock offset and round trip per Peer, from Ping/Pong.
     clocks: BTreeMap<EndpointId, ClockSync>,
     next_ping: Duration,
@@ -104,19 +142,29 @@ impl<T: Transport, B: Backend> Session<T, B> {
             links: BTreeMap::new(),
             requests: Vec::new(),
             notice: None,
+            last_knock: None,
             name: String::new(),
             avatar: None,
             avatars: BTreeMap::new(),
             known: KnownPeers::new(system_today),
             forgotten: BTreeSet::new(),
+            incoming: Vec::new(),
+            offers: Vec::new(),
+            lingering: Vec::new(),
+            outgoing: BTreeMap::new(),
+            invites: BTreeMap::new(),
             clocks: BTreeMap::new(),
             next_ping: Duration::ZERO,
             media: Media {
                 engine,
                 shares: None,
                 members: Vec::new(),
+                linked: Vec::new(),
+                now: Duration::ZERO,
                 watched: BTreeSet::new(),
                 error: None,
+                settings: ShareSettings::default(),
+                started: None,
             },
         }
     }
@@ -206,6 +254,9 @@ impl<T: Transport, B: Backend> Session<T, B> {
         view.local = Some(self.transport.local_id());
         view.sharing = self.media.engine.share().is_some();
         view.share_error = self.media.error.clone();
+        view.share_settings = view.sharing.then_some(self.media.settings);
+        view.share_started = self.media.started.filter(|_| view.sharing);
+        view.invites = self.invites.iter().map(|(id, st)| (*id, *st)).collect();
         if let Some(shares) = &self.media.shares {
             view.shares = shares
                 .shares()
@@ -220,6 +271,11 @@ impl<T: Transport, B: Backend> Session<T, B> {
                         .and_then(|i| view.members.get(i).cloned())
                         .unwrap_or_default(),
                     watching: shares.is_watching(state.share_id),
+                    stall: self
+                        .media
+                        .engine
+                        .tile(state.share_id, self.media.now)
+                        .unwrap_or(ruda_media::Tile::Live),
                 })
                 .collect();
         }
@@ -236,6 +292,19 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 member_ids: room.members().iter().map(|m| m.endpoint_id).collect(),
                 invite: room.invite().to_link(),
                 requests: self.requests.clone(),
+                links: room
+                    .members()
+                    .iter()
+                    .map(|m| {
+                        if room.reconnecting().contains(&m.endpoint_id) {
+                            MemberLink::Reconnecting
+                        } else {
+                            MemberLink::Ok
+                        }
+                    })
+                    .collect(),
+                owner_away: None,
+                reconnecting: false,
                 ..Default::default()
             }),
             Role::Joiner {
@@ -261,6 +330,21 @@ impl<T: Transport, B: Backend> Session<T, B> {
                         .collect(),
                     invite: invite.clone(),
                     requests: Vec::new(),
+                    links: member
+                        .roster()
+                        .members
+                        .iter()
+                        .map(|m| match member.peer_link(m.endpoint_id) {
+                            Some(PeerLink::Reconnecting) => MemberLink::Reconnecting,
+                            Some(PeerLink::Unreachable) => MemberLink::CantReach,
+                            _ => MemberLink::Ok,
+                        })
+                        .collect(),
+                    owner_away: match member.status() {
+                        MemberStatus::OwnerAway { room_ends_at } => Some(room_ends_at),
+                        _ => None,
+                    },
+                    reconnecting: matches!(member.status(), MemberStatus::Reconnecting { .. }),
                     ..Default::default()
                 }),
                 (None, JoinState::Admitted(roster)) => Phase::Room(RoomView {
@@ -269,6 +353,9 @@ impl<T: Transport, B: Backend> Session<T, B> {
                     member_ids: roster.members.iter().map(|m| m.endpoint_id).collect(),
                     invite: invite.clone(),
                     requests: Vec::new(),
+                    links: vec![MemberLink::Ok; roster.members.len()],
+                    owner_away: None,
+                    reconnecting: false,
                     ..Default::default()
                 }),
                 _ => Phase::Joining(Joining {
@@ -328,6 +415,20 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 })
                 .collect(),
             local: Some(self.transport.local_id()),
+            offers: self
+                .offers
+                .iter()
+                .map(|offer| {
+                    let nickname = self
+                        .known
+                        .get(&offer.from)
+                        .and_then(|p| p.nickname.as_deref());
+                    InviteOfferView {
+                        name: display_name(nickname, &offer.name),
+                        ..offer.clone()
+                    }
+                })
+                .collect(),
             diagnostics: self.diagnostics(),
         }
     }
@@ -367,7 +468,9 @@ impl<T: Transport, B: Backend> Session<T, B> {
             }
             Intent::Join { invite, name } => {
                 self.leave();
+                self.offers.retain(|o| o.invite.owner != invite.owner);
                 let name = self.own_name(name);
+                self.last_knock = Some((invite.clone(), name.clone()));
                 let owner = invite.owner;
                 let text = invite.to_link();
                 let joiner =
@@ -389,19 +492,38 @@ impl<T: Transport, B: Backend> Session<T, B> {
             Intent::Forget(peer) => {
                 self.known.forget(&peer);
                 self.forgotten.insert(peer);
+                self.offers.retain(|o| o.from != peer);
             }
+            Intent::InviteKnownPeer(peer) => self.invite_known_peer(now, peer),
+            Intent::DismissInvite(peer) => self.offers.retain(|o| o.from != peer),
             Intent::Remove(id) => self.owner_event(now, OwnerEvent::Remove(id)),
             Intent::ResetInvite => {
                 let token = InviteToken((self.entropy)());
                 self.owner_event(now, OwnerEvent::ResetInvite(token));
             }
             Intent::Leave => self.leave(),
-            Intent::ShareScreen => {
+            Intent::Rejoin => {
+                if let (Role::Ended(JoinOutcome::Disconnected), Some((invite, name))) =
+                    (&self.role, self.last_knock.clone())
+                {
+                    self.handle(now, Intent::Join { invite, name });
+                }
+            }
+            Intent::ShareScreen => self.handle(now, Intent::StartShare(ShareSettings::default())),
+            Intent::ApplyShare(settings) => {
+                // Resolution and fps never change mid-Share: restart it.
+                self.share_event(ShareEvent::Stop);
+                self.flush();
+                self.handle(now, Intent::StartShare(settings));
+            }
+            Intent::StartShare(settings) => {
+                self.media.settings = settings;
+                self.media.started = Some(now);
                 self.sync_members();
                 let bytes = (self.entropy)();
                 let share_id = ShareId(u64::from_le_bytes(bytes[..8].try_into().expect("8")));
                 if let Some(shares) = &mut self.media.shares
-                    && shares.start_share(share_id, Preset::Balanced).is_ok()
+                    && shares.start_share(share_id, settings.preset()).is_ok()
                 {
                     self.media.error = None;
                 }
@@ -447,6 +569,187 @@ impl<T: Transport, B: Backend> Session<T, B> {
         }
     }
 
+    /// Offers `peer` this Room's Invite over its own short connection,
+    /// dialled by EndpointId alone: the Relay and addresses come from lookup.
+    fn invite_known_peer(&mut self, now: Duration, peer: EndpointId) {
+        let Role::Owner(room) = &self.role else {
+            return;
+        };
+        if room.is_ended()
+            || self.known.get(&peer).is_none()
+            || room.members().iter().any(|m| m.endpoint_id == peer)
+            || self.outgoing.contains_key(&peer)
+        {
+            return;
+        }
+        let invite = room.invite();
+        let hello = ControlMessage::Hello(Hello {
+            proto: PROTO,
+            app_version: APP_VERSION.into(),
+            caps: Caps::empty(),
+            room_id: invite.room_id,
+            kind: HelloKind::InviteOffer {
+                invite,
+                profile: Profile {
+                    name: room.members()[0].name.clone(),
+                },
+            },
+        });
+        let sent = self.transport.connect(peer, "").and_then(|mut conn| {
+            conn.send_control(&encode_frame(&hello))?;
+            Ok(conn)
+        });
+        match sent {
+            Ok(conn) => {
+                self.invites.insert(peer, InviteState::Sending);
+                self.outgoing.insert(
+                    peer,
+                    OutgoingOffer {
+                        conn,
+                        dec: FrameDecoder::default(),
+                        deadline: now + OFFER_TIMEOUT,
+                    },
+                );
+            }
+            Err(_) => {
+                self.invites.insert(peer, InviteState::Failed);
+            }
+        }
+    }
+
+    /// Reads the acks of the offers this Room Owner sent: `Welcome` means
+    /// delivered, and the dialer then closes with `Leave`.
+    fn poll_outgoing(&mut self, now: Duration) {
+        let peers: Vec<_> = self.outgoing.keys().copied().collect();
+        for peer in peers {
+            let Some(offer) = self.outgoing.get_mut(&peer) else {
+                continue;
+            };
+            while let Some(bytes) = offer.conn.recv_control() {
+                offer.dec.push(&bytes);
+            }
+            let mut result = None;
+            while result.is_none() {
+                match offer.dec.next_message() {
+                    Ok(Some(ControlMessage::Welcome(_))) => result = Some(InviteState::Sent),
+                    Ok(Some(_)) => {}
+                    Ok(None) => break,
+                    Err(_) => result = Some(InviteState::Failed),
+                }
+            }
+            if result.is_none() && (offer.conn.close_reason().is_some() || offer.deadline <= now) {
+                result = Some(InviteState::Failed);
+            }
+            if let Some(state) = result {
+                if let Some(mut offer) = self.outgoing.remove(&peer) {
+                    offer.conn.close(CloseCode::Leave);
+                }
+                self.invites.insert(peer, state);
+            }
+        }
+        self.lingering
+            .retain_mut(|(conn, deadline)| match conn.close_reason() {
+                Some(_) => false,
+                None if *deadline <= now => {
+                    conn.close(CloseCode::Leave);
+                    false
+                }
+                None => true,
+            });
+    }
+
+    /// Decides what each newly accepted connection is from its first message.
+    fn poll_incoming(&mut self, now: Duration) {
+        while let Some(conn) = self.transport.accept() {
+            self.incoming.push((conn, FrameDecoder::default(), now));
+        }
+        for (mut conn, mut dec, since) in std::mem::take(&mut self.incoming) {
+            while let Some(bytes) = conn.recv_control() {
+                dec.push(&bytes);
+            }
+            match dec.next_message() {
+                Ok(Some(msg)) => self.classify(now, conn, dec, msg),
+                Ok(None) if conn.close_reason().is_none() => {
+                    if now.saturating_sub(since) >= FIRST_MESSAGE_TIMEOUT {
+                        conn.close(CloseCode::Refused);
+                    } else {
+                        self.incoming.push((conn, dec, since));
+                    }
+                }
+                Ok(None) => {}
+                Err(_) => conn.close(CloseCode::InternalError),
+            }
+        }
+    }
+
+    /// An Invite offer is answered whatever this Peer is doing. Any other
+    /// connection is a Room link, or refused outside a Room.
+    fn classify(
+        &mut self,
+        now: Duration,
+        mut conn: T::Connection,
+        dec: FrameDecoder,
+        msg: ControlMessage,
+    ) {
+        match msg {
+            ControlMessage::Hello(hello) if matches!(hello.kind, HelloKind::InviteOffer { .. }) => {
+                self.on_offer(now, conn, hello)
+            }
+            msg if matches!(self.role, Role::Owner(_) | Role::Joiner { .. }) => {
+                // A joiner may be dialed by a Member that saw it admitted first.
+                let from = conn.remote_id();
+                let relay_url = conn.remote_relay_url();
+                self.store_link(conn, dec);
+                self.on_message(now, from, &relay_url, msg);
+            }
+            _ => conn.close(CloseCode::Refused),
+        }
+    }
+
+    /// A Known Peer's Invite: acked and shown. Anyone else's, or one for a
+    /// Room its sender does not own, is refused.
+    fn on_offer(&mut self, now: Duration, mut conn: T::Connection, hello: Hello) {
+        let from = conn.remote_id();
+        let HelloKind::InviteOffer { invite, profile } = hello.kind else {
+            return;
+        };
+        if self.known.get(&from).is_none()
+            || invite.owner != from
+            || invite.room_id != hello.room_id
+        {
+            conn.close(CloseCode::Refused);
+            return;
+        }
+        if let Compat::Incompatible { .. } = negotiate(PROTO, hello.proto) {
+            let msg = ControlMessage::Incompatible(Incompatible {
+                proto: PROTO,
+                app_version: APP_VERSION.into(),
+            });
+            let _ = conn.send_control(&encode_frame(&msg));
+            conn.close(CloseCode::ProtocolIncompatible);
+            let name = normalize_name(&profile.name);
+            self.notice = Some(update_notice(&name, &hello.app_version));
+            return;
+        }
+        let welcome = ControlMessage::Welcome(Welcome {
+            proto: PROTO,
+            app_version: APP_VERSION.into(),
+            caps: Caps::empty(),
+        });
+        let _ = conn.send_control(&encode_frame(&welcome));
+        let mut name = normalize_name(&profile.name);
+        if name.is_empty() {
+            name = self
+                .known
+                .get(&from)
+                .map(|p| p.name.clone())
+                .unwrap_or_default();
+        }
+        self.offers.retain(|o| o.from != from);
+        self.offers.push(InviteOfferView { from, name, invite });
+        self.lingering.push((conn, now + OFFER_TIMEOUT));
+    }
+
     /// Sends our avatar to `to`, if we have one.
     fn send_avatar(&mut self, to: EndpointId) {
         let Some(jpeg) = &self.avatar else { return };
@@ -471,10 +774,21 @@ impl<T: Transport, B: Backend> Session<T, B> {
             return;
         }
         let local = self.transport.local_id();
+        let linked = self.linked();
         let shares = self.media.shares.get_or_insert_with(|| Shares::new(local));
         if ids != self.media.members {
             shares.handle(ShareEvent::Members(ids.clone()));
             self.media.members = ids;
+        }
+        // A dropped link keeps its Member's Share; its return resubscribes.
+        if linked != self.media.linked {
+            let old = std::mem::replace(&mut self.media.linked, linked.clone());
+            for id in old.iter().filter(|id| !linked.contains(id)) {
+                shares.handle(ShareEvent::LinkDown(*id));
+            }
+            for id in linked.iter().filter(|id| !old.contains(id)) {
+                shares.handle(ShareEvent::LinkUp(*id));
+            }
         }
     }
 
@@ -489,6 +803,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
         while self.media.engine.poll_event().is_some() {}
         self.media.shares = None;
         self.media.members.clear();
+        self.media.linked.clear();
         self.media.error = None;
     }
 
@@ -497,7 +812,9 @@ impl<T: Transport, B: Backend> Session<T, B> {
         let engine = &mut self.media.engine;
         match cmd {
             MediaCommand::StartShare { share_id, preset } => {
-                if let Err(e) = engine.start_share(share_id, preset) {
+                let settings = self.media.settings;
+                debug_assert_eq!(settings.preset(), preset);
+                if let Err(e) = engine.start_share_with(share_id, &settings) {
                     self.media.error = Some(problem(&e));
                     // Let the Room's Shares forget the Share that never ran.
                     self.share_event(ShareEvent::MediaState(ShareState {
@@ -519,6 +836,7 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 engine.remove_viewer(share_id, viewer)
             }
             MediaCommand::KeyframeRequest { share_id, .. } => engine.keyframe_request(share_id),
+            MediaCommand::Stalled { share_id } => engine.stalled(share_id, self.media.now),
         }
     }
 
@@ -635,6 +953,10 @@ impl<T: Transport, B: Backend> Session<T, B> {
         for (_, (mut conn, _)) in std::mem::take(&mut self.links) {
             conn.close(code);
         }
+        for (_, mut offer) in std::mem::take(&mut self.outgoing) {
+            offer.conn.close(CloseCode::Leave);
+        }
+        self.invites.clear();
         self.requests.clear();
         self.avatars.clear();
         self.forgotten.clear();
@@ -653,9 +975,8 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 Role::Owner(room) => room.members().iter().any(|m| m.endpoint_id == *id),
                 Role::Joiner {
                     member: Some(member),
-                    owner,
                     ..
-                } => id == owner || member.connected().contains(id),
+                } => member.peer_link(*id) == Some(PeerLink::Connected),
                 _ => false,
             })
             .collect()
@@ -663,24 +984,25 @@ impl<T: Transport, B: Backend> Session<T, B> {
 
     /// Keeps `conn` as the link to its Peer; a newer connection supersedes
     /// an older one.
-    fn store_link(&mut self, conn: T::Connection) {
+    fn store_link(&mut self, conn: T::Connection, dec: FrameDecoder) {
         let id = conn.remote_id();
-        if let Some((mut old, _)) = self.links.insert(id, (conn, FrameDecoder::default())) {
+        if let Some((mut old, _)) = self.links.insert(id, (conn, dec)) {
             old.close(CloseCode::Superseded);
         }
     }
 
     /// Moves bytes between the transport and the Room state machine.
     pub fn poll(&mut self, now: Duration) {
-        while let Some(conn) = self.transport.accept() {
-            // A joiner may be dialed by a Member that saw it admitted first.
-            if matches!(self.role, Role::Owner(_) | Role::Joiner { .. }) {
-                self.store_link(conn);
-            } else {
-                let mut conn = conn;
-                conn.close(CloseCode::Refused);
-            }
+        self.media.now = now;
+        if let Role::Joiner {
+            member: Some(member),
+            ..
+        } = &mut self.role
+        {
+            member.tick(now);
         }
+        self.poll_incoming(now);
+        self.poll_outgoing(now);
         let ids: Vec<_> = self.links.keys().copied().collect();
         for id in ids {
             let Some((conn, dec)) = self.links.get_mut(&id) else {
@@ -724,14 +1046,44 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 self.on_closed(now, id, code);
             }
         }
-        if let Role::Owner(room) = &mut self.role {
-            room.tick(now);
+        match &mut self.role {
+            Role::Owner(room) => room.tick(now),
+            Role::Joiner {
+                member: Some(member),
+                ..
+            } => member.tick(now),
+            _ => {}
         }
         self.flush();
         self.send_pings(now);
         self.pump_media(now);
         self.flush();
         self.sync_known();
+        self.end_if_out();
+    }
+
+    /// Ends the Room for this Member once its state machine is out of it:
+    /// past grace, or closed by the Room Owner.
+    fn end_if_out(&mut self) {
+        let Role::Joiner {
+            member: Some(member),
+            ..
+        } = &self.role
+        else {
+            return;
+        };
+        let outcome = match member.status() {
+            MemberStatus::Disconnected => JoinOutcome::Disconnected,
+            MemberStatus::Ended(CloseCode::Removed) => JoinOutcome::Removed,
+            MemberStatus::Ended(CloseCode::Leave) => return,
+            MemberStatus::Ended(_) => JoinOutcome::RoomEnded,
+            _ => return,
+        };
+        self.flush();
+        for (_, (mut conn, _)) in std::mem::take(&mut self.links) {
+            conn.close(CloseCode::Leave);
+        }
+        self.role = Role::Ended(outcome);
     }
 
     /// Sends our own Pings; answering and learning is in `pump_media`.
@@ -808,7 +1160,6 @@ impl<T: Transport, B: Backend> Session<T, B> {
 
     fn on_closed(&mut self, now: Duration, from: EndpointId, code: Option<CloseCode>) {
         self.clocks.remove(&from);
-        self.share_event(ShareEvent::Disconnected(from));
         match &mut self.role {
             Role::Owner(room) => room.handle(now, OwnerEvent::Disconnected(from)),
             Role::Joiner {
@@ -817,25 +1168,25 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 owner,
                 ..
             } => {
-                if *owner != from {
-                    if let Some(member) = member {
-                        member.handle(MemberEvent::Closed { from });
+                if let Some(member) = member {
+                    // Admitted: the Member keeps every link through grace.
+                    member.handle(match code {
+                        Some(code) => MemberEvent::ClosedWith { from, code },
+                        None => MemberEvent::Closed { from },
+                    });
+                    if *owner != from {
+                        joiner.handle(JoinEvent::Closed { from, code });
                     }
+                    return;
+                }
+                if *owner != from {
                     joiner.handle(JoinEvent::Closed { from, code });
                     return;
                 }
-                let admitted = matches!(joiner.state(), JoinState::Admitted(_));
                 joiner.handle(JoinEvent::Closed { from, code });
-                let outcome = if admitted {
-                    match code {
-                        Some(CloseCode::Removed) => JoinOutcome::Removed,
-                        _ => JoinOutcome::RoomEnded,
-                    }
-                } else {
-                    match joiner.state() {
-                        JoinState::Ended(end) => outcome(end),
-                        _ => return,
-                    }
+                let outcome = match joiner.state() {
+                    JoinState::Ended(end) => outcome(end),
+                    _ => return,
                 };
                 if outcome == JoinOutcome::Incompatible
                     && let Some(theirs) = joiner.incompatible()
@@ -878,13 +1229,12 @@ impl<T: Transport, B: Backend> Session<T, B> {
             match cmd {
                 Command::Connect { to, relay_url } => {
                     match self.transport.connect(to, &relay_url) {
-                        Ok(conn) => self.store_link(conn),
+                        Ok(conn) => self.store_link(conn, FrameDecoder::default()),
                         Err(_) => match &mut self.role {
                             Role::Joiner {
                                 member: Some(member),
-                                owner,
                                 ..
-                            } if *owner != to => member.handle(MemberEvent::Closed { from: to }),
+                            } => member.handle(MemberEvent::Closed { from: to }),
                             _ => self.role = Role::Ended(JoinOutcome::Unreachable),
                         },
                     }

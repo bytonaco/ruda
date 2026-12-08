@@ -23,6 +23,10 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"
 i18n-embed = { version = "0.16", features = ["fluent-system", "desktop-requester"] }
 i18n-embed-fl = "0.10"
 rust-embed = "8"
+sys-locale = "0.3"
+fluent-langneg = "0.13"
+fluent-bundle = "0.16"
+fluent-syntax = "0.12"
 whoami = "2"
 getrandom = "0.4"
 velopack = "1.2.161"
@@ -42,6 +46,9 @@ raw-window-handle = "0.6"
 # Needs the patched GPUI; see `ui::video`.
 [target.'cfg(all(target_os = "windows", ruda_zero_copy))'.dependencies]
 gpui_windows.workspace = true
+
+[build-dependencies]
+fluent-syntax = "0.12"
 
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }

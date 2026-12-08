@@ -1,5 +1,6 @@
 //! The Profile name, kept only on this device.
 
+use crate::i18n::Language;
 use std::path::{Path, PathBuf};
 
 /// The OS user's full name, else their login name.
@@ -36,6 +37,23 @@ pub fn save(path: &Path, name: &str) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
     }
     std::fs::write(path, name)
+}
+
+/// The language choice file beside the name file.
+fn language_path(profile_path: &Path) -> PathBuf {
+    profile_path.with_file_name("language")
+}
+
+/// The saved language choice; `None` before one was made.
+pub fn load_language(profile_path: &Path) -> Option<Language> {
+    Language::from_setting(&std::fs::read_to_string(language_path(profile_path)).ok()?)
+}
+
+pub fn save_language(profile_path: &Path, language: Language) -> std::io::Result<()> {
+    if let Some(dir) = profile_path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(language_path(profile_path), language.setting())
 }
 
 /// The avatar file beside the name file.

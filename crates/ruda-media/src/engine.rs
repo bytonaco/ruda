@@ -10,7 +10,7 @@
 use crate::RateController;
 use crate::share::{Clock, Notify, Share, ShareHandle, ShareThreads};
 use crate::viewer::{Outgoing, ReceiverThread, ShareReceiver, ViewerSender, Wake};
-use crate::{Error, Slot};
+use crate::{Error, ShareSettings, Slot, StallWatch, Tile};
 use ruda_capture::{Capture, GpuFrame};
 use ruda_codec::{Decoder, Encoder};
 use ruda_proto::{
@@ -31,6 +31,22 @@ pub trait Backend {
     /// An encoder for frames of `size`, the capture's.
     fn encoder(&mut self, preset: Preset, size: (u32, u32)) -> Result<Self::Encoder, Error>;
     fn decoder(&mut self) -> Result<Self::Decoder, Error>;
+
+    /// Capture for a Sharer's own settings. Backends that honour resolution,
+    /// fps or cursor choices override it; the default knows presets only.
+    fn capture_with(&mut self, settings: &ShareSettings) -> Result<Self::Capture, Error> {
+        self.capture(settings.preset())
+    }
+
+    /// An encoder for a Sharer's own settings, see
+    /// [`capture_with`](Self::capture_with).
+    fn encoder_with(
+        &mut self,
+        settings: &ShareSettings,
+        size: (u32, u32),
+    ) -> Result<Self::Encoder, Error> {
+        self.encoder(settings.preset(), size)
+    }
 }
 
 /// Fake capture and codecs: frames without pixels.
@@ -59,6 +75,20 @@ impl Backend for FakeBackend {
 
     fn decoder(&mut self) -> Result<Self::Decoder, Error> {
         Ok(Default::default())
+    }
+
+    fn capture_with(&mut self, settings: &ShareSettings) -> Result<Self::Capture, Error> {
+        Ok(ruda_capture::fake::FakeCapture::new(settings.fps))
+    }
+
+    fn encoder_with(
+        &mut self,
+        settings: &ShareSettings,
+        size: (u32, u32),
+    ) -> Result<Self::Encoder, Error> {
+        Ok(ruda_codec::fake::FakeEncoder::new(
+            settings.encode_config(size),
+        ))
     }
 }
 
@@ -192,6 +222,8 @@ pub struct MediaEngine<B: Backend> {
     share: Option<Own<B>>,
     senders: BTreeMap<EndpointId, ViewerSender>,
     receivers: BTreeMap<ShareId, Decode<B::Decoder>>,
+    /// Stall UI per watched Share.
+    stalls: BTreeMap<ShareId, StallWatch>,
     /// Bitrate policy of the local Share.
     rate: Option<RateController>,
     /// Feedback owed to the Sharer of each watched Share.
@@ -209,6 +241,7 @@ impl<B: Backend> MediaEngine<B> {
             share: None,
             senders: BTreeMap::new(),
             receivers: BTreeMap::new(),
+            stalls: BTreeMap::new(),
             rate: None,
             reports: BTreeMap::new(),
             past_wait: Duration::ZERO,
@@ -260,13 +293,22 @@ impl<B: Backend> MediaEngine<B> {
     }
 
     pub fn start_share(&mut self, share_id: ShareId, preset: Preset) -> Result<(), Error> {
+        self.start_share_with(share_id, &ShareSettings::from_preset(preset))
+    }
+
+    /// Starts the local Share with a Sharer's own settings.
+    pub fn start_share_with(
+        &mut self,
+        share_id: ShareId,
+        settings: &ShareSettings,
+    ) -> Result<(), Error> {
         if self.share.is_some() {
             return Err(Error::AlreadySharing);
         }
-        let capture = self.backend.capture(preset)?;
-        let encoder = self.backend.encoder(preset, capture.size())?;
-        let share = Share::new(share_id, preset, capture, encoder);
-        self.rate = Some(RateController::for_preset(preset));
+        let capture = self.backend.capture_with(settings)?;
+        let encoder = self.backend.encoder_with(settings, capture.size())?;
+        let share = Share::with_settings(share_id, settings, capture, encoder);
+        self.rate = Some(RateController::for_settings(settings));
         self.events
             .push_back(MediaEvent::ShareState(share.handle().state()));
         self.share = Some(match &self.threads {
@@ -429,6 +471,7 @@ impl<B: Backend> MediaEngine<B> {
     }
 
     pub fn unwatch(&mut self, share_id: ShareId) {
+        self.stalls.remove(&share_id);
         self.reports.remove(&share_id);
         if let Some(r) = self.receivers.remove(&share_id) {
             self.past_wait = self.past_wait.max(r.display().stats().max_wait);
@@ -465,16 +508,41 @@ impl<B: Backend> MediaEngine<B> {
         }
         match self.receivers.get_mut(&header.share_id) {
             Some(Decode::Inline(receiver)) => {
-                if let Some(reason) = receiver.receive(now, bytes).keyframe_needed {
+                let errors = receiver.decode_errors();
+                let outcome = receiver.receive(now, bytes);
+                if outcome.keyframe_needed.is_none() && receiver.decode_errors() == errors {
+                    self.stalls.entry(header.share_id).or_default().frame(now);
+                }
+                if let Some(reason) = outcome.keyframe_needed {
                     self.events.push_back(MediaEvent::KeyframeNeeded {
                         share_id: header.share_id,
                         reason,
                     });
                 }
             }
-            Some(Decode::Thread(thread)) => thread.push(now, bytes.to_vec()),
+            Some(Decode::Thread(thread)) => {
+                // Decoded off-thread: a frame arriving ends the gap.
+                self.stalls.entry(header.share_id).or_default().frame(now);
+                thread.push(now, bytes.to_vec());
+            }
             None => {}
         }
+    }
+
+    /// The link to a watched Share's Sharer dropped: its tile freezes.
+    pub fn stalled(&mut self, share_id: ShareId, now: Duration) {
+        if self.receivers.contains_key(&share_id) {
+            self.stalls.entry(share_id).or_default().gap(now);
+        }
+    }
+
+    /// What the tile of a watched Share shows.
+    pub fn tile(&self, share_id: ShareId, now: Duration) -> Option<Tile> {
+        self.receivers.contains_key(&share_id).then(|| {
+            self.stalls
+                .get(&share_id)
+                .map_or(Tile::Live, |w| w.tile(now))
+        })
     }
 
     pub fn decode_errors(&self) -> u64 {

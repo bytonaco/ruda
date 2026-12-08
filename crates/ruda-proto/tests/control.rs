@@ -170,6 +170,46 @@ fn unknown_trailing_fields_are_skipped() {
     assert_eq!(profile.name, "Ana");
 }
 
+fn offer() -> Hello {
+    Hello {
+        kind: HelloKind::InviteOffer {
+            invite: ruda_proto::Invite {
+                owner: EndpointId([1; 32]),
+                relay_url: "https://r.example".into(),
+                room_id: RoomId([7; 16]),
+                token: InviteToken([9; 16]),
+            },
+            profile: Profile { name: "Ana".into() },
+        },
+        ..hello()
+    }
+}
+
+#[test]
+fn invite_offer_round_trips_as_hello_kind_three() {
+    let bytes = encode_frame(&ControlMessage::Hello(offer()));
+    assert_eq!(decode_all(&bytes), vec![ControlMessage::Hello(offer())]);
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    assert_eq!(hex, INVITE_OFFER_GOLDEN);
+}
+
+#[test]
+fn invite_offer_with_a_corrupt_invite_is_malformed() {
+    let mut bytes = encode_frame(&ControlMessage::Hello(offer()));
+    // The invite is a byte string starting with its version byte.
+    let at = bytes
+        .windows(3)
+        .position(|w| w == [0x58, 0x52, 0x01])
+        .unwrap()
+        + 2;
+    bytes[at] = 99;
+    let mut d = FrameDecoder::default();
+    d.push(&bytes);
+    assert_eq!(d.next_message(), Err(FrameError::Malformed));
+}
+
+const INVITE_OFFER_GOLDEN: &str = "7b8200818582010065302e312e300150070707070707070707070707070707078203825852010101010101010101010101010101010101010101010101010101010101010101070707070707070707070707070707070909090909090909090909090909090968747470733a2f2f722e6578616d706c658163416e61";
+
 #[test]
 fn mesh_hello_carries_the_roster_epoch() {
     let mesh = Hello {
@@ -177,7 +217,18 @@ fn mesh_hello_carries_the_roster_epoch() {
         ..hello()
     };
     let bytes = encode_frame(&ControlMessage::Hello(mesh.clone()));
-    // Index 1 is kept for `Resume`: Mesh is variant 2.
+    // Index 1 is `Resume`: Mesh is variant 2.
     assert!(bytes.ends_with(&[0x82, 0x02, 0x81, 0x05]), "{bytes:02x?}");
     assert_eq!(decode_all(&bytes), vec![ControlMessage::Hello(mesh)]);
+}
+
+#[test]
+fn resume_hello_takes_index_one_and_carries_the_roster_epoch() {
+    let resume = Hello {
+        kind: HelloKind::Resume { roster_epoch: 7 },
+        ..hello()
+    };
+    let bytes = encode_frame(&ControlMessage::Hello(resume.clone()));
+    assert!(bytes.ends_with(&[0x82, 0x01, 0x81, 0x07]), "{bytes:02x?}");
+    assert_eq!(decode_all(&bytes), vec![ControlMessage::Hello(resume)]);
 }

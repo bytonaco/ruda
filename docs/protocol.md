@@ -33,6 +33,17 @@ Enum members that are indexed too (`HelloKind`, `ShareStatus`, `Codec`,
 `Preset`, `KeyframeReason`, `PauseReason`) follow the same rule: an index is
 never reused or renumbered.
 
+## Invite offers
+
+`HelloKind::InviteOffer { invite, profile }` (index 3) lets a Room Owner send
+a Known Peer its Invite in the app. The dialer reaches the Peer by
+EndpointId alone (address lookup), sends the `Hello` with `room_id` set to the
+Invite's, and the acceptor acks with `Welcome`; the dialer then closes with
+`0 Leave`. The acceptor closes with `8 Refused` when the dialer is not one of
+its Known Peers or `invite.owner` is not the dialer. The offer opens no Room
+link: the recipient still knocks and the Room Owner still admits. The Invite
+travels as one CBOR byte string holding its binary layout.
+
 ## Media streams
 
 A uni stream starts with a type varint.
@@ -47,6 +58,26 @@ payload. The header begins with `header_len: u16` (counting itself), so a
 reader skips any bytes past the fields it knows. `proto 1.0` writes 40 bytes:
 `header_len`, `share_id u64`, `generation u32`, `frame_id u64`, `layer u8`,
 `flags u8`, `capture_ts_us u64`, `send_ts_us u64`. New fields are appended.
+
+## Hello kinds
+
+| Index | `HelloKind` | Sent by                                                   |
+| ----- | ----------- | --------------------------------------------------------- |
+| 0     | `Knock`     | a joiner, with the Invite token and its `Profile`         |
+| 1     | `Resume`    | a Member redialing the Room Owner within grace, no token  |
+| 2     | `Mesh`      | the Member with the smaller EndpointId, to another Member |
+
+## Reconnect and grace
+
+Connections send a keep-alive every 2 s and are lost after 10 s idle. A lost
+link is redialed with backoff 0.5, 1, 2, 4, then 5 s: the Room Owner's link by
+the Member (`Resume { roster_epoch }`), a Member link by the smaller
+EndpointId (`Mesh`). Within 30 s the redial needs no admission; the Room Owner
+answers `Resume` with `Welcome` and its current `Roster`. After 30 s the Room
+Owner drops the Member, sends a new roster, and answers a late `Resume` with
+`3 DroppedAfterGrace`. A Member whose Room Owner stays away 30 s while its
+mesh holds treats the Room as ended. A newer connection to the same Peer
+closes the older with `9 Superseded`.
 
 ## Profile and avatar
 
