@@ -751,24 +751,49 @@ impl RudaApp {
         let Some(room) = self.room(cx) else {
             return Vec::new();
         };
-        let video = self.video.read(cx);
         room.shares
             .iter()
             .filter(|s| s.watching && !self.popouts.contains_key(&s.share_id))
-            .map(|s| Tile {
-                share_id: s.share_id,
-                name: s.name.clone(),
-                has_frame: video.frame(s.share_id).is_some(),
-                stall: s.stall,
-                delivery: s.delivery,
-                status: room
-                    .statuses
-                    .iter()
-                    .find(|(sharer, _)| *sharer == s.sharer)
-                    .map_or(ruda_proto::ShareStatus::Live, |(_, status)| *status),
-                failed: s.failed,
-            })
+            .map(|s| self.tile(room, s, cx))
             .collect()
+    }
+
+    fn tile(&self, room: &RoomView, s: &crate::state::ShareView, cx: &App) -> Tile {
+        Tile {
+            share_id: s.share_id,
+            name: s.name.clone(),
+            has_frame: self.video.read(cx).frame(s.share_id).is_some(),
+            stall: s.stall,
+            delivery: s.delivery,
+            status: room
+                .statuses
+                .iter()
+                .find(|(sharer, _)| *sharer == s.sharer)
+                .map_or(ruda_proto::ShareStatus::Live, |(_, status)| *status),
+            failed: s.failed,
+        }
+    }
+
+    /// The watched Share's tile state wherever it shows: grid, fullscreen
+    /// or pop-out.
+    fn watched_tile(&self, share_id: ShareId, cx: &App) -> Option<Tile> {
+        let room = self.room(cx)?;
+        let s = room
+            .shares
+            .iter()
+            .find(|s| s.share_id == share_id && s.watching)?;
+        Some(self.tile(room, s, cx))
+    }
+
+    /// The note over a watched Share in any view, as [`Self::tile_note`].
+    pub fn share_note(&self, share_id: ShareId, cx: &App) -> Option<String> {
+        tile_note(&self.watched_tile(share_id, cx)?)
+    }
+
+    /// Whether a watched Share shows dimmed in any view.
+    pub fn share_dimmed(&self, share_id: ShareId, cx: &App) -> bool {
+        self.watched_tile(share_id, cx)
+            .is_some_and(|t| tile_dimmed(&t))
     }
 
     /// "Your window closed" while this Peer's Share is paused because its
@@ -1391,11 +1416,21 @@ impl RudaApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let picture = share_picture(self.video.read(cx).picture(share_id));
+        let dimmed = self.share_dimmed(share_id, cx);
+        let note = self.share_note(share_id, cx);
         div()
             .size_full()
             .relative()
             .bg(gpui::black())
-            .child(picture)
+            .child(
+                div()
+                    .size_full()
+                    .when(dimmed, |d| d.opacity(0.4))
+                    .child(picture),
+            )
+            .when_some(note, |d, note| {
+                d.child(picture_note(note, "fullscreen-note"))
+            })
             .child(name_chip(&name))
             .child(
                 div()
@@ -1735,10 +1770,7 @@ impl RudaApp {
             let share_id = t.share_id;
             let has_audio = room.audio_shares.contains(&share_id);
             let muted = room.muted_shares.contains(&share_id);
-            // A stalled tile keeps its last frame: nothing new reaches the slot.
-            let dimmed = t.stall.dimmed()
-                || t.failed
-                || matches!(t.status, ruda_proto::ShareStatus::Paused(_));
+            let dimmed = tile_dimmed(t);
             let picture = div()
                 .size_full()
                 .when(dimmed, |d| d.opacity(0.4))
@@ -2146,7 +2178,25 @@ fn share_picture(picture: Option<AnyElement>) -> AnyElement {
     }
 }
 
-/// The Sharer's name over a corner of the picture.
+/// A stalled tile keeps its last frame (nothing new reaches the slot) and
+/// dims once it reconnects; a failed or paused one dims too.
+fn tile_dimmed(tile: &Tile) -> bool {
+    tile.stall.dimmed() || tile.failed || matches!(tile.status, ruda_proto::ShareStatus::Paused(_))
+}
+
+/// The note over a dimmed picture, centred, for the fullscreen and pop-out
+/// views.
+pub(crate) fn picture_note(note: String, selector: &'static str) -> gpui::Div {
+    div()
+        .absolute()
+        .inset_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .debug_selector(move || selector.into())
+        .child(note)
+}
+
 /// "Reconnecting…" over a dimmed tile, else "Connection too slow for this
 /// Share" while its Sharer has paused our path.
 fn tile_note(tile: &Tile) -> Option<String> {

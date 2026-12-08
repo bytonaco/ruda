@@ -190,6 +190,32 @@ fn a_share_shown_nowhere_has_its_layout_dropped(cx: &mut TestAppContext) {
     assert!(h.grid().is_empty());
 }
 
+fn reconnecting(n: u8) -> ShareView {
+    ShareView {
+        stall: ruda_media::Tile::Reconnecting,
+        ..share(n, true)
+    }
+}
+
+#[gpui::test]
+fn a_stalled_share_dims_and_says_reconnecting_in_fullscreen(cx: &mut TestAppContext) {
+    let h = open(cx, view(vec![reconnecting(1)]));
+    h.app
+        .update(h.cx, |a, cx| a.enter_fullscreen(ShareId(1), cx));
+    h.cx.run_until_parked();
+    assert!(h.cx.debug_bounds("fullscreen-note").is_some());
+}
+
+#[gpui::test]
+fn a_stalled_share_says_reconnecting_in_its_pop_out(cx: &mut TestAppContext) {
+    let h = open(cx, view(vec![reconnecting(1)]));
+    h.app.update(h.cx, |a, cx| a.pop_out(ShareId(1), cx));
+    assert_eq!(
+        h.app.read_with(h.cx, |a, cx| a.share_note(ShareId(1), cx)),
+        Some("Reconnecting…".to_string())
+    );
+}
+
 #[gpui::test]
 fn stop_watching_from_a_pop_out_unsubscribes(cx: &mut TestAppContext) {
     let mut h = open(cx, view(vec![share(1, true)]));

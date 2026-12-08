@@ -4,7 +4,7 @@
 //! serves every window showing the Share.
 
 use super::video::Video;
-use super::{Kind, RudaApp, button, name_chip, share_picture};
+use super::{Kind, RudaApp, button, name_chip, picture_note, share_picture};
 use crate::{fl, theme};
 use gpui::{
     App, Bounds, Context, Entity, Render, SharedString, TitlebarOptions, WeakEntity, Window,
@@ -58,6 +58,10 @@ pub(super) fn open(
                 .ok();
         });
         cx.new(|cx| {
+            // Snapshots change the stall note: redraw with the Room window.
+            if let Some(app) = app.upgrade() {
+                cx.observe(&app, |_, _, cx| cx.notify()).detach();
+            }
             // Closing the window with its own close button sends the Share
             // back to the Room grid.
             cx.on_release(move |_, cx| {
@@ -81,6 +85,15 @@ impl Render for PopOutView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let share_id = self.share_id;
         let picture = share_picture(self.video.read(cx).picture(share_id));
+        // Stalls dim here as on the grid tile.
+        let (dimmed, note) = self
+            .app
+            .upgrade()
+            .map(|app| {
+                let app = app.read(cx);
+                (app.share_dimmed(share_id, cx), app.share_note(share_id, cx))
+            })
+            .unwrap_or_default();
         let on_top = self.keep_on_top;
         let group = SharedString::from("popout");
         let controls = div()
@@ -136,7 +149,13 @@ impl Render for PopOutView {
             .bg(gpui::black())
             .text_color(theme::text())
             .text_size(theme::text_size())
-            .child(picture)
+            .child(
+                div()
+                    .size_full()
+                    .when(dimmed, |d| d.opacity(0.4))
+                    .child(picture),
+            )
+            .when_some(note, |d, note| d.child(picture_note(note, "popout-note")))
             .child(name_chip(&self.name))
             .child(controls)
     }
