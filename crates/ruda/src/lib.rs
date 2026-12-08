@@ -10,6 +10,7 @@ pub mod peers;
 pub mod profile;
 pub mod session;
 pub mod share_dialog;
+pub mod source_picker;
 pub mod state;
 pub mod theme;
 pub mod ui;

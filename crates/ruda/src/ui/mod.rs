@@ -11,6 +11,7 @@ mod popout;
 mod profile_form;
 mod settings;
 mod share_dialog;
+use crate::source_picker::GridItem;
 use share_dialog::preset_name;
 pub mod video;
 
@@ -207,6 +208,11 @@ pub struct RudaApp {
     dialog: Option<ShareDialog>,
     /// The bottom bar's preset menu is open.
     preset_menu: bool,
+    /// The Source grid of the dialog's Source tab, where the OS has no
+    /// picker of its own.
+    source_grid: Vec<GridItem>,
+    /// The grid refresh loop, while the Source tab shows.
+    grid_task: Option<Task<()>>,
     _ticker: Task<()>,
 }
 
@@ -288,6 +294,8 @@ impl RudaApp {
             popouts: BTreeMap::new(),
             dialog: None,
             preset_menu: false,
+            source_grid: Vec::new(),
+            grid_task: None,
             _ticker: ticker,
         }
     }
@@ -649,6 +657,26 @@ impl RudaApp {
                         watching: s.watching,
                     }),
                 }
+            })
+            .collect()
+    }
+
+    /// What each Member's Share captures, parallel to
+    /// [`member_rows`](Self::member_rows): "Window · Docs". Empty for a
+    /// Member who is not sharing or has not said yet.
+    pub fn member_sources(&self, cx: &App) -> Vec<Option<String>> {
+        let Some(room) = self.room(cx) else {
+            return Vec::new();
+        };
+        room.member_ids
+            .iter()
+            .map(|id| {
+                let view = if Some(*id) == room.local {
+                    room.share_source.as_ref().filter(|_| room.sharing)
+                } else {
+                    room.sources.iter().find(|(s, _)| s == id).map(|(_, v)| v)
+                };
+                view.map(share_dialog::source_chip)
             })
             .collect()
     }
@@ -1318,6 +1346,7 @@ impl RudaApp {
                 .child(div().flex_1().child(shown_name(name)))
         };
         let notes = self.member_links(cx);
+        let sources = self.member_sources(cx);
         let members =
             self.member_rows(cx)
                 .into_iter()
@@ -1341,7 +1370,18 @@ impl RudaApp {
                                 24.,
                             ),
                         ))
-                        .child(div().flex_1().child(shown_name(&row.name)))
+                        .child(div().flex_1().child(shown_name(&row.name)).when_some(
+                            sources.get(i).cloned().flatten(),
+                            |d, chip| {
+                                d.child(
+                                    div()
+                                        .debug_selector(move || format!("member-source-{i}"))
+                                        .text_size(theme::small_size())
+                                        .text_color(theme::muted())
+                                        .child(chip),
+                                )
+                            },
+                        ))
                         .when_some(notes.get(i).cloned().flatten(), |d, note| {
                             d.child(muted(note))
                         })
@@ -1622,6 +1662,13 @@ impl RudaApp {
             .border_color(theme::border())
             .bg(theme::elevated())
             .child(share_button)
+            .when(bar.sharing, |d| {
+                d.child(
+                    button("change-source", fl!("source-change"), Kind::Ghost)
+                        .debug_selector(|| "change-source".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.change_source(cx))),
+                )
+            })
             .when_some(bar.preset, |d, preset| {
                 d.child(
                     button("preset-menu", preset_name(preset), Kind::Ghost)
