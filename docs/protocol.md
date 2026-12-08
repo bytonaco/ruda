@@ -29,6 +29,7 @@ index.
 | 8     | `Incompatible`   | acceptor to dialer         |
 | 9     | `Profile`        | either side, any link      |
 | 10    | `Delivery`       | Sharer to one Viewer       |
+| 11    | `RelayChanged`   | Member to Room Owner       |
 
 Enum members that are indexed too (`HelloKind`, `ShareStatus`, `Codec`,
 `Preset`, `KeyframeReason`, `PauseReason`, `Delivery`) follow the same rule:

@@ -196,6 +196,13 @@ pub enum ControlMessage {
         #[n(1)]
         delivery: Delivery,
     },
+    /// A Member's home Relay changed: sent to the Room Owner, which
+    /// updates the roster entry and resends the roster.
+    #[n(11)]
+    RelayChanged {
+        #[n(0)]
+        url: String,
+    },
 }
 
 /// How much of a Share one Viewer gets, as its Sharer measures the path.

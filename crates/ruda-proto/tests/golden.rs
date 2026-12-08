@@ -140,6 +140,13 @@ fn control_vectors() -> Vec<(&'static str, ControlMessage, &'static str)> {
             },
             "05820a820701",
         ),
+        (
+            "relay_changed",
+            ControlMessage::RelayChanged {
+                url: "https://r.example".into(),
+            },
+            "15820b817168747470733a2f2f722e6578616d706c65",
+        ),
     ]
 }
 
