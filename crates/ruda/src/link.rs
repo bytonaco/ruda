@@ -13,6 +13,15 @@ pub fn invite_from_args<I: IntoIterator<Item = String>>(args: I) -> Option<Strin
     })
 }
 
+/// The `ruda://` link inside pasted text, such as a copied Invite message
+/// (a line of words followed by the link). `None` if the text has none.
+pub fn find_invite(text: &str) -> Option<&str> {
+    text.split_whitespace().find(|word| {
+        word.get(..SCHEME.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(SCHEME))
+    })
+}
+
 fn reg(args: &[&str]) -> Vec<String> {
     args.iter().map(|s| s.to_string()).collect()
 }

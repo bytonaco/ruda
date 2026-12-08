@@ -34,6 +34,17 @@ Enum members that are indexed too (`HelloKind`, `ShareStatus`, `Codec`,
 `Preset`, `KeyframeReason`, `PauseReason`, `Delivery`) follow the same rule: an index is
 never reused or renumbered.
 
+## Invite offers
+
+`HelloKind::InviteOffer { invite, profile }` (index 3) lets a Room Owner send
+a Known Peer its Invite in the app. The dialer reaches the Peer by
+EndpointId alone (address lookup), sends the `Hello` with `room_id` set to the
+Invite's, and the acceptor acks with `Welcome`; the dialer then closes with
+`0 Leave`. The acceptor closes with `8 Refused` when the dialer is not one of
+its Known Peers or `invite.owner` is not the dialer. The offer opens no Room
+link: the recipient still knocks and the Room Owner still admits. The Invite
+travels as one CBOR byte string holding its binary layout.
+
 ## Media streams
 
 A uni stream starts with a type varint.

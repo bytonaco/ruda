@@ -5,6 +5,7 @@
 //! it; the view-model methods are what tests assert on.
 
 mod field;
+mod language;
 mod layout;
 mod popout;
 mod profile_form;
@@ -19,10 +20,14 @@ use crate::avatar;
 use crate::diagnostics::Report;
 use crate::fingerprint;
 use crate::fl;
+use crate::i18n::{self, Language};
+use crate::link;
 use crate::logging::{self, LogLevel};
 use crate::peers::{display_name, format_date};
 use crate::profile;
-use crate::state::{Intent, JoinOutcome, MemberLink, Phase, RoomStore, RoomView, ShareProblem};
+use crate::state::{
+    Intent, InviteState, JoinOutcome, MemberLink, Phase, RoomStore, RoomView, ShareProblem,
+};
 use crate::theme;
 use crate::update::Updater;
 use crate::update_policy::Trigger;
@@ -80,6 +85,26 @@ pub struct KnownPeerRow {
     pub name: String,
     /// `YYYY-MM-DD`.
     pub last_seen: String,
+}
+
+/// One Known Peer the Room Owner can invite from the sidebar.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InviteRow {
+    pub peer: EndpointId,
+    /// "Nickname (Profile name)" when they differ.
+    pub name: String,
+    /// How the offer went, once one was sent.
+    pub status: Option<String>,
+}
+
+/// An Invite a Known Peer offered this Peer, with its Join and Dismiss.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfferCard {
+    pub from: EndpointId,
+    /// "<name> invited you to a Room".
+    pub title: String,
+    /// Joining would leave the Room this Peer is in: ask first.
+    pub confirm_leave: bool,
 }
 
 /// The joiner's card while knocking, and how the knock ended.
@@ -150,6 +175,7 @@ pub struct RudaApp {
     /// This Peer's own avatar: the 256x256 JPEG, if it has one.
     avatar: Option<Vec<u8>>,
     profile_path: Option<PathBuf>,
+    language: Language,
     form: Entity<ProfileForm>,
     settings: Option<WindowHandle<SettingsView>>,
     log_level: LogLevel,
@@ -158,6 +184,10 @@ pub struct RudaApp {
     /// The Known Peer being renamed, and its field.
     renaming: Option<(EndpointId, Entity<TextField>)>,
     copied: bool,
+    /// The sidebar's Known Peer list is open.
+    inviting: bool,
+    /// The offer whose Join waits for a click that confirms leaving the Room.
+    confirm_leave: Option<EndpointId>,
     video: Entity<Video>,
     /// The Share filling the Room window, if any.
     fullscreen: Option<ShareId>,
@@ -206,10 +236,14 @@ impl RudaApp {
             .as_deref()
             .map(logging::load_level)
             .unwrap_or_default();
+        let language = profile_path
+            .as_deref()
+            .and_then(profile::load_language)
+            .unwrap_or_default();
         let first_avatar = avatar.clone();
         let form = cx.new(|cx| ProfileForm::new(prefill, first_avatar, cx));
         let invite_field =
-            cx.new(|cx| TextField::new(String::new(), fl!("home-join-placeholder").into(), cx));
+            cx.new(|cx| TextField::localized(String::new(), || fl!("home-join-placeholder"), cx));
         // Countdowns redraw once a second.
         let ticker = cx.spawn(async move |this, cx| {
             loop {
@@ -224,6 +258,7 @@ impl RudaApp {
             name,
             avatar,
             profile_path,
+            language,
             form,
             settings: None,
             log_level,
@@ -231,6 +266,8 @@ impl RudaApp {
             invite_invalid: false,
             renaming: None,
             copied: false,
+            inviting: false,
+            confirm_leave: None,
             video,
             fullscreen: None,
             popouts: BTreeMap::new(),
@@ -298,6 +335,141 @@ impl RudaApp {
                 last_seen: format_date(k.last_seen),
             })
             .collect()
+    }
+
+    /// Known Peers the Room Owner can still invite: not in the Room yet.
+    pub fn invitable_peers(&self, cx: &App) -> Vec<InviteRow> {
+        let Some(room) = self.room(cx).filter(|r| r.owner) else {
+            return Vec::new();
+        };
+        let mut known = self.store.read(cx).snapshot().known.clone();
+        known.sort_by(|a, b| b.last_seen.cmp(&a.last_seen).then(a.name.cmp(&b.name)));
+        known
+            .into_iter()
+            .filter(|k| !room.member_ids.contains(&k.id))
+            .map(|k| InviteRow {
+                peer: k.id,
+                name: display_name(k.nickname.as_deref(), &k.name),
+                status: room.invites.iter().find(|(id, _)| *id == k.id).map(
+                    |(_, state)| match state {
+                        InviteState::Sending => fl!("invite-peer-sending"),
+                        InviteState::Sent => fl!("invite-peer-sent"),
+                        InviteState::Failed => fl!("invite-peer-failed"),
+                    },
+                ),
+            })
+            .collect()
+    }
+
+    /// Offers the Room Owner's Invite to a Known Peer.
+    pub fn invite_known_peer(&mut self, peer: EndpointId, cx: &mut Context<Self>) {
+        self.send(Intent::InviteKnownPeer(peer), cx);
+    }
+
+    /// Invites Known Peers offered this Peer, oldest first.
+    pub fn invite_offers(&self, cx: &App) -> Vec<OfferCard> {
+        self.store
+            .read(cx)
+            .snapshot()
+            .offers
+            .iter()
+            .map(|o| OfferCard {
+                from: o.from,
+                title: fl!("invite-offer-title", name = o.name.as_str()),
+                confirm_leave: self.confirm_leave == Some(o.from),
+            })
+            .collect()
+    }
+
+    /// Join knocks with the offered Invite. Inside a Room it asks first:
+    /// the second click leaves that Room and knocks.
+    pub fn join_offer(&mut self, from: EndpointId, cx: &mut Context<Self>) {
+        let Some(name) = self.name.clone() else {
+            return;
+        };
+        let Some(invite) = self
+            .store
+            .read(cx)
+            .snapshot()
+            .offers
+            .iter()
+            .find(|o| o.from == from)
+            .map(|o| o.invite.clone())
+        else {
+            return;
+        };
+        if self.room(cx).is_some() && self.confirm_leave != Some(from) {
+            self.confirm_leave = Some(from);
+            cx.notify();
+            return;
+        }
+        self.confirm_leave = None;
+        self.copied = false;
+        self.send(Intent::Join { invite, name }, cx);
+    }
+
+    pub fn dismiss_offer(&mut self, from: EndpointId, cx: &mut Context<Self>) {
+        if self.confirm_leave == Some(from) {
+            self.confirm_leave = None;
+        }
+        self.send(Intent::DismissInvite(from), cx);
+    }
+
+    /// The cards that float over Home and the Room for each offer.
+    fn offers_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let cards = self.invite_offers(cx);
+        if cards.is_empty() {
+            return None;
+        }
+        let items = cards.into_iter().enumerate().map(|(i, c)| {
+            let from = c.from;
+            let (label, hint) = if c.confirm_leave {
+                (
+                    fl!("invite-offer-leave-and-join"),
+                    fl!("invite-offer-leave-first"),
+                )
+            } else {
+                (fl!("invite-offer-join"), fl!("invite-offer-body"))
+            };
+            card()
+                .w(px(320.))
+                .child(title(c.title))
+                .child(muted(hint))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            button(("join-offer", i), label, Kind::Primary)
+                                .debug_selector(move || format!("join-offer-{i}"))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.join_offer(from, cx)),
+                                ),
+                        )
+                        .child(
+                            button(
+                                ("dismiss-offer", i),
+                                fl!("invite-offer-dismiss"),
+                                Kind::Ghost,
+                            )
+                            .debug_selector(move || format!("dismiss-offer-{i}"))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.dismiss_offer(from, cx)),
+                            ),
+                        ),
+                )
+        });
+        Some(
+            div()
+                .absolute()
+                .top_2()
+                .right_2()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .children(items)
+                .into_any_element(),
+        )
     }
 
     /// Gives a Known Peer a local Nickname; blank clears it.
@@ -780,6 +952,25 @@ impl RudaApp {
         self.name.as_deref()
     }
 
+    /// The language choice: System, or one of the shipped locales.
+    pub fn language(&self) -> Language {
+        self.language
+    }
+
+    /// Switches the UI language live and keeps the choice on this device.
+    /// Every window redraws in the new language.
+    pub fn set_language(&mut self, language: Language, cx: &mut Context<Self>) {
+        self.language = language;
+        i18n::set_language(language);
+        if let Some(path) = &self.profile_path
+            && let Err(e) = profile::save_language(path, language)
+        {
+            eprintln!("could not save the language: {e}");
+        }
+        cx.refresh_windows();
+        cx.notify();
+    }
+
     /// The quiet "Restart to update" label, once an update is downloaded.
     pub fn update_indicator(&self, cx: &App) -> Option<String> {
         cx.try_global::<Updater>()?.ready_version()?;
@@ -843,7 +1034,10 @@ impl RudaApp {
         let Some(name) = self.name.clone() else {
             return;
         };
-        match Invite::parse(self.invite_field.read(cx).text().trim()) {
+        // The field may hold a whole copied Invite message: take its link.
+        let text = self.invite_field.read(cx).text().to_string();
+        let link = link::find_invite(&text).unwrap_or(text.trim());
+        match Invite::parse(link) {
             Ok(invite) => {
                 self.invite_invalid = false;
                 self.copied = false;
@@ -858,7 +1052,9 @@ impl RudaApp {
 
     fn copy_invite(&mut self, cx: &mut Context<Self>) {
         if let Some(invite) = self.room(cx).map(|r| r.invite.clone()) {
-            cx.write_to_clipboard(ClipboardItem::new_string(invite));
+            // One line in the sender's language, then the untranslated link.
+            let message = format!("{} {invite}", fl!("invite-share-message"));
+            cx.write_to_clipboard(ClipboardItem::new_string(message));
             self.copied = true;
             cx.notify();
         }
@@ -870,6 +1066,12 @@ impl RudaApp {
             .child(title(fl!("first-run-title")))
             .child(muted(fl!("first-run-body")))
             .child(self.form.clone())
+            .child(muted(fl!("language-title")))
+            .child(language::picker(
+                self.language,
+                cx,
+                |this: &mut Self, language, _, cx| this.set_language(language, cx),
+            ))
             .child(
                 div().flex().justify_end().child(
                     button("save-name", fl!("first-run-continue"), Kind::Primary)
@@ -1173,6 +1375,48 @@ impl RudaApp {
                             this.send(Intent::ResetInvite, cx)
                         })),
                 )
+            })
+            .when(room.owner, |d| {
+                let rows = self.invitable_peers(cx);
+                let empty = rows.is_empty();
+                let sending = fl!("invite-peer-sending");
+                let list = rows.into_iter().enumerate().map(|(i, row)| {
+                    let peer = row.peer;
+                    let can_send = row.status.as_deref() != Some(sending.as_str());
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .py_1()
+                        .child(div().flex_1().child(shown_name(&row.name)))
+                        .when_some(row.status.clone(), |d, s| d.child(muted(s)))
+                        .when(can_send, |d| {
+                            d.child(
+                                button(("invite-peer", i), fl!("invite-peer-send"), Kind::Ghost)
+                                    .debug_selector(move || format!("invite-peer-{i}"))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.invite_known_peer(peer, cx)
+                                    })),
+                            )
+                        })
+                });
+                d.child(
+                    button("invite-known-peer", fl!("invite-peer"), Kind::Ghost)
+                        .debug_selector(|| "invite-known-peer".into())
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.inviting = !this.inviting;
+                            cx.notify()
+                        })),
+                )
+                .when(self.inviting, |d| {
+                    d.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .when(empty, |d| d.child(muted(fl!("invite-peer-none"))))
+                            .children(list),
+                    )
+                })
             })
             .child(
                 div()
@@ -1516,10 +1760,12 @@ impl Render for RudaApp {
         if let Some(model) = self.waiting_card(cx) {
             return root.child(centered(self.waiting(model, cx)));
         }
+        let offers = self.offers_overlay(cx);
         match self.room(cx).cloned() {
             Some(room) => root.child(self.room_window(&room, cx)),
             None => root.child(centered(self.home(cx))),
         }
+        .when_some(offers, |d, o| d.child(o))
     }
 }
 
