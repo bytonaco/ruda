@@ -12,9 +12,9 @@
 #![allow(non_upper_case_globals)]
 
 use crate::annexb::{Packed, Packetizer, unpack};
-use crate::{Kind, hevc};
 use crate::present::{Present, must_move, present};
 use crate::{Decoder, EncodeConfig, EncodedFrame, Encoder, Error, GpuFrame};
+use crate::{Kind, hevc};
 use ruda_capture::windows::{Device, Frame, Readback, Texture, com_init, render_device};
 use std::collections::VecDeque;
 use std::mem::ManuallyDrop;
@@ -22,8 +22,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_DECODER, D3D11_BIND_SHADER_RESOURCE, D3D11_DECODER_PROFILE_H264_VLD_NOFGT,
-    D3D11_DECODER_PROFILE_HEVC_VLD_MAIN,
-    D3D11_TEXTURE2D_DESC, ID3D11Texture2D, ID3D11VideoDevice,
+    D3D11_DECODER_PROFILE_HEVC_VLD_MAIN, D3D11_TEXTURE2D_DESC, ID3D11Texture2D, ID3D11VideoDevice,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
 use windows::Win32::Media::MediaFoundation::*;

@@ -104,7 +104,9 @@ fn a_decoder_refuses_the_other_codecs_bitstream() {
         .unwrap();
     assert!(FakeDecoder::default().decode(&hevc.data).is_err());
     assert_eq!(
-        FakeDecoder::with_kind(Kind::Hevc).decode(&hevc.data).unwrap(),
+        FakeDecoder::with_kind(Kind::Hevc)
+            .decode(&hevc.data)
+            .unwrap(),
         frame(1)
     );
 }

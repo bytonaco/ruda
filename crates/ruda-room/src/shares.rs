@@ -1,6 +1,7 @@
 use crate::Command;
 use ruda_proto::{
-    Caps, Codec, ControlMessage, Delivery, EndpointId, KeyframeReason, Preset, ShareId, ShareState, ShareStatus,
+    Caps, Codec, ControlMessage, Delivery, EndpointId, KeyframeReason, Preset, ShareId, ShareState,
+    ShareStatus,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 

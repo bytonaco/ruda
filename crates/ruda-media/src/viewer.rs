@@ -10,10 +10,17 @@ use ruda_proto::{
     encode_video_frame,
 };
 use ruda_transport::{Connection, Priority};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::any::Any;
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
+
+/// A Viewer asks again for an IDR after a failed decode this many times
+/// within [`RETRY_WINDOW`]; one failure more and it gives up on the codec.
+pub const RETRY_BUDGET: usize = 3;
+pub const RETRY_WINDOW: Duration = Duration::from_secs(10);
 
 /// A frame not delivered within this is reset by the transport.
 pub const SEND_DEADLINE: Duration = Duration::from_millis(250);
@@ -44,6 +51,9 @@ pub struct ViewerSender {
     slot: ViewerSlot,
     awaiting_keyframe: bool,
     delivery: Delivery,
+    /// The generation of the last frame sent: a new one means a new
+    /// encoder, which this Viewer joins at its IDR.
+    generation: u32,
 }
 
 impl ViewerSender {
@@ -53,6 +63,7 @@ impl ViewerSender {
             slot,
             awaiting_keyframe: true,
             delivery: Delivery::Full,
+            generation: share.state().generation,
         }
     }
 
@@ -87,6 +98,11 @@ impl ViewerSender {
 
     pub fn poll(&mut self, now: Duration) -> Option<Outgoing> {
         let frame = self.slot.take(now)?;
+        let generation = self.share.state().generation;
+        if generation != self.generation {
+            self.generation = generation;
+            self.awaiting_keyframe = true;
+        }
         if !carries(self.delivery, frame.layer) || (self.awaiting_keyframe && !frame.keyframe) {
             return None;
         }
@@ -130,6 +146,9 @@ impl ViewerSender {
 pub struct ReceiveOutcome {
     /// Ask the Sharer for an IDR.
     pub keyframe_needed: Option<KeyframeReason>,
+    /// The decoder failed past its retry budget: this device cannot play
+    /// the Share's codec. Set once.
+    pub gave_up: bool,
 }
 
 /// The one decode of a subscribed Share; its output slot serves every
@@ -141,6 +160,9 @@ pub struct ShareReceiver<D> {
     display: Arc<Slot<GpuFrame>>,
     asked_keyframe: bool,
     decode_errors: u64,
+    /// When keyframes failed to decode, within [`RETRY_WINDOW`].
+    failures: VecDeque<Duration>,
+    given_up: bool,
 }
 
 impl<D: Decoder> ShareReceiver<D> {
@@ -152,7 +174,18 @@ impl<D: Decoder> ShareReceiver<D> {
             display: Arc::new(Slot::new()),
             asked_keyframe: false,
             decode_errors: 0,
+            failures: VecDeque::new(),
+            given_up: false,
         }
+    }
+
+    /// Decodes with `decoder` from now on, as after a codec switch: it
+    /// waits for the new stream's IDR and its budget starts afresh.
+    pub fn set_decoder(&mut self, decoder: D) {
+        self.decoder = decoder;
+        self.asked_keyframe = false;
+        self.failures.clear();
+        self.given_up = false;
     }
 
     pub fn share_id(&self) -> ShareId {
@@ -197,12 +230,33 @@ impl<D: Decoder> ShareReceiver<D> {
                 if !matches!(e, CodecError::NeedKeyframe) {
                     self.decode_errors += 1;
                 }
-                if self.asked_keyframe {
+                if header.is_keyframe() && !matches!(e, CodecError::NeedKeyframe) {
+                    // The IDR we waited for failed: that is a retry spent.
+                    self.asked_keyframe = false;
+                    self.failures.push_back(now);
+                    while self
+                        .failures
+                        .front()
+                        .is_some_and(|t| now.saturating_sub(*t) > RETRY_WINDOW)
+                    {
+                        self.failures.pop_front();
+                    }
+                    if self.failures.len() > RETRY_BUDGET {
+                        let first = !self.given_up;
+                        self.given_up = true;
+                        return ReceiveOutcome {
+                            keyframe_needed: None,
+                            gave_up: first,
+                        };
+                    }
+                }
+                if self.asked_keyframe || self.given_up {
                     return ReceiveOutcome::default();
                 }
                 self.asked_keyframe = true;
                 ReceiveOutcome {
                     keyframe_needed: Some(KeyframeReason::DecoderReset),
+                    gave_up: false,
                 }
             }
         }
@@ -221,6 +275,9 @@ pub struct ReceiverThread {
     keyframes: mpsc::Receiver<KeyframeReason>,
     display: Arc<Slot<GpuFrame>>,
     decode_errors: Arc<AtomicU64>,
+    /// A decoder for the thread to switch to before its next frame.
+    mailbox: Arc<Mutex<Option<Box<dyn Any + Send>>>>,
+    gave_up: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -233,13 +290,24 @@ impl<D: Decoder + 'static> ShareReceiver<D> {
         let display = self.display.clone();
         let decode_errors = Arc::new(AtomicU64::new(0));
         let errors = decode_errors.clone();
+        let mailbox: Arc<Mutex<Option<Box<dyn Any + Send>>>> = Arc::default();
+        let new_decoder = mailbox.clone();
+        let gave_up = Arc::new(AtomicBool::new(false));
+        let gave_up_flag = gave_up.clone();
         let share_id = self.share_id;
         let thread = thread::Builder::new()
             .name(format!("ruda-decode-{}", share_id.0))
             .spawn(move || {
                 for (now, bytes) in rx {
+                    let swap = new_decoder.lock().unwrap_or_else(|e| e.into_inner()).take();
+                    if let Some(decoder) = swap.and_then(|d| d.downcast::<D>().ok()) {
+                        self.set_decoder(*decoder);
+                    }
                     let before = self.display.stats().puts;
                     let out = self.receive(now, &bytes);
+                    if out.gave_up {
+                        gave_up_flag.store(true, Ordering::Relaxed);
+                    }
                     errors.store(self.decode_errors, Ordering::Relaxed);
                     if let Some(reason) = out.keyframe_needed {
                         let _ = keyframe_tx.send(reason);
@@ -256,6 +324,8 @@ impl<D: Decoder + 'static> ShareReceiver<D> {
             keyframes,
             display,
             decode_errors,
+            mailbox,
+            gave_up,
             thread: Some(thread),
         }
     }
@@ -271,6 +341,18 @@ impl ReceiverThread {
         if let Some(frames) = &self.frames {
             let _ = frames.send((now, bytes));
         }
+    }
+
+    /// Decodes with `decoder` from the next frame on, after a codec switch.
+    pub fn set_decoder<D: Decoder + 'static>(&self, decoder: D) {
+        *self.mailbox.lock().unwrap_or_else(|e| e.into_inner()) = Some(Box::new(decoder));
+        self.gave_up.store(false, Ordering::Relaxed);
+    }
+
+    /// Whether the decoder failed past its retry budget; true until a new
+    /// decoder is set.
+    pub fn gave_up(&self) -> bool {
+        self.gave_up.load(Ordering::Relaxed)
     }
 
     /// An IDR request from the decoder, if any.

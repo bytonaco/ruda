@@ -249,9 +249,11 @@ extern "C" fn on_encoded(
     // invalidated; `src` is the `Meta` boxed for this frame.
     let sink = unsafe { &*(refcon as *const Sink) };
     let meta = (!src.is_null()).then(|| unsafe { Box::from_raw(src.cast::<Meta>()) });
-    let out = guard("encoder callback", || encoded(sink.0, meta, status, info, sbuf))
-        .map_err(|e| Error::Backend(e.to_string()))
-        .and_then(|r| r);
+    let out = guard("encoder callback", || {
+        encoded(sink.0, meta, status, info, sbuf)
+    })
+    .map_err(|e| Error::Backend(e.to_string()))
+    .and_then(|r| r);
     let _ = sink.1.lock().unwrap_or_else(|e| e.into_inner()).send(out);
 }
 

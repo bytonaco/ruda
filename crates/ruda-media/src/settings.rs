@@ -3,7 +3,7 @@
 
 use crate::{preset_bitrate, preset_floor};
 use ruda_codec::EncodeConfig;
-use ruda_proto::Preset;
+use ruda_proto::{Codec, Preset};
 
 /// Lowest and highest bitrate a Sharer can set, in bits per second.
 pub const MIN_BITRATE: u32 = 500_000;
@@ -42,6 +42,29 @@ impl ResolutionCap {
     }
 }
 
+/// The Codec setting of the Share dialog's Advanced tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CodecChoice {
+    /// The Room's best choice: H.264.
+    #[default]
+    Auto,
+    H264,
+    /// Offered only while every Member decodes it in hardware.
+    Hevc,
+}
+
+impl CodecChoice {
+    pub const ALL: [CodecChoice; 3] = [CodecChoice::Auto, CodecChoice::H264, CodecChoice::Hevc];
+
+    /// The codec this choice asks for.
+    pub fn requested(self) -> Codec {
+        match self {
+            CodecChoice::Auto | CodecChoice::H264 => Codec::H264,
+            CodecChoice::Hevc => Codec::Hevc,
+        }
+    }
+}
+
 /// One Share's settings. `base` is the Quality Preset they started from:
 /// the one "Back to" returns to, and the source of Auto bitrate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +75,7 @@ pub struct ShareSettings {
     /// `None` is Auto: the base preset's target.
     pub bitrate: Option<u32>,
     pub cursor: bool,
+    pub codec: CodecChoice,
 }
 
 impl Default for ShareSettings {
@@ -77,7 +101,13 @@ impl ShareSettings {
             fps,
             bitrate: None,
             cursor: true,
+            codec: CodecChoice::Auto,
         }
+    }
+
+    /// The codec these settings ask for; the Room may fall back to H.264.
+    pub fn requested_codec(&self) -> Codec {
+        self.codec.requested()
     }
 
     /// The Quality Preset these settings still are, or `Custom` after any

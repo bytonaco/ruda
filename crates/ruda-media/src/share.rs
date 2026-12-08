@@ -54,6 +54,9 @@ struct Fanout {
     bitrate: u32,
     /// Set when `bitrate` changed and the encoder has not been told yet.
     bitrate_changed: bool,
+    /// An encoder for a new codec, taken by the encode stage before its
+    /// next frame.
+    replacement: Option<Box<dyn Encoder>>,
 }
 
 /// A callback from a pipeline thread.
@@ -88,6 +91,23 @@ impl ShareHandle {
             slot.close();
             f.removed_wait = f.removed_wait.max(slot.stats().max_wait);
         }
+    }
+
+    /// Switches the Share to `encoder`'s codec: a new generation, so frames
+    /// of the old encoder are dropped everywhere, and an IDR at once.
+    /// Returns the new state for the Room to announce.
+    pub fn replace_encoder(&self, codec: Codec, encoder: Box<dyn Encoder>) -> ShareState {
+        let mut f = self.lock();
+        f.state.codec = codec;
+        f.state.generation += 1;
+        f.replacement = Some(encoder);
+        f.bitrate_changed = true;
+        f.gate.reset();
+        for slot in f.viewers.values() {
+            // Frames of the old codec are no use to anyone.
+            let _ = slot.take(Duration::ZERO);
+        }
+        f.state
     }
 
     /// Calls `notify` on the encode thread after every encoded frame.
@@ -151,6 +171,10 @@ impl<C: Capture> CaptureStage<C> {
 
 struct EncodeStage<E> {
     encoder: E,
+    /// Takes over from `encoder` after a codec switch.
+    replaced: Option<Box<dyn Encoder>>,
+    /// The generation of the encoder in use.
+    epoch: u32,
     handle: ShareHandle,
 }
 
@@ -158,14 +182,25 @@ impl<E: Encoder> EncodeStage<E> {
     fn encode(&mut self, frame: GpuFrame, now: Duration) -> Result<(), Error> {
         let (keyframe, bitrate) = {
             let mut f = self.handle.lock();
+            if let Some(new) = f.replacement.take() {
+                self.replaced = Some(new);
+                self.epoch = f.state.generation;
+            }
             let bitrate = std::mem::take(&mut f.bitrate_changed).then_some(f.bitrate);
             (f.gate.take(now), bitrate)
         };
         if let Some(bps) = bitrate {
             // A refused change keeps the old bitrate; the Share goes on.
-            let _ = self.encoder.set_bitrate(bps);
+            let _ = match &mut self.replaced {
+                Some(e) => e.set_bitrate(bps),
+                None => self.encoder.set_bitrate(bps),
+            };
         }
-        let encoded = match self.encoder.encode(frame, keyframe) {
+        let result = match &mut self.replaced {
+            Some(e) => e.encode(frame, keyframe),
+            None => self.encoder.encode(frame, keyframe),
+        };
+        let encoded = match result {
             Ok(encoded) => Arc::new(encoded),
             Err(CodecError::FrameDropped) => {
                 // The IDR is still owed.
@@ -178,6 +213,11 @@ impl<E: Encoder> EncodeStage<E> {
         };
         let notify = {
             let mut f = self.handle.lock();
+            if self.epoch != f.state.generation {
+                // A codec switch landed during this encode: it is the old
+                // codec's frame.
+                return Ok(());
+            }
             if encoded.keyframe {
                 f.keyframes += 1;
             }
@@ -215,12 +255,29 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
         capture: C,
         encoder: E,
     ) -> Self {
+        Self::with_codec(
+            share_id,
+            settings,
+            settings.requested_codec(),
+            capture,
+            encoder,
+        )
+    }
+
+    /// A Share whose `encoder` makes `codec`.
+    pub fn with_codec(
+        share_id: ShareId,
+        settings: &ShareSettings,
+        codec: Codec,
+        capture: C,
+        encoder: E,
+    ) -> Self {
         let (width, height) = capture.size();
         let state = ShareState {
             share_id,
             generation: 0,
             state: ShareStatus::Live,
-            codec: Codec::H264,
+            codec,
             preset: settings.preset(),
             width,
             height,
@@ -238,6 +295,7 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
                 on_encoded: None,
                 bitrate: settings.target_bitrate(),
                 bitrate_changed: false,
+                replacement: None,
             })),
             captured: captured.clone(),
         };
@@ -246,7 +304,12 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
                 capture,
                 out: captured,
             },
-            encode: EncodeStage { encoder, handle },
+            encode: EncodeStage {
+                encoder,
+                replaced: None,
+                epoch: 0,
+                handle,
+            },
         }
     }
 
