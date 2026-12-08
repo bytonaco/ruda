@@ -4,6 +4,7 @@
 //! GPUI's `surface()` draws (ADR 0002). Rudá's own windows are left out by
 //! an app filter.
 
+pub mod audio;
 #[doc(hidden)]
 pub mod cf;
 

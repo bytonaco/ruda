@@ -41,3 +41,45 @@ impl Capture for FakeCapture {
         }))
     }
 }
+
+/// Fake audio capture: a 440 Hz tone, cut into chunks as the pipeline
+/// clock advances.
+pub struct FakeAudioCapture {
+    /// Samples per channel delivered so far.
+    delivered: u64,
+}
+
+impl FakeAudioCapture {
+    pub fn new() -> Self {
+        FakeAudioCapture { delivered: 0 }
+    }
+}
+
+impl Default for FakeAudioCapture {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl crate::audio::AudioCapture for FakeAudioCapture {
+    fn poll(&mut self, now: Duration) -> Result<Vec<crate::audio::PcmChunk>, Error> {
+        use crate::audio::{CHANNELS, PcmChunk, SAMPLE_RATE};
+        let due = (now.as_micros() as u64) * u64::from(SAMPLE_RATE) / 1_000_000;
+        if due <= self.delivered {
+            return Ok(Vec::new());
+        }
+        let first = self.delivered;
+        let samples = (first..due)
+            .flat_map(|i| {
+                let t = i as f32 / SAMPLE_RATE as f32;
+                let s = (t * 440.0 * std::f32::consts::TAU).sin() * 0.5;
+                [s; CHANNELS]
+            })
+            .collect();
+        self.delivered = due;
+        Ok(vec![PcmChunk {
+            capture_ts_us: first * 1_000_000 / u64::from(SAMPLE_RATE),
+            samples,
+        }])
+    }
+}

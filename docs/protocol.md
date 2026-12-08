@@ -103,10 +103,21 @@ A datagram starts with a type byte.
 
 | Type | Datagram   |
 | ---- | ---------- |
-| 0    | audio (reserved) |
+| 0    | audio      |
 | 1    | `Feedback` |
 | 2    | `Ping`     |
 | 3    | `Pong`     |
+
+Audio is one Opus packet per datagram: 48 kHz stereo, 10 ms, in-band FEC, 128
+kbps (64 kbps for Light). After the type comes a little-endian header led by
+`header_len: u8` (counting itself; `proto 1.0` writes 25): `share_id u64`,
+`generation u32`, `seq u32`, `capture_ts_us u64`; the rest is the Opus packet,
+at most 1174 bytes. `seq` counts up per packet and wraps. `capture_ts_us` is
+the packet's first sample on the Sharer's pipeline clock, the same clock as
+the video frames', so a Viewer plays audio against it and never delays video.
+A Sharer sends audio to every subscribed Viewer, ahead of video on the same
+connection (QUIC sends datagrams before stream data) and whatever the video's
+state. Packets of an older generation are dropped.
 
 `Feedback` goes from a Viewer to the Sharer about every 50 ms while
 subscribed. After the type comes a little-endian header led by

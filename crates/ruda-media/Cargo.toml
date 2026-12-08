@@ -20,6 +20,7 @@ ruda-capture.workspace = true
 ruda-codec.workspace = true
 ruda-transport.workspace = true
 thiserror.workspace = true
+cpal.workspace = true
 
 [dev-dependencies]
 ruda-media = { path = ".", features = ["fake"] }

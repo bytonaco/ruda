@@ -1,5 +1,6 @@
 //! Thin platform wrapper for capture. Platform modules are cfg-gated.
 
+pub mod audio;
 #[cfg(feature = "fake")]
 pub mod fake;
 #[cfg(target_os = "macos")]
