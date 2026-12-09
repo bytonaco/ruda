@@ -1,7 +1,7 @@
 //! Capture permission taken away and system sleep, through the Room driver
 //! over the in-memory transport with scripted fake media.
 
-use ruda::session::Session;
+use ruda::session::RoomDriver;
 use ruda::state::{Intent, Phase, RoomView, ShareProblem};
 use ruda_media::{FakeFaults, MediaEngine, ScriptedBackend};
 use ruda_proto::{EndpointId, Invite};
@@ -14,8 +14,8 @@ const SECOND: Duration = Duration::from_secs(1);
 
 struct World {
     net: MemNetwork,
-    ana: Session<MemEndpoint, ScriptedBackend>,
-    bia: Session<MemEndpoint, ScriptedBackend>,
+    ana: RoomDriver<MemEndpoint, ScriptedBackend>,
+    bia: RoomDriver<MemEndpoint, ScriptedBackend>,
     /// Ana's fake capture and codecs.
     faults: FakeFaults,
 }
@@ -32,12 +32,12 @@ fn entropy(seed: u8) -> Box<dyn FnMut() -> [u8; 16] + Send> {
 fn room() -> World {
     let net = MemNetwork::new(1);
     let faults = FakeFaults::new();
-    let ana = Session::with_media(
+    let ana = RoomDriver::with_media(
         net.endpoint(ANA),
         entropy(0),
         MediaEngine::new(ScriptedBackend::new(faults.clone())),
     );
-    let bia = Session::with_media(
+    let bia = RoomDriver::with_media(
         net.endpoint(BIA),
         entropy(100),
         MediaEngine::new(ScriptedBackend::new(FakeFaults::new())),
@@ -85,14 +85,14 @@ impl World {
     }
 }
 
-fn view<T: ruda_transport::Transport>(s: &Session<T, ScriptedBackend>) -> RoomView {
+fn view<T: ruda_transport::Transport>(s: &RoomDriver<T, ScriptedBackend>) -> RoomView {
     match s.snapshot().phase {
         Phase::Room(room) => room,
         other => panic!("not in a Room: {other:?}"),
     }
 }
 
-fn in_room<T: ruda_transport::Transport>(s: &Session<T, ScriptedBackend>) -> bool {
+fn in_room<T: ruda_transport::Transport>(s: &RoomDriver<T, ScriptedBackend>) -> bool {
     matches!(s.snapshot().phase, Phase::Room(_))
 }
 

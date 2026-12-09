@@ -1,7 +1,7 @@
 //! Shares through the Room driver over the in-memory transport, with fake
 //! capture and codecs: Share screen, Watch, frames shown, Stop sharing.
 
-use ruda::session::Session;
+use ruda::session::RoomDriver;
 use ruda::state::{Intent, Phase, RoomView, ShareProblem};
 use ruda_media::{Backend, FakeBackend, MediaEngine, NoMedia};
 use ruda_proto::{Caps, EndpointId, Invite};
@@ -13,8 +13,8 @@ const BIA: EndpointId = EndpointId([2; 32]);
 
 struct World<B: Backend> {
     net: MemNetwork,
-    ana: Session<MemEndpoint, B>,
-    bia: Session<MemEndpoint, B>,
+    ana: RoomDriver<MemEndpoint, B>,
+    bia: RoomDriver<MemEndpoint, B>,
 }
 
 fn entropy(seed: u8) -> Box<dyn FnMut() -> [u8; 16] + Send> {
@@ -28,8 +28,8 @@ fn entropy(seed: u8) -> Box<dyn FnMut() -> [u8; 16] + Send> {
 /// Ana's Room with Bia admitted.
 fn room<B: Backend>(backend: impl Fn() -> B) -> World<B> {
     let net = MemNetwork::new(1);
-    let ana = Session::with_media(net.endpoint(ANA), entropy(0), MediaEngine::new(backend()));
-    let bia = Session::with_media(net.endpoint(BIA), entropy(100), MediaEngine::new(backend()));
+    let ana = RoomDriver::with_media(net.endpoint(ANA), entropy(0), MediaEngine::new(backend()));
+    let bia = RoomDriver::with_media(net.endpoint(BIA), entropy(100), MediaEngine::new(backend()));
     let mut w = World { net, ana, bia };
     w.ana
         .handle(w.now(), Intent::CreateRoom { name: "Ana".into() });
@@ -58,7 +58,7 @@ impl<B: Backend> World<B> {
     }
 }
 
-fn view<T: ruda_transport::Transport, B: Backend>(s: &Session<T, B>) -> RoomView {
+fn view<T: ruda_transport::Transport, B: Backend>(s: &RoomDriver<T, B>) -> RoomView {
     match s.snapshot().phase {
         Phase::Room(room) => room,
         other => panic!("not in a Room: {other:?}"),
@@ -177,12 +177,12 @@ fn a_member_without_hevc_decode_keeps_the_share_on_h264_and_is_named() {
     use ruda_proto::Codec;
     // Ana has the hardware; Bia's device does not.
     let net = MemNetwork::new(1);
-    let ana = Session::with_media(
+    let ana = RoomDriver::with_media(
         net.endpoint(ANA),
         entropy(0),
         MediaEngine::new(WithCaps(FakeBackend, Caps(3))),
     );
-    let bia = Session::with_media(
+    let bia = RoomDriver::with_media(
         net.endpoint(BIA),
         entropy(100),
         MediaEngine::new(WithCaps(FakeBackend, Caps::empty())),

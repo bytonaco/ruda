@@ -110,7 +110,7 @@ struct Media<B: Backend> {
     source: Option<Source>,
 }
 
-pub struct Session<T: Transport, B: Backend = NoMedia> {
+pub struct RoomDriver<T: Transport, B: Backend = NoMedia> {
     transport: T,
     entropy: Entropy,
     role: Role,
@@ -150,16 +150,16 @@ pub struct Session<T: Transport, B: Backend = NoMedia> {
     home_relay: String,
 }
 
-impl<T: Transport> Session<T> {
+impl<T: Transport> RoomDriver<T> {
     /// A session whose device has no media: every Share fails.
     pub fn new(transport: T, entropy: Entropy) -> Self {
         Self::with_media(transport, entropy, MediaEngine::new(NoMedia))
     }
 }
 
-impl<T: Transport, B: Backend> Session<T, B> {
+impl<T: Transport, B: Backend> RoomDriver<T, B> {
     pub fn with_media(transport: T, entropy: Entropy, engine: MediaEngine<B>) -> Self {
-        Session {
+        RoomDriver {
             transport,
             entropy,
             role: Role::Idle,

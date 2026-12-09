@@ -2,7 +2,7 @@
 //! an unreachable own Relay and the 15 s dial limit, over the in-memory
 //! transport.
 
-use ruda::session::Session;
+use ruda::session::RoomDriver;
 use ruda::state::{Intent, JoinOutcome, Phase};
 use ruda_proto::{EndpointId, Invite};
 use ruda_transport::Path;
@@ -14,21 +14,21 @@ const BIA: EndpointId = EndpointId([2; 32]);
 
 struct World {
     net: MemNetwork,
-    ana: Session<MemEndpoint>,
-    bia: Session<MemEndpoint>,
+    ana: RoomDriver<MemEndpoint>,
+    bia: RoomDriver<MemEndpoint>,
 }
 
 fn world() -> World {
     let net = MemNetwork::new(1);
     let mut n = 0u8;
-    let ana = Session::new(
+    let ana = RoomDriver::new(
         net.endpoint(ANA),
         Box::new(move || {
             n += 1;
             [n; 16]
         }),
     );
-    let bia = Session::new(net.endpoint(BIA), Box::new(|| [0; 16]));
+    let bia = RoomDriver::new(net.endpoint(BIA), Box::new(|| [0; 16]));
     World { net, ana, bia }
 }
 
@@ -83,7 +83,7 @@ impl World {
     }
 }
 
-fn relayed(s: &Session<MemEndpoint>) -> Vec<bool> {
+fn relayed(s: &RoomDriver<MemEndpoint>) -> Vec<bool> {
     match s.snapshot().phase {
         Phase::Room(room) => room.relayed,
         other => panic!("not in a Room: {other:?}"),

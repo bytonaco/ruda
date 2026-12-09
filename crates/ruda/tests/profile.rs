@@ -2,7 +2,7 @@
 //! reach everyone, before admission for the Room Owner, and edits are live.
 
 use ruda::avatar;
-use ruda::session::Session;
+use ruda::session::RoomDriver;
 use ruda::state::{Intent, Phase, Snapshot};
 use ruda_proto::{EndpointId, Invite};
 use ruda_transport::mem::{MemEndpoint, MemNetwork};
@@ -13,22 +13,22 @@ const BIA: EndpointId = EndpointId([2; 32]);
 
 struct World {
     net: MemNetwork,
-    ana: Session<MemEndpoint>,
-    bia: Session<MemEndpoint>,
+    ana: RoomDriver<MemEndpoint>,
+    bia: RoomDriver<MemEndpoint>,
 }
 
 impl World {
     fn new() -> Self {
         let net = MemNetwork::new(1);
         let mut n = 0u8;
-        let ana = Session::new(
+        let ana = RoomDriver::new(
             net.endpoint(ANA),
             Box::new(move || {
                 n += 1;
                 [n; 16]
             }),
         );
-        let bia = Session::new(net.endpoint(BIA), Box::new(|| [0; 16]));
+        let bia = RoomDriver::new(net.endpoint(BIA), Box::new(|| [0; 16]));
         World { net, ana, bia }
     }
 
@@ -42,7 +42,12 @@ impl World {
         }
     }
 
-    fn profile(who: &mut Session<MemEndpoint>, now: Duration, name: &str, colour: Option<[u8; 3]>) {
+    fn profile(
+        who: &mut RoomDriver<MemEndpoint>,
+        now: Duration,
+        name: &str,
+        colour: Option<[u8; 3]>,
+    ) {
         who.handle(
             now,
             Intent::SetProfile {

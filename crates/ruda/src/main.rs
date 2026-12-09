@@ -10,7 +10,7 @@ use ruda::instance::{self, Claim};
 use ruda::link;
 use ruda::peers;
 use ruda::profile;
-use ruda::session::Session;
+use ruda::session::RoomDriver;
 use ruda::state::{Intent, RoomStore, Snapshot};
 use ruda::ui::RudaApp;
 use ruda::ui::video::Video;
@@ -272,7 +272,7 @@ async fn drive(
         return;
     }
     let entropy = Box::new(|| random().expect("the OS random source worked at startup"));
-    let mut session = Session::with_media(transport, entropy, media);
+    let mut session = RoomDriver::with_media(transport, entropy, media);
     if let Some(dir) = profile::default_path().as_deref().map(peers::default_dir) {
         session = session.with_known_peers(peers::KnownPeers::persistent(dir));
     }

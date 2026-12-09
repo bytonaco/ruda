@@ -164,7 +164,7 @@ fn the_advanced_tab_lists_apps_live_with_a_playing_label(cx: &mut TestAppContext
 
 #[test]
 fn a_per_app_share_carries_audio_and_remembers_its_apps() {
-    use ruda::session::Session;
+    use ruda::session::RoomDriver;
     use ruda_media::{FakeBackend, MediaEngine};
     use ruda_proto::Invite;
     use ruda_transport::mem::MemNetwork;
@@ -178,13 +178,14 @@ fn a_per_app_share_carries_audio_and_remembers_its_apps() {
         })
     };
     let net = MemNetwork::new(1);
-    let mut ana = Session::with_media(net.endpoint(ANA), entropy(0), MediaEngine::new(FakeBackend));
-    let mut bia = Session::with_media(
+    let mut ana =
+        RoomDriver::with_media(net.endpoint(ANA), entropy(0), MediaEngine::new(FakeBackend));
+    let mut bia = RoomDriver::with_media(
         net.endpoint(BIA),
         entropy(100),
         MediaEngine::new(FakeBackend),
     );
-    let run = |ana: &mut Session<_, _>, bia: &mut Session<_, _>, ms: u64| {
+    let run = |ana: &mut RoomDriver<_, _>, bia: &mut RoomDriver<_, _>, ms: u64| {
         let end = net.now() + Duration::from_millis(ms);
         while net.now() < end {
             let t = net.now() + Duration::from_millis(5);
@@ -204,7 +205,7 @@ fn a_per_app_share_carries_audio_and_remembers_its_apps() {
     ana.handle(net.now(), Intent::SetAudioApps(Some(keys(&["discord"]))));
     ana.handle(net.now(), Intent::StartShare(with_audio()));
     run(&mut ana, &mut bia, 200);
-    let view = |s: &Session<_, _>| match s.snapshot().phase {
+    let view = |s: &RoomDriver<_, _>| match s.snapshot().phase {
         Phase::Room(room) => room,
         other => panic!("not in a Room: {other:?}"),
     };

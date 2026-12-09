@@ -1,7 +1,7 @@
 //! The Room driver end to end over the in-memory transport: intents in,
 //! snapshots out.
 
-use ruda::session::Session;
+use ruda::session::RoomDriver;
 use ruda::state::{Intent, JoinOutcome, MemberLink, Phase};
 use ruda_proto::{
     Caps, CloseCode, ControlMessage, EndpointId, FrameDecoder, Hello, HelloKind, Incompatible,
@@ -17,21 +17,21 @@ const CAIO: EndpointId = EndpointId([3; 32]);
 
 struct World {
     net: MemNetwork,
-    ana: Session<MemEndpoint>,
-    bia: Session<MemEndpoint>,
+    ana: RoomDriver<MemEndpoint>,
+    bia: RoomDriver<MemEndpoint>,
 }
 
 fn world() -> World {
     let net = MemNetwork::new(1);
     let mut n = 0u8;
-    let ana = Session::new(
+    let ana = RoomDriver::new(
         net.endpoint(ANA),
         Box::new(move || {
             n += 1;
             [n; 16]
         }),
     );
-    let bia = Session::new(net.endpoint(BIA), Box::new(|| [0; 16]));
+    let bia = RoomDriver::new(net.endpoint(BIA), Box::new(|| [0; 16]));
     World { net, ana, bia }
 }
 
@@ -253,7 +253,7 @@ fn owner_leaving_ends_room_for_members() {
 #[test]
 fn admitted_members_link_directly_and_see_everyone() {
     let mut w = world();
-    let mut caio = Session::new(w.net.endpoint(CAIO), Box::new(|| [0; 16]));
+    let mut caio = RoomDriver::new(w.net.endpoint(CAIO), Box::new(|| [0; 16]));
     w.knock();
     let invite = Invite::parse(&w.ana.snapshot().invite().unwrap()).unwrap();
     caio.handle(
@@ -263,7 +263,7 @@ fn admitted_members_link_directly_and_see_everyone() {
             name: "Caio".into(),
         },
     );
-    let run = |w: &mut World, caio: &mut Session<MemEndpoint>, ms: u64| {
+    let run = |w: &mut World, caio: &mut RoomDriver<MemEndpoint>, ms: u64| {
         let end = w.net.now() + Duration::from_millis(ms);
         while w.net.now() < end {
             let t = w.net.now() + Duration::from_millis(5);
@@ -287,7 +287,7 @@ fn admitted_members_link_directly_and_see_everyone() {
     assert_eq!(caio.linked(), [ANA, BIA]);
 }
 
-fn room_of(s: &Session<MemEndpoint>) -> ruda::state::RoomView {
+fn room_of(s: &RoomDriver<MemEndpoint>) -> ruda::state::RoomView {
     let Phase::Room(room) = s.snapshot().phase else {
         panic!("not in a Room: {:?}", s.snapshot().phase)
     };

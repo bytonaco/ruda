@@ -2,7 +2,7 @@
 //! short-lived connection; the recipient still knocks and is admitted.
 
 use ruda::peers::KnownPeers;
-use ruda::session::Session;
+use ruda::session::RoomDriver;
 use ruda::state::{Intent, InviteState, Phase};
 use ruda_proto::{
     Caps, CloseCode, ControlMessage, EndpointId, FrameDecoder, Hello, HelloKind, Invite,
@@ -18,8 +18,8 @@ const CAIO: EndpointId = EndpointId([3; 32]);
 
 struct World {
     net: MemNetwork,
-    ana: Session<MemEndpoint>,
-    bia: Session<MemEndpoint>,
+    ana: RoomDriver<MemEndpoint>,
+    bia: RoomDriver<MemEndpoint>,
 }
 
 fn known_with(peers: &[(EndpointId, &str)]) -> KnownPeers {
@@ -39,7 +39,7 @@ impl World {
     fn bia_knows(bia_known: &[(EndpointId, &str)]) -> Self {
         let net = MemNetwork::new(1);
         let mut n = 0u8;
-        let ana = Session::new(
+        let ana = RoomDriver::new(
             net.endpoint(ANA),
             Box::new(move || {
                 n += 1;
@@ -47,7 +47,7 @@ impl World {
             }),
         )
         .with_known_peers(known_with(&[(BIA, "Bia"), (CAIO, "Caio")]));
-        let bia = Session::new(net.endpoint(BIA), Box::new(|| [9; 16]))
+        let bia = RoomDriver::new(net.endpoint(BIA), Box::new(|| [9; 16]))
             .with_known_peers(known_with(bia_known));
         World { net, ana, bia }
     }

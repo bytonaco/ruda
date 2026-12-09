@@ -3,7 +3,7 @@
 
 use ruda::avatar;
 use ruda::peers::KnownPeers;
-use ruda::session::Session;
+use ruda::session::RoomDriver;
 use ruda::state::{Intent, KnownPeerView, Phase, Snapshot};
 use ruda_proto::{EndpointId, Invite};
 use ruda_transport::mem::{MemEndpoint, MemNetwork};
@@ -17,8 +17,8 @@ const BIA: EndpointId = EndpointId([2; 32]);
 struct World {
     net: MemNetwork,
     today: Arc<AtomicU64>,
-    ana: Session<MemEndpoint>,
-    bia: Session<MemEndpoint>,
+    ana: RoomDriver<MemEndpoint>,
+    bia: RoomDriver<MemEndpoint>,
 }
 
 impl World {
@@ -30,7 +30,7 @@ impl World {
             KnownPeers::new(move || t.load(Ordering::Relaxed))
         };
         let mut n = 0u8;
-        let ana = Session::new(
+        let ana = RoomDriver::new(
             net.endpoint(ANA),
             Box::new(move || {
                 n += 1;
@@ -38,7 +38,8 @@ impl World {
             }),
         )
         .with_known_peers(peers());
-        let bia = Session::new(net.endpoint(BIA), Box::new(|| [0; 16])).with_known_peers(peers());
+        let bia =
+            RoomDriver::new(net.endpoint(BIA), Box::new(|| [0; 16])).with_known_peers(peers());
         World {
             net,
             today: today.clone(),
@@ -295,7 +296,7 @@ fn a_member_never_reached_is_not_a_known_peer() {
     const CID: EndpointId = EndpointId([3; 32]);
     let mut w = World::new();
     w.profile("Ana", "Bia");
-    let mut cid = Session::new(w.net.endpoint(CID), Box::new(|| [9; 16]))
+    let mut cid = RoomDriver::new(w.net.endpoint(CID), Box::new(|| [9; 16]))
         .with_known_peers(KnownPeers::new(|| 20_000));
     cid.handle(
         w.now(),
@@ -314,7 +315,7 @@ fn a_member_never_reached_is_not_a_known_peer() {
             name: "Cid".into(),
         },
     );
-    let step = |w: &mut World, cid: &mut Session<MemEndpoint>, ms: u64| {
+    let step = |w: &mut World, cid: &mut RoomDriver<MemEndpoint>, ms: u64| {
         let end = w.net.now() + Duration::from_millis(ms);
         while w.net.now() < end {
             let t = w.net.now() + Duration::from_millis(5);
