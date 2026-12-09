@@ -612,8 +612,13 @@ struct Stall {
     puts: u64,
 }
 
-/// Probe frame ids: apart from every id the encoder gives out.
-const PROBE_IDS: u64 = 1 << 63;
+/// The frame id of the `n`th probe: the top bit keeps probe ids apart
+/// from every id the encoder gives out. Receivers tell probes by the
+/// header's probe flag, not by the id.
+fn probe_frame_id(n: u64) -> u64 {
+    const PROBE_IDS: u64 = 1 << 63;
+    PROBE_IDS | n
+}
 
 type OwnShare<B> = Share<<B as Backend>::Capture, <B as Backend>::Encoder>;
 
@@ -700,7 +705,7 @@ pub struct MediaEngine<B: Backend> {
     /// Frames reset on deadline so far, by Peer.
     resets: BTreeMap<EndpointId, u64>,
     hint: SharerHint,
-    next_probe: u64,
+    probes_sent: u64,
     /// Feedback owed to the Sharer of each watched Share.
     reports: BTreeMap<ShareId, Report>,
     /// Slot waits of Shares and decodes already gone.
@@ -743,7 +748,7 @@ impl<B: Backend> MediaEngine<B> {
             announced: None,
             resets: BTreeMap::new(),
             hint: SharerHint::default(),
-            next_probe: PROBE_IDS,
+            probes_sent: 0,
             reports: BTreeMap::new(),
             past_wait: Duration::ZERO,
             events: VecDeque::new(),
@@ -1303,8 +1308,9 @@ impl<B: Backend> MediaEngine<B> {
             let bytes = layers.probe_bytes();
             for (id, sender) in &self.senders {
                 if layers.probe_due(*id, now) {
-                    out.push((*id, sender.probe(now, self.next_probe, bytes)));
-                    self.next_probe += 1;
+                    let frame_id = probe_frame_id(self.probes_sent);
+                    out.push((*id, sender.probe(now, frame_id, bytes)));
+                    self.probes_sent += 1;
                 }
             }
         }
