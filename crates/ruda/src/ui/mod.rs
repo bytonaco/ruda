@@ -797,7 +797,7 @@ impl RudaApp {
     }
 
     /// "Your window closed" while this Peer's Share is paused because its
-    /// Source is gone; Change Source and Stop Share stay in the bar.
+    /// Source is gone; Change Source and Stop Share follow it as buttons.
     pub fn source_closed_note(&self, cx: &App) -> Option<String> {
         let room = self.room(cx)?;
         if !matches!(room.share_status, Some(ruda_proto::ShareStatus::Paused(_))) {
@@ -1981,6 +1981,16 @@ impl RudaApp {
                         .text_color(theme::danger())
                         .debug_selector(|| "source-closed".into())
                         .child(note),
+                )
+                .child(
+                    button("source-closed-change", fl!("source-change"), Kind::Ghost)
+                        .debug_selector(|| "source-closed-change".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.change_source(cx))),
+                )
+                .child(
+                    button("source-closed-stop", fl!("share-stop"), Kind::Ghost)
+                        .debug_selector(|| "source-closed-stop".into())
+                        .on_click(cx.listener(|this, _, _, cx| this.send(Intent::StopSharing, cx))),
                 )
             })
             .when_some(self.share_hint(cx), |d, hint| {

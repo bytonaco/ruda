@@ -407,3 +407,27 @@ fn a_lost_loopback_toasts_audio_stopped_and_a_click_dismisses_it(cx: &mut TestAp
     let h = open(cx, room(true, false, None));
     assert_eq!(h.app.read_with(h.cx, |app, cx| app.audio_toast(cx)), None);
 }
+
+#[gpui::test]
+fn a_closed_source_offers_change_source_and_stop_share_as_actions(cx: &mut TestAppContext) {
+    let mut h = open(
+        cx,
+        RoomView {
+            share_status: Some(ruda_proto::ShareStatus::Paused(
+                ruda_proto::PauseReason::SourceClosed,
+            )),
+            share_source: Some(ruda::state::SourceView {
+                kind: ruda_proto::SourceKind::Window,
+                name: "Docs".into(),
+            }),
+            ..room(true, false, None)
+        },
+    );
+    assert_eq!(
+        h.app.read_with(h.cx, |app, cx| app.source_closed_note(cx)),
+        Some("Your window closed".to_string())
+    );
+    h.click("source-closed-change");
+    h.click("source-closed-stop");
+    assert_eq!(h.sent(), [Intent::StopSharing]);
+}
