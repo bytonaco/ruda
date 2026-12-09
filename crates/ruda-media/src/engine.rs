@@ -1504,7 +1504,7 @@ impl<B: Backend> MediaEngine<B> {
         }
         Ok(match &self.threads {
             None => Decode::Inline(receiver),
-            Some(threads) => Decode::Thread(receiver.spawn(threads.wake.clone())),
+            Some(threads) => Decode::Thread(receiver.spawn(threads.wake.clone())?),
         })
     }
 

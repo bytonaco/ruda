@@ -263,7 +263,16 @@ async fn drive(
     let encoded = Arc::new(tokio::sync::Notify::new());
     let notify = encoded.clone();
     media.on_encoded(Arc::new(move || notify.notify_one()));
-    let mut session = Session::with_media(transport, Box::new(random), media);
+    // Invite tokens and ids need the OS random source: check it once here.
+    if random().is_none() {
+        let _ = snapshots.send(Snapshot {
+            offline: Some("the OS random source is not available".into()),
+            ..Snapshot::default()
+        });
+        return;
+    }
+    let entropy = Box::new(|| random().expect("the OS random source worked at startup"));
+    let mut session = Session::with_media(transport, entropy, media);
     if let Some(dir) = profile::default_path().as_deref().map(peers::default_dir) {
         session = session.with_known_peers(peers::KnownPeers::persistent(dir));
     }
@@ -308,10 +317,11 @@ async fn bind(settings: &Settings) -> Result<IrohTransport, String> {
     Ok(transport)
 }
 
-fn random() -> [u8; 16] {
+/// 16 random bytes, or `None` if the OS has no random source.
+fn random() -> Option<[u8; 16]> {
     let mut bytes = [0; 16];
-    getrandom::fill(&mut bytes).expect("the OS has a random source");
-    bytes
+    getrandom::fill(&mut bytes).ok()?;
+    Some(bytes)
 }
 
 #[cfg(test)]

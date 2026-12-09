@@ -364,8 +364,8 @@ pub struct ReceiverThread {
 
 impl<D: Decoder + 'static> ShareReceiver<D> {
     /// Moves the decode to a dedicated thread, which calls `wake` after
-    /// each decoded frame.
-    pub fn spawn(mut self, wake: Wake) -> ReceiverThread {
+    /// each decoded frame. Fails only if the OS refuses a thread.
+    pub fn spawn(mut self, wake: Wake) -> Result<ReceiverThread, crate::Error> {
         let (frames, rx) = mpsc::channel::<(Duration, Vec<u8>)>();
         let (outcome_tx, outcomes) = mpsc::channel();
         let display = self.display.clone();
@@ -399,8 +399,8 @@ impl<D: Decoder + 'static> ShareReceiver<D> {
                     }
                 }
             })
-            .expect("spawn decode thread");
-        ReceiverThread {
+            .map_err(|e| crate::Error::Thread(e.to_string()))?;
+        Ok(ReceiverThread {
             share_id,
             frames: Some(frames),
             outcomes,
@@ -409,7 +409,7 @@ impl<D: Decoder + 'static> ShareReceiver<D> {
             mailbox,
             failed,
             thread: Some(thread),
-        }
+        })
     }
 }
 

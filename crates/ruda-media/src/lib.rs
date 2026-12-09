@@ -88,6 +88,8 @@ pub enum Error {
     Capture(#[from] ruda_capture::Error),
     #[error(transparent)]
     Codec(#[from] ruda_codec::Error),
+    #[error("could not start a media thread: {0}")]
+    Thread(String),
 }
 
 impl Error {
