@@ -617,6 +617,8 @@ const PROBE_IDS: u64 = 1 << 63;
 
 type OwnShare<B> = Share<<B as Backend>::Capture, <B as Backend>::Encoder>;
 
+// One per engine and never moved after the Share starts: boxing the big
+// stepped variant would buy nothing.
 #[allow(clippy::large_enum_variant)]
 enum Own<B: Backend> {
     Stepped(OwnShare<B>),
