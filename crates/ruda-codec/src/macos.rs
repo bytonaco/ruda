@@ -607,12 +607,11 @@ impl VtEncoder {
 
 impl Encoder for VtEncoder {
     fn encode(&mut self, frame: GpuFrame, keyframe: bool) -> Result<EncodedFrame, Error> {
-        #[allow(unreachable_patterns)]
-        let GpuFrame::Native(Frame {
+        let Some(Frame {
             buffer,
             frame_id,
             capture_ts_us,
-        }) = frame
+        }) = frame.into_native()
         else {
             return Err(Error::Backend("not a native frame".into()));
         };

@@ -723,13 +723,12 @@ impl MfEncoder {
 
 impl Encoder for MfEncoder {
     fn encode(&mut self, frame: GpuFrame, keyframe: bool) -> Result<EncodedFrame, Error> {
-        #[allow(unreachable_patterns, irrefutable_let_patterns)]
-        let GpuFrame::Native(Frame {
+        let Some(Frame {
             texture,
             frame_id,
             capture_ts_us,
             ..
-        }) = frame
+        }) = frame.into_native()
         else {
             return Err(Error::Backend("not a native frame".into()));
         };

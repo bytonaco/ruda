@@ -89,12 +89,7 @@ impl Encoder for FakeEncoder {
         if self.faults.take_encode_failure() {
             return Err(Error::Backend("fake encoder error".into()));
         }
-        #[allow(irrefutable_let_patterns)]
-        let GpuFrame::Fake {
-            frame_id,
-            capture_ts_us,
-        } = frame
-        else {
+        let Some((frame_id, capture_ts_us)) = frame.as_fake() else {
             return Err(Error::Backend("not a fake frame".into()));
         };
         if keyframe {

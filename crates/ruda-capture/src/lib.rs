@@ -54,6 +54,55 @@ pub enum GpuFrame {
     Native(windows::Frame),
 }
 
+/// This platform's native frame.
+#[cfg(target_os = "macos")]
+pub type NativeFrame = macos::Frame;
+#[cfg(target_os = "windows")]
+pub type NativeFrame = windows::Frame;
+
+// Which variants exist depends on the OS and the `fake` feature, so a
+// match on one variant can be irrefutable or leave the rest unreachable.
+// These accessors keep that one `allow` here instead of at every caller.
+#[allow(unreachable_patterns, irrefutable_let_patterns)]
+impl GpuFrame {
+    /// The native handle; `None` for a fake frame.
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn into_native(self) -> Option<NativeFrame> {
+        match self {
+            GpuFrame::Native(frame) => Some(frame),
+            _ => None,
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn as_native(&self) -> Option<&NativeFrame> {
+        match self {
+            GpuFrame::Native(frame) => Some(frame),
+            _ => None,
+        }
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    pub fn as_native_mut(&mut self) -> Option<&mut NativeFrame> {
+        match self {
+            GpuFrame::Native(frame) => Some(frame),
+            _ => None,
+        }
+    }
+
+    /// A fake frame's `(frame_id, capture_ts_us)`; `None` for a native one.
+    #[cfg(feature = "fake")]
+    pub fn as_fake(&self) -> Option<(u64, u64)> {
+        match self {
+            GpuFrame::Fake {
+                frame_id,
+                capture_ts_us,
+            } => Some((*frame_id, *capture_ts_us)),
+            _ => None,
+        }
+    }
+}
+
 impl GpuFrame {
     /// When the frame was captured, on the Sharer's pipeline clock. Decoded
     /// frames carry the stamp of the video frame header they came from.

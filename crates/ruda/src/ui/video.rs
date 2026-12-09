@@ -104,11 +104,7 @@ fn free(shown: Option<Shown>, cx: &mut App) {
 /// Moves a frame's BGRA readback into an image `img()` can draw.
 #[cfg(target_os = "windows")]
 fn cpu_image(frame: &mut GpuFrame) -> Option<Arc<RenderImage>> {
-    #[allow(irrefutable_let_patterns)]
-    let GpuFrame::Native(frame) = frame else {
-        return None;
-    };
-    let cpu = frame.image.take()?;
+    let cpu = frame.as_native_mut()?.image.take()?;
     let cpu = Arc::try_unwrap(cpu).unwrap_or_else(|shared| (*shared).clone());
     // GPUI's `RenderImage` holds BGRA bytes in an `RgbaImage`.
     let buffer = image::RgbaImage::from_raw(cpu.width, cpu.height, cpu.bgra)?;
@@ -122,13 +118,20 @@ fn cpu_image(_: &mut GpuFrame) -> Option<Arc<RenderImage>> {
 
 /// One frame, filling its parent.
 pub fn surface(frame: &GpuFrame) -> AnyElement {
-    match frame {
+    #[cfg(any(target_os = "macos", all(target_os = "windows", ruda_zero_copy)))]
+    let native = frame.as_native();
+    #[cfg(not(any(target_os = "macos", all(target_os = "windows", ruda_zero_copy))))]
+    let native: Option<&()> = {
+        let _ = frame;
+        None
+    };
+    match native {
         #[cfg(target_os = "macos")]
-        GpuFrame::Native(frame) => gpui::surface(frame.buffer.retained())
+        Some(frame) => gpui::surface(frame.buffer.retained())
             .size_full()
             .into_any_element(),
         #[cfg(all(target_os = "windows", ruda_zero_copy))]
-        GpuFrame::Native(frame) => {
+        Some(frame) => {
             let (w, h) = frame.texture.size;
             gpui::surface(gpui::D3D11Surface {
                 texture: frame.texture.texture.clone(),
@@ -139,7 +142,6 @@ pub fn surface(frame: &GpuFrame) -> AnyElement {
             .size_full()
             .into_any_element()
         }
-        #[allow(unreachable_patterns)]
         _ => div().size_full().into_any_element(),
     }
 }
