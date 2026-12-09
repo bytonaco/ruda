@@ -6,7 +6,9 @@
 //! frames, and a Weak Viewer gets no enhancement frames at all. A lost
 //! base frame asks for an LTR-P frame when the Viewer holds an LTR frame
 //! it acked, else for an IDR. Enhancement frames refer to nothing, so
-//! losing one needs no recovery.
+//! losing one needs no recovery. A frame older than the newest decoded
+//! one was overtaken by a higher-priority IDR or LTR-P frame: dropped,
+//! nothing asked.
 
 use crate::KEYFRAME_MERGE;
 use ruda_proto::{KeyframeReason, VideoFrameHeader};
@@ -58,6 +60,12 @@ impl LossRecovery {
 
     /// Judges a frame (not a probe) of the current generation.
     pub fn frame(&mut self, now: Duration, h: &VideoFrameHeader) -> Verdict {
+        // Older than a frame already decoded: an IDR or LTR-P frame, sent
+        // with higher priority, overtook it. The decoder has moved past
+        // it, so it is dropped and nothing is lost.
+        if self.last_good.is_some_and(|good| h.frame_id < good) {
+            return Verdict::default();
+        }
         let seq = h.base_seq();
         let decode = if h.is_keyframe() {
             true

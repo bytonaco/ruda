@@ -172,3 +172,19 @@ fn no_stall_idr_while_frames_are_not_expected() {
     assert!(!s.poll(ms(3_999)));
     assert!(s.poll(ms(4_000)));
 }
+
+#[test]
+fn a_base_frame_overtaken_by_an_idr_is_dropped_without_breaking_the_chain() {
+    let mut r = LossRecovery::new();
+    feed(&mut r, ms(0), key(0));
+    feed(&mut r, ms(66), frame(2, 1, NONE));
+    // The IDR goes out ahead of the base frame queued before it.
+    assert_eq!(feed(&mut r, ms(132), key(6)), (true, None, Some(6)));
+    assert_eq!(
+        feed(&mut r, ms(140), frame(4, 2, NONE)),
+        (false, None, None)
+    );
+    // Frames after the IDR still decode: nothing was lost.
+    assert_eq!(feed(&mut r, ms(198), frame(8, 1, NONE)), (true, None, None));
+    assert_eq!(feed(&mut r, ms(231), frame(9, 1, NONE)), (true, None, None));
+}

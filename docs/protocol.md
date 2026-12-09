@@ -117,6 +117,8 @@ no enhancement frames at all. A path change asks for nothing.
 
 - Enhancement frame whose base frame is missing (or already passed): dropped,
   nothing asked. Nothing refers to enhancement frames.
+- Frame older than the newest decoded frame (an IDR or LTR-P frame, sent
+  with higher priority, overtook it): dropped, nothing asked.
 - Base frame after a gap: dropped, and so is every frame after it until an
   IDR or an LTR-P frame. If the Viewer acked an LTR frame since the last
   IDR it sends `LtrRecovery { share_id, last_good_frame_id }` (newest frame
