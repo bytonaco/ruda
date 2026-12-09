@@ -125,37 +125,41 @@ pub fn decode_video_frame(bytes: &[u8]) -> Result<(VideoFrameHeader, &[u8]), Med
     }
     let header = rest.get(..usize::from(len)).ok_or(MediaError::Truncated)?;
     let mut r = Reader(&header[2..]);
-    let h = VideoFrameHeader {
-        share_id: ShareId(r.u64()),
-        generation: r.u32(),
-        frame_id: r.u64(),
-        layer: r.u8(),
-        flags: FrameFlags(r.u8()),
-        capture_ts_us: r.u64(),
-        send_ts_us: r.u64(),
+    let mut read = || -> Option<VideoFrameHeader> {
+        Some(VideoFrameHeader {
+            share_id: ShareId(r.u64()?),
+            generation: r.u32()?,
+            frame_id: r.u64()?,
+            layer: r.u8()?,
+            flags: FrameFlags(r.u8()?),
+            capture_ts_us: r.u64()?,
+            send_ts_us: r.u64()?,
+        })
     };
+    // `header_len` was checked against the known length above.
+    let h = read().ok_or(MediaError::Truncated)?;
     Ok((h, &rest[usize::from(len)..]))
 }
 
-/// Reads fixed fields; the caller has checked the length.
+/// Reads fixed little-endian fields; `None` once the bytes run out.
 struct Reader<'a>(&'a [u8]);
 
 impl Reader<'_> {
-    fn take<const N: usize>(&mut self) -> [u8; N] {
-        let (head, tail) = self.0.split_at(N);
+    fn take<const N: usize>(&mut self) -> Option<[u8; N]> {
+        let (head, tail) = crate::bytes::split_array(self.0)?;
         self.0 = tail;
-        head.try_into().expect("split at N")
+        Some(head)
     }
 
-    fn u8(&mut self) -> u8 {
-        self.take::<1>()[0]
+    fn u8(&mut self) -> Option<u8> {
+        self.take::<1>().map(|[b]| b)
     }
 
-    fn u32(&mut self) -> u32 {
-        u32::from_le_bytes(self.take())
+    fn u32(&mut self) -> Option<u32> {
+        self.take().map(u32::from_le_bytes)
     }
 
-    fn u64(&mut self) -> u64 {
-        u64::from_le_bytes(self.take())
+    fn u64(&mut self) -> Option<u64> {
+        self.take().map(u64::from_le_bytes)
     }
 }

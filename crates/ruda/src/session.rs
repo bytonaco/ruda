@@ -688,7 +688,8 @@ impl<T: Transport, B: Backend> Session<T, B> {
                 self.media.started = Some(now);
                 self.sync_members();
                 let bytes = (self.entropy)();
-                let share_id = ShareId(u64::from_le_bytes(bytes[..8].try_into().expect("8")));
+                let [b0, b1, b2, b3, b4, b5, b6, b7, ..] = bytes;
+                let share_id = ShareId(u64::from_le_bytes([b0, b1, b2, b3, b4, b5, b6, b7]));
                 if let Some(shares) = &mut self.media.shares
                     && shares
                         .start_share_codec(share_id, settings.preset(), settings.requested_codec())

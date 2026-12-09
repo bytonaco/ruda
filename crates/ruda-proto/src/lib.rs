@@ -1,6 +1,7 @@
 //! Wire types shared by every layer.
 
 mod avatar;
+mod bytes;
 mod close;
 mod compat;
 mod control;

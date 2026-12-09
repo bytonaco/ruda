@@ -1,5 +1,6 @@
 //! Invite payload and its one text encoding (`ruda://` link or bare base32).
 
+use crate::bytes::split_array;
 use crate::{EndpointId, InviteToken, RoomId};
 
 /// Format version of the Invite payload.
@@ -68,13 +69,13 @@ impl Invite {
         if bytes.len() < FIXED_LEN {
             return Err(InviteError::Truncated);
         }
-        let (owner, rest) = rest.split_at(32);
-        let (room_id, rest) = rest.split_at(16);
-        let (token, relay) = rest.split_at(16);
+        let (owner, rest) = split_array(rest).ok_or(InviteError::Truncated)?;
+        let (room_id, rest) = split_array(rest).ok_or(InviteError::Truncated)?;
+        let (token, relay) = split_array(rest).ok_or(InviteError::Truncated)?;
         Ok(Invite {
-            owner: EndpointId(owner.try_into().expect("split at 32")),
-            room_id: RoomId(room_id.try_into().expect("split at 16")),
-            token: InviteToken(token.try_into().expect("split at 16")),
+            owner: EndpointId(owner),
+            room_id: RoomId(room_id),
+            token: InviteToken(token),
             relay_url: String::from_utf8(relay.to_vec()).map_err(|_| InviteError::RelayUrl)?,
         })
     }
