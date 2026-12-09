@@ -97,7 +97,10 @@ fn run(args: Args) -> ExitCode {
         eprintln!("ruda-bench: skipped: {e}");
         return ExitCode::from(3);
     }
-    let os = Os::current().expect("platform checked above");
+    let Some(os) = Os::current() else {
+        eprintln!("ruda-bench: skipped: no budgets for this OS");
+        return ExitCode::from(3);
+    };
     let mut failed = false;
     println!("preset    frames   p50 ms   p95 ms   max ms  budget p50/p95  result");
     for preset in args.presets {
@@ -122,7 +125,11 @@ fn run(args: Args) -> ExitCode {
             sharer.stop_share(SHARE);
             return ExitCode::from(3);
         }
-        let display = viewer.display(SHARE).expect("watched");
+        let Some(display) = viewer.display(SHARE) else {
+            eprintln!("ruda-bench: skipped: the watched Share has no display");
+            sharer.stop_share(SHARE);
+            return ExitCode::from(3);
+        };
         let mut samples = Vec::new();
         let end = args.warmup + args.duration;
         while start.elapsed() < end {
@@ -149,7 +156,11 @@ fn run(args: Args) -> ExitCode {
             failed = true;
             continue;
         };
-        let bound = budget(os, preset).expect("presets have budgets");
+        let Some(bound) = budget(os, preset) else {
+            println!("{name:<9} no budget for this preset");
+            failed = true;
+            continue;
+        };
         let broken = violations(&stats, &bound);
         println!(
             "{name:<9} {:>6} {:>8.1} {:>8.1} {:>8.1}  {:>6.0}/{:<6.0}  {}",
