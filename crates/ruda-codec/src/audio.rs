@@ -1,18 +1,11 @@
 //! Opus for Share audio: 48 kHz stereo, 10 ms frames, in-band FEC.
 //!
-//! libopus comes as `unsafe-libopus` (libopus transpiled to Rust), so there
-//! is no C toolchain in the build. Everything unsafe in this crate's audio
-//! path sits in this file, behind two safe types.
+//! libopus comes through the `opus` crate, which builds it from bundled
+//! source with cmake and links it statically. This file wraps it in two
+//! types that fix the 48 kHz stereo 10 ms shape.
 
 use crate::Error;
-use unsafe_libopus::varargs::{VarArg, VarArgs};
-use unsafe_libopus::{
-    OPUS_APPLICATION_AUDIO, OPUS_OK, OPUS_SET_BITRATE_REQUEST, OPUS_SET_COMPLEXITY_REQUEST,
-    OPUS_SET_INBAND_FEC_REQUEST, OPUS_SET_PACKET_LOSS_PERC_REQUEST, OPUS_SET_SIGNAL_REQUEST,
-    OPUS_SIGNAL_MUSIC, OpusDecoder, OpusEncoder, opus_decode_float, opus_decoder_create,
-    opus_decoder_destroy, opus_encode_float, opus_encoder_create, opus_encoder_ctl_impl,
-    opus_encoder_destroy,
-};
+use opus::{Application, Bitrate, Channels, Decoder, Encoder, Signal};
 
 /// Samples per second, per channel.
 pub const SAMPLE_RATE: u32 = 48_000;
@@ -30,60 +23,41 @@ const MAX_PACKET: usize = 1174;
 /// proportion, so this stays low.
 const EXPECTED_LOSS_PERCENT: i32 = 10;
 
-fn backend(what: &str, code: i32) -> Error {
-    Error::Backend(format!("opus {what} failed ({code})"))
+fn backend(what: &str, e: opus::Error) -> Error {
+    Error::Backend(format!("opus {what} failed ({e})"))
 }
 
 /// Encodes 10 ms stereo frames, one Opus packet per frame.
 pub struct OpusEncoderStream {
-    raw: *mut OpusEncoder,
+    encoder: Encoder,
 }
-
-// SAFETY: the encoder state is owned by this value alone and libopus keeps
-// no thread-local state; it may move to another thread.
-unsafe impl Send for OpusEncoderStream {}
 
 impl OpusEncoderStream {
     /// An encoder at `bitrate_bps`, with in-band FEC on.
     pub fn new(bitrate_bps: u32) -> Result<Self, Error> {
-        let mut err = 0;
-        // SAFETY: `err` is a valid out pointer; the parameters are valid.
-        let raw = unsafe {
-            opus_encoder_create(
-                SAMPLE_RATE as i32,
-                CHANNELS as i32,
-                OPUS_APPLICATION_AUDIO,
-                &mut err,
-            )
-        };
-        if err != OPUS_OK || raw.is_null() {
-            return Err(backend("create", err));
-        }
-        let mut encoder = OpusEncoderStream { raw };
-        encoder.ctl(OPUS_SET_INBAND_FEC_REQUEST, 1)?;
-        encoder.ctl(OPUS_SET_PACKET_LOSS_PERC_REQUEST, EXPECTED_LOSS_PERCENT)?;
-        encoder.ctl(OPUS_SET_SIGNAL_REQUEST, OPUS_SIGNAL_MUSIC)?;
+        let mut encoder = Encoder::new(SAMPLE_RATE, Channels::Stereo, Application::Audio)
+            .map_err(|e| backend("create", e))?;
+        encoder
+            .set_inband_fec(true)
+            .map_err(|e| backend("ctl", e))?;
+        encoder
+            .set_packet_loss_perc(EXPECTED_LOSS_PERCENT)
+            .map_err(|e| backend("ctl", e))?;
+        encoder
+            .set_signal(Signal::Music)
+            .map_err(|e| backend("ctl", e))?;
         // Low complexity keeps the thread cool; 10 ms frames are CELT mostly.
-        encoder.ctl(OPUS_SET_COMPLEXITY_REQUEST, 5)?;
-        encoder.set_bitrate(bitrate_bps)?;
-        Ok(encoder)
-    }
-
-    fn ctl(&mut self, request: i32, value: i32) -> Result<(), Error> {
-        // SAFETY: `raw` is a live encoder; the request takes one `i32`.
-        let code = unsafe {
-            opus_encoder_ctl_impl(self.raw, request, VarArgs::new(vec![VarArg::I32(value)]))
-        };
-        if code == OPUS_OK {
-            Ok(())
-        } else {
-            Err(backend("ctl", code))
-        }
+        encoder.set_complexity(5).map_err(|e| backend("ctl", e))?;
+        let mut stream = OpusEncoderStream { encoder };
+        stream.set_bitrate(bitrate_bps)?;
+        Ok(stream)
     }
 
     /// Changes the bitrate from the next frame on.
     pub fn set_bitrate(&mut self, bps: u32) -> Result<(), Error> {
-        self.ctl(OPUS_SET_BITRATE_REQUEST, bps.min(i32::MAX as u32) as i32)
+        self.encoder
+            .set_bitrate(Bitrate::Bits(bps.min(i32::MAX as u32) as i32))
+            .map_err(|e| backend("ctl", e))
     }
 
     /// Encodes one frame of [`FRAME_LEN`] interleaved samples.
@@ -91,96 +65,55 @@ impl OpusEncoderStream {
         if pcm.len() != FRAME_LEN {
             return Err(Error::Backend("opus frame must be 10 ms".into()));
         }
-        let mut out = vec![0u8; MAX_PACKET];
-        // SAFETY: `pcm` holds `FRAME_SAMPLES` samples per channel and `out`
-        // has room for `MAX_PACKET` bytes, as passed.
-        let n = unsafe {
-            opus_encode_float(
-                self.raw,
-                pcm.as_ptr(),
-                FRAME_SAMPLES as i32,
-                out.as_mut_ptr(),
-                MAX_PACKET as i32,
-            )
-        };
-        if n < 0 {
-            return Err(backend("encode", n));
-        }
-        out.truncate(n as usize);
-        Ok(out)
-    }
-}
-
-impl Drop for OpusEncoderStream {
-    fn drop(&mut self) {
-        // SAFETY: `raw` came from `opus_encoder_create` and is freed once.
-        unsafe { opus_encoder_destroy(self.raw) };
+        self.encoder
+            .encode_vec_float(pcm, MAX_PACKET)
+            .map_err(|e| backend("encode", e))
     }
 }
 
 /// Decodes one Sharer's packets, with loss concealment and FEC.
 pub struct OpusDecoderStream {
-    raw: *mut OpusDecoder,
+    decoder: Decoder,
 }
-
-// SAFETY: as for the encoder.
-unsafe impl Send for OpusDecoderStream {}
 
 impl OpusDecoderStream {
     pub fn new() -> Result<Self, Error> {
-        let mut err = 0;
-        // SAFETY: `err` is a valid out pointer; the parameters are valid.
-        let raw = unsafe { opus_decoder_create(SAMPLE_RATE as i32, CHANNELS as i32, &mut err) };
-        if err != OPUS_OK || raw.is_null() {
-            return Err(backend("decoder create", err));
-        }
-        Ok(OpusDecoderStream { raw })
+        let decoder = Decoder::new(SAMPLE_RATE, Channels::Stereo)
+            .map_err(|e| backend("decoder create", e))?;
+        Ok(OpusDecoderStream { decoder })
     }
 
-    fn run(&mut self, data: Option<&[u8]>, fec: bool, out: &mut [f32]) -> Result<(), Error> {
+    fn run(&mut self, data: &[u8], fec: bool, out: &mut [f32]) -> Result<(), Error> {
         if out.len() != FRAME_LEN {
             return Err(Error::Backend("opus frame must be 10 ms".into()));
         }
-        let (ptr, len) = data.map_or((std::ptr::null(), 0), |d| (d.as_ptr(), d.len() as i32));
-        // SAFETY: `data` is `len` bytes or null with length 0 (loss
-        // concealment); `out` has room for `FRAME_SAMPLES` per channel.
-        let n = unsafe {
-            opus_decode_float(
-                self.raw,
-                ptr,
-                len,
-                out.as_mut_ptr(),
-                FRAME_SAMPLES as i32,
-                i32::from(fec),
-            )
-        };
-        if n == FRAME_SAMPLES as i32 {
+        // An empty `data` is loss concealment.
+        let n = self
+            .decoder
+            .decode_float(data, out, fec)
+            .map_err(|e| backend("decode", e))?;
+        if n == FRAME_SAMPLES {
             Ok(())
         } else {
-            Err(backend("decode", n))
+            Err(Error::Backend(format!(
+                "opus decode failed (got {n} samples)"
+            )))
         }
     }
 
     /// Decodes one packet into `out`, [`FRAME_LEN`] interleaved samples.
     pub fn decode(&mut self, packet: &[u8], out: &mut [f32]) -> Result<(), Error> {
-        self.run(Some(packet), false, out)
+        self.run(packet, false, out)
     }
 
     /// Recovers the frame *before* `next` from the FEC data in `next`.
     pub fn decode_fec(&mut self, next: &[u8], out: &mut [f32]) -> Result<(), Error> {
-        self.run(Some(next), true, out)
+        self.run(next, true, out)
     }
 
     /// Conceals one lost frame.
     pub fn conceal(&mut self, out: &mut [f32]) -> Result<(), Error> {
-        self.run(None, false, out)
-    }
-}
-
-impl Drop for OpusDecoderStream {
-    fn drop(&mut self) {
-        // SAFETY: `raw` came from `opus_decoder_create` and is freed once.
-        unsafe { opus_decoder_destroy(self.raw) };
+        self.run(&[], false, out)
     }
 }
 

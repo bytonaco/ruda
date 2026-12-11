@@ -13,8 +13,8 @@ anyhow = "1"
 thiserror = "2"
 minicbor = { version = "2.3.1", features = ["derive", "alloc"] }
 proptest = "1.12.0"
-# Opus as pure Rust (libopus transpiled): no C toolchain or cmake needed.
-unsafe-libopus = "0.2"
+# libopus, built from bundled source with cmake and linked statically.
+opus = "0.4"
 cpal = "0.18"
 ruda-proto = { path = "crates/ruda-proto" }
 ruda-transport = { path = "crates/ruda-transport" }

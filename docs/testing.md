@@ -2,6 +2,10 @@
 
 How Rudá is tested. The rule: the sans-IO core and a deterministic simulation run in CI; hardware, real latency and real NATs are probe-and-skip in CI and gated on the [release checklist](release-checklist.md).
 
+## Build requirements
+
+`ruda-codec` builds libopus from the source bundled in `opusic-sys` (through the `opus` crate) and links it statically, so every machine that builds the workspace needs `cmake` and a C compiler. GitHub-hosted `ubuntu`, `macos` and `windows` runners ship both, so the workflows install nothing. Locally on macOS, `brew install cmake`. To check the Windows target from macOS with `cargo xwin`, the build also needs `ninja` and an `llvm-lib` on `PATH`.
+
 ## Layers
 
 | Layer | Where | What it covers |
