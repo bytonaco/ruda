@@ -622,53 +622,64 @@ fn probe_frame_id(n: u64) -> u64 {
 
 type OwnShare<B> = Share<<B as Backend>::Capture, <B as Backend>::Encoder>;
 
-// One per engine and never moved after the Share starts: boxing the big
-// stepped variant would buy nothing.
+/// A part of the engine that either steps on the caller's thread or runs
+/// on its own thread.
+// One per engine and never moved after it starts: boxing the big stepped
+// variant would buy nothing.
 #[allow(clippy::large_enum_variant)]
-enum Own<B: Backend> {
-    Stepped(OwnShare<B>),
-    Running(ShareThreads),
+enum Driven<S, R> {
+    Stepped(S),
+    Running(R),
 }
 
-impl<B: Backend> Own<B> {
-    fn handle(&self) -> ShareHandle {
+impl<S, R> Driven<S, R> {
+    /// The thread of a running part, giving up ownership; a stepped part
+    /// has none to stop.
+    fn into_running(self) -> Option<R> {
         match self {
-            Own::Stepped(s) => s.handle(),
-            Own::Running(t) => t.handle(),
+            Driven::Running(r) => Some(r),
+            Driven::Stepped(_) => None,
         }
     }
 }
 
-/// The local Share's audio, stepped by the caller or on its own thread.
-enum OwnAudio {
-    Stepped(AudioSend),
-    Running(AudioThread),
-}
+/// The local Share.
+type Own<B> = Driven<OwnShare<B>, ShareThreads>;
 
-enum Decode<D> {
-    Inline(ShareReceiver<D>),
-    Thread(ReceiverThread),
+/// The local Share's audio.
+type OwnAudio = Driven<AudioSend, AudioThread>;
+
+/// A watched Share's decode.
+type Decode<D> = Driven<ShareReceiver<D>, ReceiverThread>;
+
+impl<C: Capture + 'static, E: Encoder + 'static> Driven<Share<C, E>, ShareThreads> {
+    fn handle(&self) -> ShareHandle {
+        match self {
+            Driven::Stepped(s) => s.handle(),
+            Driven::Running(t) => t.handle(),
+        }
+    }
 }
 
 impl<D: Decoder> Decode<D> {
     fn display(&self) -> &Arc<Slot<GpuFrame>> {
         match self {
-            Decode::Inline(r) => r.display(),
-            Decode::Thread(t) => t.display(),
+            Driven::Stepped(r) => r.display(),
+            Driven::Running(t) => t.display(),
         }
     }
 
     fn decode_errors(&self) -> u64 {
         match self {
-            Decode::Inline(r) => r.decode_errors(),
-            Decode::Thread(t) => t.decode_errors(),
+            Driven::Stepped(r) => r.decode_errors(),
+            Driven::Running(t) => t.decode_errors(),
         }
     }
 
     fn failed(&self) -> bool {
         match self {
-            Decode::Inline(r) => r.failed(),
-            Decode::Thread(t) => t.failed(),
+            Driven::Stepped(r) => r.failed(),
+            Driven::Running(t) => t.failed(),
         }
     }
 }
@@ -815,7 +826,7 @@ impl<B: Backend> MediaEngine<B> {
             }
         }
         for (share_id, decode) in &self.receivers {
-            if let Decode::Thread(t) = decode {
+            if let Driven::Running(t) = decode {
                 while let Some(out) = t.poll_outcome() {
                     if out.failed
                         && self.codecs.get(share_id).is_some_and(|c| *c != Codec::H264)
@@ -851,14 +862,14 @@ impl<B: Backend> MediaEngine<B> {
     /// Scripts a fake Source in the simulation.
     pub fn capture_mut(&mut self) -> Option<&mut B::Capture> {
         match &mut self.share {
-            Some(Own::Stepped(share)) => Some(share.capture_mut()),
+            Some(Driven::Stepped(share)) => Some(share.capture_mut()),
             _ => None,
         }
     }
 
     /// The local Share, if one is running.
     pub fn share(&self) -> Option<ShareHandle> {
-        self.share.as_ref().map(Own::handle)
+        self.share.as_ref().map(Driven::handle)
     }
 
     fn own(&self, share_id: ShareId) -> Option<ShareHandle> {
@@ -930,12 +941,12 @@ impl<B: Backend> MediaEngine<B> {
 
     fn run(&self, share: OwnShare<B>) -> Own<B> {
         match &self.threads {
-            None => Own::Stepped(share),
+            None => Driven::Stepped(share),
             Some(threads) => {
                 if let Some(notify) = &threads.on_encoded {
                     share.handle().on_encoded(notify.clone());
                 }
-                Own::Running(share.spawn(threads.clock.clone()))
+                Driven::Running(share.spawn(threads.clock.clone()))
             }
         }
     }
@@ -979,7 +990,7 @@ impl<B: Backend> MediaEngine<B> {
         }
         self.past_wait = self.past_wait.max(old.max_slot_wait());
         let own = self.run(share);
-        if let Some(Own::Running(threads)) = self.share.replace(own) {
+        if let Some(threads) = self.share.replace(own).and_then(Driven::into_running) {
             threads.stop();
         }
         let state = handle.state();
@@ -1004,7 +1015,7 @@ impl<B: Backend> MediaEngine<B> {
             return;
         };
         self.past_wait = self.past_wait.max(handle.max_slot_wait());
-        if let Some(Own::Running(threads)) = self.share.take() {
+        if let Some(threads) = self.share.take().and_then(Driven::into_running) {
             threads.stop();
         }
         self.senders.clear();
@@ -1043,9 +1054,9 @@ impl<B: Backend> MediaEngine<B> {
                 self.audio_outbox = Some(send.outbox());
                 self.audio_generation = Some(send.generation_handle());
                 self.audio = Some(match &self.threads {
-                    None => OwnAudio::Stepped(send),
+                    None => Driven::Stepped(send),
                     Some(t) => {
-                        OwnAudio::Running(send.spawn(t.clock.clone(), self.audio_failed.clone()))
+                        Driven::Running(send.spawn(t.clock.clone(), self.audio_failed.clone()))
                     }
                 });
                 handle.set_has_audio(true);
@@ -1082,7 +1093,7 @@ impl<B: Backend> MediaEngine<B> {
     }
 
     fn stop_audio(&mut self) {
-        if let Some(OwnAudio::Running(t)) = self.audio.take() {
+        if let Some(t) = self.audio.take().and_then(Driven::into_running) {
             t.stop();
         }
         self.audio = None;
@@ -1283,14 +1294,14 @@ impl<B: Backend> MediaEngine<B> {
     /// threaded engine's Share runs by itself.
     pub fn step(&mut self, now: Duration) -> Result<(), Error> {
         self.sync_audio_stalls(now);
-        if let Some(OwnAudio::Stepped(audio)) = &mut self.audio
+        if let Some(Driven::Stepped(audio)) = &mut self.audio
             && let Err(e) = audio.step(now)
         {
             self.audio_failed.store(true, Ordering::Relaxed);
             self.audio_error = Some(e.to_string());
         }
         match &mut self.share {
-            Some(Own::Stepped(share)) => share.step(now),
+            Some(Driven::Stepped(share)) => share.step(now),
             _ => Ok(()),
         }
     }
@@ -1485,8 +1496,8 @@ impl<B: Backend> MediaEngine<B> {
         self.failed.remove(&share_id);
         self.codecs.insert(share_id, codec);
         match self.receivers.get_mut(&share_id) {
-            Some(Decode::Inline(r)) => r.set_decoder(decoder, factory),
-            Some(Decode::Thread(t)) => t.set_decoder(decoder, factory),
+            Some(Driven::Stepped(r)) => r.set_decoder(decoder, factory),
+            Some(Driven::Running(t)) => t.set_decoder(decoder, factory),
             None => {}
         }
         Ok(())
@@ -1503,8 +1514,8 @@ impl<B: Backend> MediaEngine<B> {
             receiver = receiver.with_recovery(factory);
         }
         Ok(match &self.threads {
-            None => Decode::Inline(receiver),
-            Some(threads) => Decode::Thread(receiver.spawn(threads.wake.clone())?),
+            None => Driven::Stepped(receiver),
+            Some(threads) => Driven::Running(receiver.spawn(threads.wake.clone())?),
         })
     }
 
@@ -1597,7 +1608,7 @@ impl<B: Backend> MediaEngine<B> {
             return;
         }
         match self.receivers.get_mut(&header.share_id) {
-            Some(Decode::Inline(receiver)) => {
+            Some(Driven::Stepped(receiver)) => {
                 let puts = receiver.display().stats().puts;
                 let outcome = receiver.receive(now, bytes);
                 if receiver.display().stats().puts > puts {
@@ -1617,7 +1628,7 @@ impl<B: Backend> MediaEngine<B> {
                 self.events
                     .extend(MediaEvent::from_outcome(header.share_id, outcome));
             }
-            Some(Decode::Thread(thread)) => {
+            Some(Driven::Running(thread)) => {
                 // Decoded off-thread: a frame arriving ends the gap.
                 self.stalls.entry(header.share_id).or_default().frame(now);
                 thread.push(now, bytes.to_vec());
@@ -1659,7 +1670,7 @@ impl<B: Backend> MediaEngine<B> {
 impl<B: Backend> Drop for MediaEngine<B> {
     fn drop(&mut self) {
         self.stop_audio();
-        if let Some(Own::Running(threads)) = self.share.take() {
+        if let Some(threads) = self.share.take().and_then(Driven::into_running) {
             threads.stop();
         }
     }
