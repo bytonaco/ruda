@@ -27,7 +27,7 @@ Every PR (`.github/workflows/ci.yml`):
 
 - `fmt`, `clippy -D warnings`, `cargo-deny` (licenses, LGPL rejected), packaging checks.
 - A fast ubuntu job runs the sans-IO crates and the sim, with coverage reported and no threshold.
-- Full build and tests on `macos-latest` and `windows-latest`. `hw` tests are not run there.
+- Full build and tests on `blacksmith-6vcpu-macos-26` and `blacksmith-2vcpu-windows-2025`. `hw` tests are not run there.
 - Real iroh loopback tests on ubuntu, macOS and Windows.
 
 Nightly:

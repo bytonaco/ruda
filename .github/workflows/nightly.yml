@@ -10,9 +10,9 @@ jobs:
   # loss) against the Room and media invariants. The first seed changes
   # daily; a failing seed is printed with its replay command.
   chaos:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
@@ -27,10 +27,10 @@ jobs:
   # allowing user namespaces, move this to the manual Linux-VM run in
   # docs/testing.md and delete the job.
   patchbay:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1

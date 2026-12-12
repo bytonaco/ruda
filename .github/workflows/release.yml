@@ -14,9 +14,9 @@ env:
   REPO_URL: https://github.com/${{ github.repository }}
 jobs:
   check:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
       - run: python3 -m unittest discover -s scripts
       - run: python3 scripts/release.py validate
       - run: python3 scripts/release.py version "$GITHUB_REF_NAME"
@@ -29,11 +29,11 @@ jobs:
 
   macos:
     needs: check
-    runs-on: macos-latest
+    runs-on: blacksmith-6vcpu-macos-26
     env:
       KEYCHAIN: ${{ runner.temp }}/ruda-release.keychain-db
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
@@ -91,9 +91,9 @@ jobs:
 
   windows:
     needs: check
-    runs-on: windows-latest
+    runs-on: blacksmith-2vcpu-windows-2025
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
@@ -127,9 +127,9 @@ jobs:
   # race to create the Release.
   publish:
     needs: [macos, windows]
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2604
     steps:
-      - uses: actions/checkout@v4
+      - uses: useblacksmith/checkout@v1
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x
