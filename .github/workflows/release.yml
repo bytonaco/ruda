@@ -17,6 +17,10 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2604
     steps:
       - uses: useblacksmith/checkout@v1
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config cmake
       - run: python3 -m unittest discover -s scripts
       - run: python3 scripts/release.py validate
       - run: python3 scripts/release.py version "$GITHUB_REF_NAME"
@@ -30,10 +34,10 @@ jobs:
   macos:
     needs: check
     runs-on: blacksmith-6vcpu-macos-26
-    env:
-      KEYCHAIN: ${{ runner.temp }}/ruda-release.keychain-db
     steps:
       - uses: useblacksmith/checkout@v1
+      # The runner context is not available in a job-level env.
+      - run: echo "KEYCHAIN=$RUNNER_TEMP/ruda-release.keychain-db" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
