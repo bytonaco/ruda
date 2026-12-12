@@ -93,6 +93,7 @@ impl Render for TextField {
         div()
             .id("text-field")
             .track_focus(&self.focus)
+            .tab_stop(true)
             .on_key_down(cx.listener(Self::on_key))
             .on_click(cx.listener(|this, _, window, cx| this.focus.focus(window, cx)))
             .flex()

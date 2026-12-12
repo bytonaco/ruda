@@ -4,7 +4,7 @@
 //! serves every window showing the Share.
 
 use super::video::Video;
-use super::{Kind, RudaApp, button, name_chip, picture_note, share_picture};
+use super::{Icon, Kind, RudaApp, button_icon, name_chip, picture_note, share_picture};
 use crate::{fl, theme};
 use gpui::{
     App, Bounds, Context, Entity, Render, SharedString, TitlebarOptions, WeakEntity, Window,
@@ -103,8 +103,9 @@ impl Render for PopOutView {
             .flex()
             .gap_1()
             .child(
-                button(
+                button_icon(
                     "keep-on-top",
+                    Icon::Pin,
                     fl!("popout-keep-on-top"),
                     if on_top { Kind::Primary } else { Kind::Ghost },
                 )
@@ -117,18 +118,24 @@ impl Render for PopOutView {
                 })),
             )
             .child(
-                button("back-to-room", fl!("popout-back-to-room"), Kind::Ghost)
-                    .bg(theme::elevated())
-                    .debug_selector(|| "back-to-room".into())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.app
-                            .update(cx, |app, cx| app.back_to_room(share_id, cx))
-                            .ok();
-                    })),
+                button_icon(
+                    "back-to-room",
+                    Icon::ArrowLeft,
+                    fl!("popout-back-to-room"),
+                    Kind::Ghost,
+                )
+                .bg(theme::elevated())
+                .debug_selector(|| "back-to-room".into())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.app
+                        .update(cx, |app, cx| app.back_to_room(share_id, cx))
+                        .ok();
+                })),
             )
             .child(
-                button(
+                button_icon(
                     "popout-stop-watching",
+                    Icon::X,
                     fl!("tile-stop-watching"),
                     Kind::Danger,
                 )

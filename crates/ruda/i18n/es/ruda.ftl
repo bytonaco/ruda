@@ -28,6 +28,7 @@ room-end = Terminar Sala
 room-leave = Salir de la Sala
 room-remove = Quitar
 room-reset-invite = Restablecer Invitación
+room-invite-was-reset = Invitación restablecida
 room-stage-empty = Nadie está compartiendo todavía.
 
 share-screen = Compartir pantalla

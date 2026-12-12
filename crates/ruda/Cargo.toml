@@ -52,6 +52,14 @@ gpui_windows.workspace = true
 [build-dependencies]
 fluent-syntax = "0.12"
 
+[[test]]
+name = "visual"
+harness = false
+
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+# Real rendering for the screenshot test in tests/visual.rs.
+gpui_platform = { workspace = true, features = ["test-support"] }
+
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 ruda-transport = { workspace = true, features = ["mem"] }

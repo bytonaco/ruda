@@ -154,3 +154,13 @@ fn shared_audio_offers_a_permission_hint(cx: &mut TestAppContext) {
         Some(permissions::PRIMER_SETTINGS_URL)
     );
 }
+
+#[gpui::test]
+fn the_sidebar_and_bottom_bar_buttons_share_a_row(cx: &mut TestAppContext) {
+    let h = open(cx, room(false, None), None);
+    h.cx.run_until_parked();
+    let leave = h.cx.debug_bounds("end-room").expect("end room button");
+    let share = h.cx.debug_bounds("share-screen").expect("share button");
+    assert_eq!(leave.center().y, share.center().y);
+    assert_eq!(leave.size.height, share.size.height);
+}

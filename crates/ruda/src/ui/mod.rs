@@ -5,6 +5,7 @@
 //! it; the view-model methods are what tests assert on.
 
 mod field;
+mod icons;
 mod language;
 mod layout;
 mod popout;
@@ -16,6 +17,7 @@ use crate::source_picker::GridItem;
 use share_dialog::preset_name;
 pub mod video;
 
+pub use icons::{Assets, Icon, icon};
 pub use layout::grid_rows;
 pub use profile_form::ProfileForm;
 pub use settings::SettingsView;
@@ -209,6 +211,8 @@ pub struct RudaApp {
     /// The Known Peer being renamed, and its field.
     renaming: Option<(EndpointId, Entity<TextField>)>,
     copied: bool,
+    /// The Invite was just reset; shown on its button until the next copy.
+    invite_reset: bool,
     /// The sidebar's Known Peer list is open.
     inviting: bool,
     /// The offer whose Join waits for a click that confirms leaving the Room.
@@ -311,6 +315,7 @@ impl RudaApp {
             invite_invalid: false,
             renaming: None,
             copied: false,
+            invite_reset: false,
             inviting: false,
             confirm_leave: None,
             video,
@@ -492,15 +497,16 @@ impl RudaApp {
                         .flex()
                         .gap_2()
                         .child(
-                            button(("join-offer", i), label, Kind::Primary)
+                            button_icon(("join-offer", i), Icon::LogIn, label, Kind::Primary)
                                 .debug_selector(move || format!("join-offer-{i}"))
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.join_offer(from, cx)),
                                 ),
                         )
                         .child(
-                            button(
+                            button_icon(
                                 ("dismiss-offer", i),
+                                Icon::X,
                                 fl!("invite-offer-dismiss"),
                                 Kind::Ghost,
                             )
@@ -591,9 +597,14 @@ impl RudaApp {
                 ));
             line = match editing {
                 Some(field) => line.child(div().flex_1().child(field)).child(
-                    button(("save-nickname", i), fl!("known-peers-save"), Kind::Primary)
-                        .debug_selector(move || format!("save-nickname-{i}"))
-                        .on_click(cx.listener(|this, _, _, cx| this.finish_rename(cx))),
+                    button_icon(
+                        ("save-nickname", i),
+                        Icon::Check,
+                        fl!("known-peers-save"),
+                        Kind::Primary,
+                    )
+                    .debug_selector(move || format!("save-nickname-{i}"))
+                    .on_click(cx.listener(|this, _, _, cx| this.finish_rename(cx))),
                 ),
                 None => line
                     .child(
@@ -610,22 +621,30 @@ impl RudaApp {
                             ),
                     )
                     .child(
-                        button(("rename", i), fl!("known-peers-rename"), Kind::Ghost)
-                            .debug_selector(move || format!("rename-{i}"))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.start_rename(peer, cx)),
-                            ),
+                        button_icon(
+                            ("rename", i),
+                            Icon::Pencil,
+                            fl!("known-peers-rename"),
+                            Kind::Ghost,
+                        )
+                        .debug_selector(move || format!("rename-{i}"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.start_rename(peer, cx))),
                     ),
             };
             line.child(
-                button(("forget", i), fl!("known-peers-forget"), Kind::Danger)
-                    .debug_selector(move || format!("forget-{i}"))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.renaming.as_ref().is_some_and(|(p, _)| *p == peer) {
-                            this.renaming = None;
-                        }
-                        this.forget(peer, cx)
-                    })),
+                button_icon(
+                    ("forget", i),
+                    Icon::Trash,
+                    fl!("known-peers-forget"),
+                    Kind::Danger,
+                )
+                .debug_selector(move || format!("forget-{i}"))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.renaming.as_ref().is_some_and(|(p, _)| *p == peer) {
+                        this.renaming = None;
+                    }
+                    this.forget(peer, cx)
+                })),
             )
         });
         let empty = items.len() == 0;
@@ -1306,6 +1325,7 @@ impl RudaApp {
             let message = format!("{} {invite}", fl!("invite-share-message"));
             cx.write_to_clipboard(ClipboardItem::new_string(message));
             self.copied = true;
+            self.invite_reset = false;
             cx.notify();
         }
     }
@@ -1324,8 +1344,13 @@ impl RudaApp {
             ))
             .child(
                 div().flex().justify_end().child(
-                    button("save-name", fl!("first-run-continue"), Kind::Primary)
-                        .on_click(cx.listener(|this, _, _, cx| this.save_name(cx))),
+                    button_icon(
+                        "save-name",
+                        Icon::Check,
+                        fl!("first-run-continue"),
+                        Kind::Primary,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.save_name(cx))),
                 ),
             )
             .into_any_element()
@@ -1365,8 +1390,13 @@ impl RudaApp {
                     .child(muted(fl!("home-start-body")))
                     .child(
                         div().flex().child(
-                            button("create-room", fl!("home-create"), Kind::Primary)
-                                .on_click(cx.listener(|this, _, _, cx| this.create_room(cx))),
+                            button_icon(
+                                "create-room",
+                                Icon::Plus,
+                                fl!("home-create"),
+                                Kind::Primary,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| this.create_room(cx))),
                         ),
                     ),
             )
@@ -1387,7 +1417,7 @@ impl RudaApp {
                             .gap_2()
                             .child(div().flex_1().child(self.invite_field.clone()))
                             .child(
-                                button("join", fl!("home-join"), Kind::Ghost)
+                                button_icon("join", Icon::LogIn, fl!("home-join"), Kind::Ghost)
                                     .on_click(cx.listener(|this, _, _, cx| this.join(cx))),
                             ),
                     )
@@ -1403,9 +1433,14 @@ impl RudaApp {
             .child(self.known_peers_card(cx))
             .child(
                 div().flex().justify_end().child(
-                    button("open-settings", fl!("settings-open"), Kind::Ghost)
-                        .debug_selector(|| "open-settings".into())
-                        .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
+                    button_icon(
+                        "open-settings",
+                        Icon::Sliders,
+                        fl!("settings-open"),
+                        Kind::Ghost,
+                    )
+                    .debug_selector(|| "open-settings".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.open_settings(cx))),
                 ),
             )
             .into_any_element()
@@ -1443,8 +1478,9 @@ impl RudaApp {
                     .flex()
                     .gap_1()
                     .child(
-                        button(
+                        button_icon(
                             "stop-watching-fullscreen",
+                            Icon::X,
                             fl!("tile-stop-watching"),
                             Kind::Danger,
                         )
@@ -1455,8 +1491,9 @@ impl RudaApp {
                         ),
                     )
                     .child(
-                        button(
+                        button_icon(
                             "exit-fullscreen",
+                            Icon::Minimize,
                             fl!("tile-exit-fullscreen"),
                             Kind::Primary,
                         )
@@ -1512,7 +1549,7 @@ impl RudaApp {
                     outcome == JoinOutcome::Disconnected,
                     |d| {
                         d.gap_2().child(
-                            button("rejoin", fl!("join-rejoin"), Kind::Primary)
+                            button_icon("rejoin", Icon::Refresh, fl!("join-rejoin"), Kind::Primary)
                                 .debug_selector(|| "rejoin".into())
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.send(Intent::Rejoin, cx)),
@@ -1536,10 +1573,10 @@ impl RudaApp {
         } else {
             fl!("room-copy-invite")
         };
-        let (leave_id, leave_label) = if room.owner {
-            ("end-room", fl!("room-end"))
+        let (leave_id, leave_label, leave_icon) = if room.owner {
+            ("end-room", fl!("room-end"), Icon::Power)
         } else {
-            ("leave-room", fl!("room-leave"))
+            ("leave-room", fl!("room-leave"), Icon::LogOut)
         };
         let owner = room.owner;
         let ids = room.member_ids.clone();
@@ -1552,7 +1589,7 @@ impl RudaApp {
                 .gap_2()
                 .py_1()
                 .child(avatar_view(name, id, jpeg.map(|a| &a[..]), 24.))
-                .child(div().flex_1().child(shown_name(name)))
+                .child(div().flex_1().min_w_0().truncate().child(shown_name(name)))
         };
         let notes = self.member_links(cx);
         let sources = self.member_sources(cx);
@@ -1580,18 +1617,22 @@ impl RudaApp {
                                 24.,
                             ),
                         ))
-                        .child(div().flex_1().child(shown_name(&row.name)).when_some(
-                            sources.get(i).cloned().flatten(),
-                            |d, chip| {
-                                d.child(
-                                    div()
-                                        .debug_selector(move || format!("member-source-{i}"))
-                                        .text_size(theme::small_size())
-                                        .text_color(theme::muted())
-                                        .child(chip),
-                                )
-                            },
-                        ))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .child(div().truncate().child(shown_name(&row.name)))
+                                .when_some(sources.get(i).cloned().flatten(), |d, chip| {
+                                    d.child(
+                                        div()
+                                            .debug_selector(move || format!("member-source-{i}"))
+                                            .text_size(theme::small_size())
+                                            .text_color(theme::muted())
+                                            .child(chip),
+                                    )
+                                }),
+                        )
                         .when_some(relay_tips.get(i).cloned().flatten(), |d, tip| {
                             d.child(
                                 div()
@@ -1607,17 +1648,24 @@ impl RudaApp {
                         .when_some(notes.get(i).cloned().flatten(), |d, note| {
                             d.child(muted(note))
                         })
-                        .when(i == 0, |d| d.child(muted(fl!("room-owner"))))
+                        .when(i == 0, |d| d.child(muted(fl!("room-owner")).flex_none()))
                         .when(owner && i > 0 && ids.get(i).is_some(), |d| {
                             let target = ids.get(i).copied();
                             d.child(
-                                button(("remove", i), fl!("room-remove"), Kind::Ghost)
-                                    .debug_selector(move || format!("remove-{i}"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                button_icon(
+                                    ("remove", i),
+                                    Icon::UserMinus,
+                                    fl!("room-remove"),
+                                    Kind::Ghost,
+                                )
+                                .debug_selector(move || format!("remove-{i}"))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| {
                                         if let Some(id) = target {
                                             this.send(Intent::Remove(id), cx)
                                         }
-                                    })),
+                                    },
+                                )),
                             )
                         })
                         .when(row.watch.is_some_and(|t| t.unsupported), |d| {
@@ -1641,7 +1689,7 @@ impl RudaApp {
                                 )
                             };
                             d.child(
-                                button(("watch", i), label, kind)
+                                button_icon(("watch", i), Icon::Eye, label, kind)
                                     .debug_selector(move || format!("watch-{i}"))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.send(intent.clone(), cx)
@@ -1666,8 +1714,9 @@ impl RudaApp {
             .flex_col()
             .w(px(240.))
             .h_full()
-            .p_3()
-            .gap_3()
+            .px_3()
+            .pt_3()
+            .gap_2()
             .bg(theme::elevated())
             .border_r_1()
             .border_color(theme::border())
@@ -1676,22 +1725,42 @@ impl RudaApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(title(name))
-                    .child(muted(model.count.clone())),
+                    .gap_2()
+                    .child(title(name).flex_1().min_w_0().truncate())
+                    .child(muted(model.count.clone()).flex_none().whitespace_nowrap()),
             )
             .child(
-                button("copy-invite", copy_label, Kind::Ghost)
-                    .debug_selector(|| "copy-invite".into())
-                    .on_click(cx.listener(|this, _, _, cx| this.copy_invite(cx))),
+                button_icon(
+                    "copy-invite",
+                    if self.copied { Icon::Check } else { Icon::Copy },
+                    copy_label,
+                    Kind::Ghost,
+                )
+                .debug_selector(|| "copy-invite".into())
+                .on_click(cx.listener(|this, _, _, cx| this.copy_invite(cx))),
             )
             .when(room.owner, |d| {
                 d.child(
-                    button("reset-invite", fl!("room-reset-invite"), Kind::Ghost)
-                        .debug_selector(|| "reset-invite".into())
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.copied = false;
-                            this.send(Intent::ResetInvite, cx)
-                        })),
+                    button_icon(
+                        "reset-invite",
+                        if self.invite_reset {
+                            Icon::Check
+                        } else {
+                            Icon::Refresh
+                        },
+                        if self.invite_reset {
+                            fl!("room-invite-was-reset")
+                        } else {
+                            fl!("room-reset-invite")
+                        },
+                        Kind::Ghost,
+                    )
+                    .debug_selector(|| "reset-invite".into())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.copied = false;
+                        this.invite_reset = true;
+                        this.send(Intent::ResetInvite, cx)
+                    })),
                 )
             })
             .when(room.owner, |d| {
@@ -1719,7 +1788,30 @@ impl RudaApp {
                         })
                 });
                 d.child(
-                    button("invite-known-peer", fl!("invite-peer"), Kind::Ghost)
+                    div()
+                        .id("invite-known-peer")
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .h(px(CONTROL_HEIGHT))
+                        .px_1()
+                        .rounded_sm()
+                        .cursor_pointer()
+                        .text_color(theme::muted())
+                        .hover(|s| s.bg(theme::raised()).text_color(theme::text()))
+                        .focusable()
+                        .tab_stop(true)
+                        .focus_visible(|s| s.bg(theme::raised()))
+                        .child(icon(
+                            if self.inviting {
+                                Icon::ChevronDown
+                            } else {
+                                Icon::ChevronRight
+                            },
+                            ICON_SIZE,
+                            theme::muted(),
+                        ))
+                        .child(fl!("invite-peer"))
                         .debug_selector(|| "invite-known-peer".into())
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.inviting = !this.inviting;
@@ -1753,10 +1845,24 @@ impl RudaApp {
                 )
             })
             .child(div().flex_1())
+            // As tall as the bottom bar beside it, with the same top line, so
+            // the two buttons sit on one row.
             .child(
-                button(leave_id, leave_label, Kind::Danger)
-                    .debug_selector(move || leave_id.into())
-                    .on_click(cx.listener(|this, _, _, cx| this.send(Intent::Leave, cx))),
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .h(px(BOTTOM_BAR_HEIGHT))
+                    .mx(px(-12.))
+                    .px_3()
+                    .border_t_1()
+                    .border_color(theme::border())
+                    .child(
+                        button_icon(leave_id, leave_icon, leave_label, Kind::Danger)
+                            .debug_selector(move || leave_id.into())
+                            .w_full()
+                            .on_click(cx.listener(|this, _, _, cx| this.send(Intent::Leave, cx))),
+                    ),
             );
         if let Some(share_id) = self.fullscreen
             && let Some(name) = room
@@ -1800,12 +1906,17 @@ impl RudaApp {
                     .child(note)
                     .when(t.failed, |d| {
                         d.gap_2().child(
-                            button(("retry-tile", i), fl!("tile-retry"), Kind::Ghost)
-                                .bg(theme::elevated())
-                                .debug_selector(move || format!("retry-tile-{i}"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.send(Intent::RetryWatch(share_id), cx)
-                                })),
+                            button_icon(
+                                ("retry-tile", i),
+                                Icon::Refresh,
+                                fl!("tile-retry"),
+                                Kind::Ghost,
+                            )
+                            .bg(theme::elevated())
+                            .debug_selector(move || format!("retry-tile-{i}"))
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| this.send(Intent::RetryWatch(share_id), cx),
+                            )),
                         )
                     })
             });
@@ -1844,17 +1955,23 @@ impl RudaApp {
                 .flex()
                 .gap_1()
                 .child(
-                    button(("fullscreen", i), fl!("tile-fullscreen"), Kind::Ghost)
-                        .bg(theme::elevated())
-                        .debug_selector(move || format!("fullscreen-{i}"))
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.enter_fullscreen(share_id, cx)),
-                        ),
+                    button_icon(
+                        ("fullscreen", i),
+                        Icon::Maximize,
+                        fl!("tile-fullscreen"),
+                        Kind::Ghost,
+                    )
+                    .bg(theme::elevated())
+                    .debug_selector(move || format!("fullscreen-{i}"))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.enter_fullscreen(share_id, cx)),
+                    ),
                 )
                 .when(has_audio, |d| {
                     d.child(
-                        button(
+                        button_icon(
                             ("mute", i),
+                            if muted { Icon::VolumeOff } else { Icon::Volume },
                             if muted {
                                 fl!("tile-unmute")
                             } else {
@@ -1870,14 +1987,20 @@ impl RudaApp {
                     )
                 })
                 .child(
-                    button(("pop-out", i), fl!("tile-pop-out"), Kind::Ghost)
-                        .bg(theme::elevated())
-                        .debug_selector(move || format!("pop-out-{i}"))
-                        .on_click(cx.listener(move |this, _, _, cx| this.pop_out(share_id, cx))),
+                    button_icon(
+                        ("pop-out", i),
+                        Icon::External,
+                        fl!("tile-pop-out"),
+                        Kind::Ghost,
+                    )
+                    .bg(theme::elevated())
+                    .debug_selector(move || format!("pop-out-{i}"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.pop_out(share_id, cx))),
                 )
                 .child(
-                    button(
+                    button_icon(
                         ("stop-watching", i),
+                        Icon::X,
                         fl!("tile-stop-watching"),
                         Kind::Danger,
                     )
@@ -1923,29 +2046,44 @@ impl RudaApp {
             timer: None,
         });
         let share_button = if bar.sharing {
-            button("stop-sharing", fl!("share-stop"), Kind::Danger)
-                .debug_selector(|| "stop-sharing".into())
-                .on_click(cx.listener(|this, _, _, cx| this.send(Intent::StopSharing, cx)))
+            button_icon(
+                "stop-sharing",
+                Icon::Square,
+                fl!("share-stop"),
+                Kind::Danger,
+            )
+            .debug_selector(|| "stop-sharing".into())
+            .on_click(cx.listener(|this, _, _, cx| this.send(Intent::StopSharing, cx)))
         } else {
-            button("share-screen", fl!("share-screen"), Kind::Primary)
-                .debug_selector(|| "share-screen".into())
-                .on_click(cx.listener(|this, _, _, cx| this.open_share_dialog(cx)))
+            button_icon(
+                "share-screen",
+                Icon::MonitorUp,
+                fl!("share-screen"),
+                Kind::Primary,
+            )
+            .debug_selector(|| "share-screen".into())
+            .on_click(cx.listener(|this, _, _, cx| this.open_share_dialog(cx)))
         };
         let bottom_bar = div()
             .flex()
             .items_center()
             .gap_3()
             .px_3()
-            .h(px(44.))
+            .h(px(BOTTOM_BAR_HEIGHT))
             .border_t_1()
             .border_color(theme::border())
             .bg(theme::elevated())
             .child(share_button)
             .when(bar.sharing, |d| {
                 d.child(
-                    button("change-source", fl!("source-change"), Kind::Ghost)
-                        .debug_selector(|| "change-source".into())
-                        .on_click(cx.listener(|this, _, _, cx| this.change_source(cx))),
+                    button_icon(
+                        "change-source",
+                        Icon::Swap,
+                        fl!("source-change"),
+                        Kind::Ghost,
+                    )
+                    .debug_selector(|| "change-source".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.change_source(cx))),
                 )
             })
             .when_some(bar.preset, |d, preset| {
@@ -1986,14 +2124,24 @@ impl RudaApp {
                         .child(note),
                 )
                 .child(
-                    button("source-closed-change", fl!("source-change"), Kind::Ghost)
-                        .debug_selector(|| "source-closed-change".into())
-                        .on_click(cx.listener(|this, _, _, cx| this.change_source(cx))),
+                    button_icon(
+                        "source-closed-change",
+                        Icon::Swap,
+                        fl!("source-change"),
+                        Kind::Ghost,
+                    )
+                    .debug_selector(|| "source-closed-change".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.change_source(cx))),
                 )
                 .child(
-                    button("source-closed-stop", fl!("share-stop"), Kind::Ghost)
-                        .debug_selector(|| "source-closed-stop".into())
-                        .on_click(cx.listener(|this, _, _, cx| this.send(Intent::StopSharing, cx))),
+                    button_icon(
+                        "source-closed-stop",
+                        Icon::Square,
+                        fl!("share-stop"),
+                        Kind::Ghost,
+                    )
+                    .debug_selector(|| "source-closed-stop".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.send(Intent::StopSharing, cx))),
                 )
             })
             .when_some(self.share_hint(cx), |d, hint| {
@@ -2006,17 +2154,23 @@ impl RudaApp {
             })
             .when_some(bar.error, |d, error| {
                 let action = if self.error_opens_settings(cx) {
-                    button(
+                    button_icon(
                         "open-capture-settings",
+                        Icon::External,
                         fl!("share-open-settings"),
                         Kind::Ghost,
                     )
                     .debug_selector(|| "open-capture-settings".into())
                     .on_click(|_, _, cx| cx.open_url(permissions::capture_settings_url()))
                 } else {
-                    button("copy-diagnostics", fl!("diagnostics-copy"), Kind::Ghost)
-                        .debug_selector(|| "copy-diagnostics".into())
-                        .on_click(cx.listener(|this, _, _, cx| this.copy_diagnostics(cx)))
+                    button_icon(
+                        "copy-diagnostics",
+                        Icon::Copy,
+                        fl!("diagnostics-copy"),
+                        Kind::Ghost,
+                    )
+                    .debug_selector(|| "copy-diagnostics".into())
+                    .on_click(cx.listener(|this, _, _, cx| this.copy_diagnostics(cx)))
                 };
                 d.child(div().text_color(theme::danger()).child(error))
                     .child(action)
@@ -2143,18 +2297,28 @@ impl RudaApp {
                             .justify_end()
                             .gap_2()
                             .child(
-                                button(("deny", i), fl!("admission-deny"), Kind::Ghost)
-                                    .debug_selector(move || format!("deny-{i}"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.send(Intent::Deny(peer), cx)
-                                    })),
+                                button_icon(
+                                    ("deny", i),
+                                    Icon::X,
+                                    fl!("admission-deny"),
+                                    Kind::Ghost,
+                                )
+                                .debug_selector(move || format!("deny-{i}"))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| this.send(Intent::Deny(peer), cx),
+                                )),
                             )
                             .child(
-                                button(("admit", i), fl!("admission-admit"), Kind::Primary)
-                                    .debug_selector(move || format!("admit-{i}"))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.send(Intent::Admit(peer), cx)
-                                    })),
+                                button_icon(
+                                    ("admit", i),
+                                    Icon::Check,
+                                    fl!("admission-admit"),
+                                    Kind::Primary,
+                                )
+                                .debug_selector(move || format!("admit-{i}"))
+                                .on_click(cx.listener(
+                                    move |this, _, _, cx| this.send(Intent::Admit(peer), cx),
+                                )),
                             ),
                     )
             });
@@ -2273,11 +2437,7 @@ fn outcome_text(outcome: JoinOutcome) -> (String, String) {
 impl Render for RudaApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let bar = titlebar::titlebar(fl!("app-title"), window);
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(theme::surface())
+        tab_navigation(div().size_full().flex().flex_col().bg(theme::surface()), cx)
             .children(bar)
             .child(self.content(cx))
     }
@@ -2333,6 +2493,9 @@ impl RudaApp {
     }
 }
 
+/// Height of the bar under the tiles; the sidebar's footer matches it.
+const BOTTOM_BAR_HEIGHT: f32 = 44.;
+
 #[derive(Clone, Copy)]
 enum Kind {
     Primary,
@@ -2340,35 +2503,96 @@ enum Kind {
     Danger,
 }
 
-fn button(
-    id: impl Into<gpui::ElementId>,
-    label: impl Into<SharedString>,
-    kind: Kind,
-) -> Stateful<gpui::Div> {
+impl Kind {
+    /// The colour of the label, and of the icon beside it.
+    fn text_color(self) -> gpui::Rgba {
+        match self {
+            Kind::Primary => theme::on_accent(),
+            Kind::Ghost => theme::text(),
+            Kind::Danger => theme::danger(),
+        }
+    }
+}
+
+/// Moves keyboard focus to the next or previous control.
+mod nav {
+    gpui::actions!(ruda_ui, [FocusNextControl, FocusPrevControl]);
+}
+pub use nav::{FocusNextControl, FocusPrevControl};
+
+/// Binds Tab and Shift-Tab to [`FocusNextControl`] and [`FocusPrevControl`].
+pub fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        gpui::KeyBinding::new("tab", FocusNextControl, None),
+        gpui::KeyBinding::new("shift-tab", FocusPrevControl, None),
+    ]);
+}
+
+/// Makes `root` move focus on Tab and Shift-Tab.
+fn tab_navigation<T: 'static, E: InteractiveElement>(root: E, cx: &mut Context<T>) -> E {
+    root.on_action(cx.listener(|_: &mut T, _: &FocusNextControl, window, cx| window.focus_next(cx)))
+        .on_action(cx.listener(|_: &mut T, _: &FocusPrevControl, window, cx| window.focus_prev(cx)))
+}
+
+/// Height of every button.
+const CONTROL_HEIGHT: f32 = 26.;
+/// Size of the icon in a button.
+const ICON_SIZE: f32 = 14.;
+
+/// A button's frame: one height for all, a keyboard focus ring, and the
+/// colours of its [`Kind`].
+fn control(id: impl Into<gpui::ElementId>, kind: Kind) -> Stateful<gpui::Div> {
     let base = div()
         .id(id)
         .flex()
         .items_center()
         .justify_center()
-        .h(px(26.))
+        .gap_1p5()
+        .h(px(CONTROL_HEIGHT))
         .px_3()
         .rounded_sm()
         .border_1()
         .cursor_pointer()
-        .child(label.into());
+        .whitespace_nowrap()
+        .focusable()
+        .tab_stop(true);
     match kind {
         Kind::Primary => base
             .bg(theme::accent())
             .border_color(theme::accent())
-            .text_color(theme::on_accent()),
+            .text_color(theme::on_accent())
+            .hover(|s| s.opacity(0.9))
+            .focus_visible(|s| s.border_color(theme::text())),
         Kind::Ghost => base
             .border_color(theme::border())
-            .hover(|s| s.bg(theme::raised())),
+            .hover(|s| s.bg(theme::raised()))
+            .focus_visible(|s| s.border_color(theme::accent())),
         Kind::Danger => base
             .border_color(theme::danger())
             .text_color(theme::danger())
-            .hover(|s| s.bg(theme::raised())),
+            .hover(|s| s.bg(theme::raised()))
+            .focus_visible(|s| s.border_color(theme::text())),
     }
+}
+
+fn button(
+    id: impl Into<gpui::ElementId>,
+    label: impl Into<SharedString>,
+    kind: Kind,
+) -> Stateful<gpui::Div> {
+    control(id, kind).child(label.into())
+}
+
+/// A button with an icon before its label.
+fn button_icon(
+    id: impl Into<gpui::ElementId>,
+    glyph: Icon,
+    label: impl Into<SharedString>,
+    kind: Kind,
+) -> Stateful<gpui::Div> {
+    control(id, kind)
+        .child(icon(glyph, ICON_SIZE, kind.text_color()))
+        .child(label.into())
 }
 
 /// A small hover note.

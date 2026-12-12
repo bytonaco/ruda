@@ -28,6 +28,7 @@ room-end = Encerrar Sala
 room-leave = Sair da Sala
 room-remove = Remover
 room-reset-invite = Redefinir Convite
+room-invite-was-reset = Convite redefinido
 room-stage-empty = Ninguém está compartilhando ainda.
 
 share-screen = Compartilhar tela

@@ -3,7 +3,7 @@
 use super::field::TextField;
 use super::language;
 use super::profile_form::ProfileForm;
-use super::{Kind, RudaApp, button, card, muted, title};
+use super::{Icon, Kind, RudaApp, button, button_icon, card, muted, tab_navigation, title};
 use crate::fl;
 use crate::logging::LogLevel;
 use crate::theme;
@@ -304,9 +304,14 @@ impl Render for SettingsView {
                             .gap_2()
                             .when(self.saved, |d| d.child(muted(fl!("settings-saved"))))
                             .child(
-                                button("save-profile", fl!("settings-save"), Kind::Primary)
-                                    .debug_selector(|| "save-profile".into())
-                                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                                button_icon(
+                                    "save-profile",
+                                    Icon::Check,
+                                    fl!("settings-save"),
+                                    Kind::Primary,
+                                )
+                                .debug_selector(|| "save-profile".into())
+                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                             ),
                     )
                     .w(px(CARD_WIDTH)),
@@ -368,9 +373,14 @@ impl Render for SettingsView {
                                 d.child(muted(fl!("settings-restart-note")))
                             })
                             .child(
-                                button("save-relays", fl!("settings-save"), Kind::Ghost)
-                                    .debug_selector(|| "save-relays".into())
-                                    .on_click(cx.listener(|this, _, _, cx| this.save_relays(cx))),
+                                button_icon(
+                                    "save-relays",
+                                    Icon::Check,
+                                    fl!("settings-save"),
+                                    Kind::Ghost,
+                                )
+                                .debug_selector(|| "save-relays".into())
+                                .on_click(cx.listener(|this, _, _, cx| this.save_relays(cx))),
                             ),
                     )
                     .child(
@@ -404,32 +414,40 @@ impl Render for SettingsView {
                     .child(readout)
                     .child(
                         div().flex().justify_end().child(
-                            button("copy-diagnostics", fl!("diagnostics-copy"), Kind::Ghost)
-                                .debug_selector(|| "copy-diagnostics".into())
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.app.update(cx, |app, cx| app.copy_diagnostics(cx))
-                                })),
+                            button_icon(
+                                "copy-diagnostics",
+                                Icon::Copy,
+                                fl!("diagnostics-copy"),
+                                Kind::Ghost,
+                            )
+                            .debug_selector(|| "copy-diagnostics".into())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.app.update(cx, |app, cx| app.copy_diagnostics(cx))
+                            })),
                         ),
                     )
                     .w(px(CARD_WIDTH)),
             );
         let bar = super::titlebar::titlebar(fl!("settings-title"), window);
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(theme::surface())
-            .text_color(theme::text())
-            .text_size(theme::text_size())
-            .children(bar)
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .w_full()
-                    .min_h_0()
-                    .child(area)
-                    .children(scrollbar),
-            )
+        tab_navigation(
+            div()
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(theme::surface())
+                .text_color(theme::text())
+                .text_size(theme::text_size()),
+            cx,
+        )
+        .children(bar)
+        .child(
+            div()
+                .relative()
+                .flex_1()
+                .w_full()
+                .min_h_0()
+                .child(area)
+                .children(scrollbar),
+        )
     }
 }

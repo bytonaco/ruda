@@ -28,6 +28,7 @@ room-end = End Room
 room-leave = Leave Room
 room-remove = Remove
 room-reset-invite = Reset Invite
+room-invite-was-reset = Invite reset
 room-stage-empty = No one is sharing yet.
 room-member-reconnecting = Reconnecting…
 room-cant-reach = Can’t reach { $name }

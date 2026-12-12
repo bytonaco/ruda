@@ -99,7 +99,7 @@ fn main() -> Result<()> {
             let _ = tx.send(link);
         });
     }
-    let app = gpui_platform::application();
+    let app = gpui_platform::application().with_assets(ruda::ui::Assets);
     app.on_open_urls(move |urls| {
         if let Some(link) = link::invite_from_args(urls) {
             let _ = link_tx.send(Some(link));
@@ -107,6 +107,7 @@ fn main() -> Result<()> {
     });
     app.run(move |cx: &mut App| {
         ruda::ui::video::lend_render_device();
+        ruda::ui::bind_keys(cx);
         // Sleep and wake reach the driver directly, like any intent.
         ruda::power::watch_sleep(move |intent| {
             let _ = sleep_tx.send(intent);
