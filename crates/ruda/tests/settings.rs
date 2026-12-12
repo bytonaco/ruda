@@ -142,3 +142,29 @@ fn settings_copy_diagnostics_puts_the_report_on_the_clipboard(cx: &mut TestAppCo
     let copied = cx.read_from_clipboard().and_then(|c| c.text()).unwrap();
     assert!(copied.contains("Log level: info"), "{copied}");
 }
+
+#[gpui::test]
+fn settings_scrolls_with_a_scrollbar_at_its_default_size(cx: &mut TestAppContext) {
+    let (store, _rx) = store(cx);
+    let (app, cx) = cx.add_window_view(|_, cx| RudaApp::new(store, Some("Ana".into()), None, cx));
+    let a = app.clone();
+    let (settings, cx) = cx.add_window_view(|_, cx| SettingsView::new(a, "Ana".into(), None, cx));
+    cx.simulate_resize(gpui::size(gpui::px(760.), gpui::px(560.)));
+    cx.run_until_parked();
+    cx.update(|w, _| w.refresh());
+    cx.run_until_parked();
+    // The content is taller than the window, so a thumb shows.
+    assert!(settings.read_with(cx, |s, _| s.content_height()) > 560.);
+    let thumb = cx
+        .debug_bounds("settings-scrollbar-thumb")
+        .expect("a scrollbar thumb");
+    assert!(thumb.size.height < gpui::px(560.));
+    // Clicking low on the bar scrolls the content down.
+    let bar_x = thumb.center().x;
+    cx.simulate_click(gpui::point(bar_x, gpui::px(550.)), Modifiers::none());
+    cx.run_until_parked();
+    let after = cx
+        .debug_bounds("settings-scrollbar-thumb")
+        .expect("thumb after scroll");
+    assert!(after.origin.y > thumb.origin.y);
+}

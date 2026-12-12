@@ -1247,7 +1247,11 @@ impl RudaApp {
         }
         let app = cx.entity();
         let avatar = self.avatar.clone();
-        let bounds = gpui::Bounds::centered(None, size(px(440.), px(760.)), cx);
+        let bounds = gpui::Bounds::centered(
+            None,
+            size(px(settings::WINDOW_WIDTH), px(settings::WINDOW_HEIGHT)),
+            cx,
+        );
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),

@@ -8,7 +8,10 @@ use crate::fl;
 use crate::logging::LogLevel;
 use crate::theme;
 use crate::update::Updater;
-use gpui::{App, Context, Entity, IntoElement, Render, Window, div, prelude::*, px};
+use gpui::{
+    App, Context, Entity, IntoElement, MouseButton, MouseDownEvent, MouseMoveEvent, Render,
+    ScrollHandle, Window, div, prelude::*, px,
+};
 use std::time::Duration;
 
 pub struct SettingsView {
@@ -24,7 +27,26 @@ pub struct SettingsView {
     _ticker: gpui::Task<()>,
     /// The window title now shown, so a language change retitles it.
     window_title: String,
+    scroll: ScrollHandle,
 }
+
+/// Width of the settings cards.
+const CARD_WIDTH: f32 = 380.;
+/// Space left and right of the cards, so they sit clear of the window edge.
+const PAD_X: f32 = 190.;
+/// Space above and below the cards.
+const PAD_Y: f32 = 16.;
+/// The settings window's width: the cards and their side padding.
+pub const WINDOW_WIDTH: f32 = CARD_WIDTH + 2. * PAD_X;
+/// The settings window's height: shorter than the Room window's 640, so
+/// the cards scroll.
+pub const WINDOW_HEIGHT: f32 = 560.;
+/// Gap between the scrollbar and the window edge.
+const BAR_INSET: f32 = 4.;
+/// Width of the scrollbar, inside the right padding.
+const BAR_WIDTH: f32 = 8.;
+/// The thumb never gets smaller than this.
+const THUMB_MIN: f32 = 28.;
 
 impl SettingsView {
     pub fn new(
@@ -60,6 +82,7 @@ impl SettingsView {
             restart_note: false,
             _ticker: ticker,
             window_title: String::new(),
+            scroll: ScrollHandle::new(),
         }
     }
 
@@ -124,6 +147,77 @@ impl SettingsView {
     pub fn form(&self) -> &Entity<ProfileForm> {
         &self.form
     }
+
+    /// Height of everything inside the scroll area, padding included.
+    pub fn content_height(&self) -> f32 {
+        f32::from(self.scroll.bounds().size.height) + f32::from(self.scroll.max_offset().y)
+    }
+
+    /// The thumb's height and top, in pixels, when the content overflows.
+    fn thumb(&self) -> Option<(f32, f32)> {
+        let view = f32::from(self.scroll.bounds().size.height);
+        let max = f32::from(self.scroll.max_offset().y);
+        if view <= 0. || max <= 0. {
+            return None;
+        }
+        let height = (view * view / (view + max)).clamp(THUMB_MIN.min(view), view);
+        let scrolled = (-f32::from(self.scroll.offset().y) / max).clamp(0., 1.);
+        Some((height, scrolled * (view - height)))
+    }
+
+    /// Scrolls so the thumb's middle is under `y`, a window coordinate.
+    fn drag_thumb_to(&self, y: f32) {
+        let Some((height, _)) = self.thumb() else {
+            return;
+        };
+        let view = f32::from(self.scroll.bounds().size.height);
+        let top = f32::from(self.scroll.bounds().origin.y);
+        let max = f32::from(self.scroll.max_offset().y);
+        let ratio = ((y - top - height / 2.) / (view - height)).clamp(0., 1.);
+        let mut offset = self.scroll.offset();
+        offset.y = px(-ratio * max);
+        self.scroll.set_offset(offset);
+    }
+
+    /// The scrollbar: a track along the right edge with a thumb. Click or
+    /// drag on it to scroll.
+    fn scrollbar(&self, cx: &mut Context<Self>) -> Option<gpui::Stateful<gpui::Div>> {
+        let (height, top) = self.thumb()?;
+        let view = self.scroll.bounds().size.height;
+        Some(
+            div()
+                .id("settings-scrollbar")
+                .absolute()
+                .top_0()
+                .right(px(BAR_INSET))
+                .w(px(BAR_WIDTH))
+                .h(view)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                        this.drag_thumb_to(f32::from(e.position.y));
+                        cx.notify();
+                    }),
+                )
+                .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
+                    if e.pressed_button == Some(MouseButton::Left) {
+                        this.drag_thumb_to(f32::from(e.position.y));
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    div()
+                        .debug_selector(|| "settings-scrollbar-thumb".into())
+                        .absolute()
+                        .top(px(top))
+                        .w_full()
+                        .h(px(height))
+                        .rounded_full()
+                        .bg(theme::muted())
+                        .opacity(0.5),
+                ),
+        )
+    }
 }
 
 impl Render for SettingsView {
@@ -167,12 +261,23 @@ impl Render for SettingsView {
                     div().child(fl!("diagnostics-g2g", name = name.as_str(), ms = ms))
                 }))
         };
-        div()
+        // The scroll area has no size before its first paint; ask for a
+        // second frame so the scrollbar can appear.
+        if self.scroll.bounds().size.height <= px(0.) {
+            window.request_animation_frame();
+        }
+        let scrollbar = self.scrollbar(cx);
+        let area = div()
+            .id("settings-scroll")
             .size_full()
-            .bg(theme::surface())
-            .text_color(theme::text())
-            .text_size(theme::text_size())
-            .p_4()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
+            .flex()
+            .flex_col()
+            .items_center()
+            .px(px(PAD_X))
+            .py(px(PAD_Y))
             .child(
                 card()
                     .child(title(fl!("language-title")))
@@ -184,7 +289,7 @@ impl Render for SettingsView {
                                 .update(cx, |app, cx| app.set_language(language, cx));
                         },
                     ))
-                    .w(px(380.)),
+                    .w(px(CARD_WIDTH)),
             )
             .child(
                 card()
@@ -204,7 +309,7 @@ impl Render for SettingsView {
                                     .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                             ),
                     )
-                    .w(px(380.)),
+                    .w(px(CARD_WIDTH)),
             )
             .child(
                 card()
@@ -237,7 +342,7 @@ impl Render for SettingsView {
                                 ),
                             ),
                     )
-                    .w(px(380.)),
+                    .w(px(CARD_WIDTH)),
             )
             .child(
                 card()
@@ -306,7 +411,15 @@ impl Render for SettingsView {
                                 })),
                         ),
                     )
-                    .w(px(380.)),
-            )
+                    .w(px(CARD_WIDTH)),
+            );
+        div()
+            .relative()
+            .size_full()
+            .bg(theme::surface())
+            .text_color(theme::text())
+            .text_size(theme::text_size())
+            .child(area)
+            .children(scrollbar)
     }
 }
