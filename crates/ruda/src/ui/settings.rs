@@ -413,13 +413,23 @@ impl Render for SettingsView {
                     )
                     .w(px(CARD_WIDTH)),
             );
+        let bar = super::titlebar::titlebar(fl!("settings-title"), window);
         div()
-            .relative()
             .size_full()
+            .flex()
+            .flex_col()
             .bg(theme::surface())
             .text_color(theme::text())
             .text_size(theme::text_size())
-            .child(area)
-            .children(scrollbar)
+            .children(bar)
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .w_full()
+                    .min_h_0()
+                    .child(area)
+                    .children(scrollbar),
+            )
     }
 }

@@ -4,7 +4,7 @@
 //! decode thread wakes the window directly through a third.
 
 use anyhow::Result;
-use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{App, Bounds, WindowBounds, WindowOptions, prelude::*, px, size};
 use ruda::fl;
 use ruda::instance::{self, Claim};
 use ruda::link;
@@ -137,10 +137,7 @@ fn main() -> Result<()> {
                 // moment they decode, focused or not.
                 inactive_frame_interval: None,
                 window_min_size: Some(size(px(720.), px(480.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(fl!("app-title").into()),
-                    ..Default::default()
-                }),
+                titlebar: Some(ruda::ui::titlebar_options(fl!("app-title"))),
                 ..Default::default()
             },
             move |window, cx| {

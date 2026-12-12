@@ -11,6 +11,7 @@ mod popout;
 mod profile_form;
 mod settings;
 mod share_dialog;
+mod titlebar;
 use crate::source_picker::GridItem;
 use share_dialog::preset_name;
 pub mod video;
@@ -18,6 +19,7 @@ pub mod video;
 pub use layout::grid_rows;
 pub use profile_form::ProfileForm;
 pub use settings::SettingsView;
+pub use titlebar::options as titlebar_options;
 
 use crate::avatar;
 use crate::diagnostics::Report;
@@ -1255,10 +1257,7 @@ impl RudaApp {
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some(fl!("settings-title").into()),
-                    ..Default::default()
-                }),
+                titlebar: Some(titlebar::options(fl!("settings-title"))),
                 ..Default::default()
             },
             move |window, cx| {
@@ -2272,10 +2271,26 @@ fn outcome_text(outcome: JoinOutcome) -> (String, String) {
 }
 
 impl Render for RudaApp {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let bar = titlebar::titlebar(fl!("app-title"), window);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme::surface())
+            .children(bar)
+            .child(self.content(cx))
+    }
+}
+
+impl RudaApp {
+    /// The window below the title bar.
+    fn content(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let indicator = self.update_indicator(cx);
         let root = div()
-            .size_full()
+            .flex_1()
+            .w_full()
+            .min_h_0()
             .relative()
             .bg(theme::surface())
             .text_color(theme::text())
