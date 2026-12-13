@@ -110,7 +110,7 @@ Rudá is a Cargo workspace layered along its seams. Logic that decides things do
 ## Known limitations
 
 - Builds are unsigned (macOS self-signed, Windows unsigned), so first launch needs the steps above.
-- Windows Viewers read each decoded frame back to the CPU. A zero-copy path exists as a patch to GPUI ([ADR 0002](docs/adr/0002-patch-gpui-windows-zero-copy-video.md)) and is switched off.
+- Windows Viewers read each decoded frame back to the CPU. A zero-copy path was explored and dropped ([ADR 0002](docs/adr/0002-patch-gpui-windows-zero-copy-video.md)).
 - macOS 14.2+ and Windows 11 only.
 
 ## Releasing

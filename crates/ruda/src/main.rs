@@ -106,7 +106,6 @@ fn main() -> Result<()> {
         }
     });
     app.run(move |cx: &mut App| {
-        ruda::ui::video::lend_render_device();
         ruda::ui::init(cx);
         ruda::ui::bind_keys(cx);
         // Sleep and wake reach the driver directly, like any intent.

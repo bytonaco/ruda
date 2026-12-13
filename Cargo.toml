@@ -68,17 +68,12 @@ windows = { version = "0.62", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 # GPUI as `gpui-pre`, the snapshot gpui-component 0.13 builds on: both must
-# resolve to the same crate or their types do not match. The Zed-rev pin and
-# `gpui_windows` are gone, so the `ruda_zero_copy` path (ADR 0002,
-# `patches/zed/0001-gpui-windows-zero-copy-surface.patch`) cannot build until
-# it is ported to this snapshot.
+# resolve to the same crate or their types do not match.
 gpui = { package = "gpui-pre", version = "=0.3.16" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["font-kit", "runtime_shaders"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
-# Builds the Windows zero-copy Share path against the patched GPUI (ADR 0002).
-unexpected_cfgs = { level = "warn", check-cfg = ["cfg(ruda_zero_copy)"] }
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
