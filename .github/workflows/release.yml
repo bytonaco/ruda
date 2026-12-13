@@ -84,7 +84,7 @@ jobs:
         run: |
           vpk pack --packId "$PACK_ID" --packVersion "$VERSION" --packDir build/Ruda.app \
             --mainExe ruda --packTitle "Rudá" --keychain "$KEYCHAIN" \
-            --signAppIdentity "Ruda Release" --signEntitlements packaging/macos/entitlements.plist \
+            --signAppIdentity "Ruda Release" --signEntitlements packaging/macos/ruda.entitlements \
             --instWelcome packaging/macos/welcome.html --channel osx
       - uses: actions/upload-artifact@v4
         with:
