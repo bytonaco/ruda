@@ -12,6 +12,8 @@ services:
     image: n0computer/iroh-relay:v1.6.0
     restart: unless-stopped
     entrypoint: ["/bin/sh", "-c"]
+    # The background loop logs "ready" once the relay answers, or gives up
+    # after 60s. `exec` then makes the relay PID 1, so it gets stop signals.
     command:
       - |
         cat > /tmp/relay.toml <<EOF
@@ -20,7 +22,26 @@ services:
         enable_quic_addr_discovery = false
         enable_metrics = false
         EOF
+        (
+          i=0
+          until wget -q -O /dev/null http://127.0.0.1:8080/ 2>/dev/null; do
+            i=$$((i + 1))
+            if [ "$$i" -ge 60 ]; then
+              echo "iroh-relay: no answer on :8080 after 60s"
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "iroh-relay: ready, serving plain HTTP on :8080 (TLS is the proxy's job)"
+        ) &
+        echo "iroh-relay: starting (proxy mode)"
         exec /iroh-relay --config-path /tmp/relay.toml
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
     environment:
       # Coolify creates the service domain and routes the proxy to port 8080.
       # Other proxies ignore it.

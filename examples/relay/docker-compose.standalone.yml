@@ -15,6 +15,8 @@ services:
     image: n0computer/iroh-relay:v1.6.0
     restart: unless-stopped
     entrypoint: ["/bin/sh", "-c"]
+    # The background loop logs "ready" once the relay answers on port 80, or
+    # gives up after 120s. `exec` then makes the relay PID 1.
     command:
       - |
         cat > /tmp/relay.toml <<EOF
@@ -31,7 +33,26 @@ services:
         contact = "$${RELAY_EMAIL}"
         cert_dir = "/data"
         EOF
+        (
+          i=0
+          until wget -q -O /dev/null http://127.0.0.1:80/generate_204 2>/dev/null; do
+            i=$$((i + 1))
+            if [ "$$i" -ge 120 ]; then
+              echo "iroh-relay: no answer on :80 after 120s"
+              exit 1
+            fi
+            sleep 1
+          done
+          echo "iroh-relay: ready for $${RELAY_HOSTNAME} (HTTP :80, HTTPS :443, QUIC :7842/udp)"
+        ) &
+        echo "iroh-relay: starting (standalone, Let's Encrypt for $${RELAY_HOSTNAME})"
         exec /iroh-relay --config-path /tmp/relay.toml
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:80/generate_204"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 90s
     environment:
       RELAY_HOSTNAME: ${RELAY_HOSTNAME:?set RELAY_HOSTNAME}
       RELAY_EMAIL: ${RELAY_EMAIL:?set RELAY_EMAIL}
