@@ -1,0 +1,29 @@
+# Self-hosted iroh relay behind a reverse proxy (Coolify, Traefik, Caddy...).
+#
+# The proxy terminates TLS (HTTPS/WSS on 443) and forwards plain HTTP to the
+# relay on port 8080, so the relay needs no certificate and no public ports.
+# Limit: QUIC address discovery needs TLS inside the relay, so it is off here.
+# For it, use docker-compose.standalone.yml on a server with ports 80, 443 and
+# 7842/udp free. See README.md.
+#
+# Keep the image tag on the same version as the `iroh-relay` crate in Cargo.lock.
+services:
+  relay:
+    image: n0computer/iroh-relay:v1.6.0
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        cat > /tmp/relay.toml <<EOF
+        enable_relay = true
+        http_bind_addr = "0.0.0.0:8080"
+        enable_quic_addr_discovery = false
+        enable_metrics = false
+        EOF
+        exec /iroh-relay --config-path /tmp/relay.toml
+    environment:
+      # Coolify creates the service domain and routes the proxy to port 8080.
+      # Other proxies ignore it.
+      - SERVICE_FQDN_RELAY_8080
+    expose:
+      - "8080"

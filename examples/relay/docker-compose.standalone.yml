@@ -1,0 +1,46 @@
+# Self-hosted iroh relay on its own server, with its own Let's Encrypt
+# certificate and QUIC address discovery. Use this when nothing else holds
+# ports 80 and 443 (so not behind Coolify's proxy). See README.md.
+#
+#   RELAY_HOSTNAME=relay.example.com RELAY_EMAIL=you@example.com \
+#     docker compose -f docker-compose.standalone.yml up -d
+#
+# Open TCP 80, TCP 443 and UDP 7842 in the firewall. The DNS record of
+# RELAY_HOSTNAME must already point at this server, and Let's Encrypt must
+# reach it to issue the certificate.
+#
+# Keep the image tag on the same version as the `iroh-relay` crate in Cargo.lock.
+services:
+  relay:
+    image: n0computer/iroh-relay:v1.6.0
+    restart: unless-stopped
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        cat > /tmp/relay.toml <<EOF
+        enable_relay = true
+        http_bind_addr = "0.0.0.0:80"
+        enable_quic_addr_discovery = true
+        enable_metrics = false
+
+        [tls]
+        https_bind_addr = "0.0.0.0:443"
+        quic_bind_addr = "0.0.0.0:7842"
+        cert_mode = "LetsEncrypt"
+        hostname = "$${RELAY_HOSTNAME}"
+        contact = "$${RELAY_EMAIL}"
+        cert_dir = "/data"
+        EOF
+        exec /iroh-relay --config-path /tmp/relay.toml
+    environment:
+      RELAY_HOSTNAME: ${RELAY_HOSTNAME:?set RELAY_HOSTNAME}
+      RELAY_EMAIL: ${RELAY_EMAIL:?set RELAY_EMAIL}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "7842:7842/udp"
+    volumes:
+      - relay-data:/data
+
+volumes:
+  relay-data:

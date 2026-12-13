@@ -69,7 +69,7 @@ Anyone who has the Invite can ask to join until the Room ends or the Owner reset
 - Connections are end-to-end encrypted. A relay, when one is needed, forwards encrypted traffic and cannot read it.
 - **Members of a Room can see each other's IP addresses**, as with any direct peer-to-peer connection. Rudá says so on the join screen.
 - Only join Rooms from people you trust. Admission is the access control.
-- Settings lets you use your own relays and switch off port mapping.
+- Settings lets you use your own relays and switch off port mapping. [examples/relay](examples/relay) has Docker Compose files and instructions to host one.
 
 ## Building from source
 
