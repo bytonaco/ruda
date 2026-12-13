@@ -28,7 +28,7 @@ mod shots {
     fn room(sharing: bool) -> RoomView {
         RoomView {
             owner: true,
-            members: vec!["Joao Gabriel Tonaco da Silva Pereira".into(), "Bia".into()],
+            members: vec!["Ana Carolina Ribeiro de Albuquerque".into(), "Bia".into()],
             member_ids: vec![EndpointId([1; 32]), EndpointId([2; 32])],
             local: Some(EndpointId([1; 32])),
             invite: "ruda://join/abc".into(),

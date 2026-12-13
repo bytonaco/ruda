@@ -4,6 +4,16 @@ Peer-to-peer screen sharing for macOS 14.2+ and Windows 11. No accounts, no serv
 
 Peers connect directly, on the same network or across the internet. Someone creates a Room, sends an Invite link, admits the people who ask to join, and anyone in the Room can share a screen or a window, with audio, at low latency.
 
+## Screenshots
+
+<p align="center">
+  <img src="docs/images/home.png" alt="Home: start a Room or join with an Invite" width="49%">
+  <img src="docs/images/room.png" alt="A Room with its Members and the Share button" width="49%">
+</p>
+<p align="center">
+  <img src="docs/images/settings.png" alt="Settings: language, profile, updates and relays" width="49%">
+</p>
+
 ## Features
 
 - **Rooms of up to 8 people.** The Room Owner creates it and admits each person who asks to join. A Room exists only while its Owner is in it.
