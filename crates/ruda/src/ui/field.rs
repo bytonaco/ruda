@@ -1,14 +1,26 @@
-//! A one-line text field: typing, backspace and paste at the end. Enough
-//! for a name and a pasted Invite.
+//! A one-line text field on gpui-component's `Input`: editing, selection,
+//! clipboard and IME come from the component.
+//!
+//! The component's state needs a `Window`, which callers building a field
+//! (in `RudaApp::new`, say) do not hold, so it is created on first render.
+//! Until then the text lives here.
 
 use crate::theme;
 use gpui::{
-    App, Context, FocusHandle, Focusable, KeyDownEvent, SharedString, Window, div, prelude::*, px,
+    App, Context, Entity, FocusHandle, Focusable, SharedString, Window, div, prelude::*, px,
 };
+use gpui_component::Sizable as _;
+use gpui_component::input::{Input, InputState};
 
 pub struct TextField {
-    text: String,
+    /// Text waiting to go into the input at the next render.
+    pending: Option<String>,
     placeholder: Placeholder,
+    /// The placeholder last given to the input.
+    shown_placeholder: Option<SharedString>,
+    input: Option<Entity<InputState>>,
+    /// Smaller text, as in Settings.
+    compact: bool,
     focus: FocusHandle,
 }
 
@@ -21,104 +33,101 @@ enum Placeholder {
 
 impl TextField {
     pub fn new(text: String, placeholder: SharedString, cx: &mut Context<Self>) -> Self {
-        TextField {
-            text,
-            placeholder: Placeholder::Fixed(placeholder),
-            focus: cx.focus_handle(),
-        }
+        Self::build(text, Placeholder::Fixed(placeholder), cx)
     }
 
     /// A field whose placeholder is looked up on every render.
     pub fn localized(text: String, placeholder: fn() -> String, cx: &mut Context<Self>) -> Self {
+        Self::build(text, Placeholder::Localized(placeholder), cx)
+    }
+
+    fn build(text: String, placeholder: Placeholder, cx: &mut Context<Self>) -> Self {
         TextField {
-            text,
-            placeholder: Placeholder::Localized(placeholder),
+            pending: Some(text),
+            placeholder,
+            shown_placeholder: None,
+            input: None,
+            compact: false,
             focus: cx.focus_handle(),
         }
     }
 
-    pub fn text(&self) -> &str {
-        &self.text
+    pub fn set_compact(&mut self, compact: bool) {
+        self.compact = compact;
+    }
+
+    pub fn text(&self, cx: &App) -> String {
+        match (&self.pending, &self.input) {
+            (Some(text), _) => text.clone(),
+            (None, Some(input)) => input.read(cx).value().to_string(),
+            (None, None) => String::new(),
+        }
     }
 
     pub fn set_text(&mut self, text: String, cx: &mut Context<Self>) {
-        self.text = text;
+        self.pending = Some(text);
         cx.notify();
     }
 
-    fn on_key(&mut self, ev: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        let k = &ev.keystroke;
-        if k.modifiers.secondary(cx) {
-            if k.key == "v"
-                && let Some(text) = cx.read_from_clipboard().and_then(|c| c.text())
-            {
-                self.text.push_str(text.trim());
-            } else if k.key == "a" || k.key == "backspace" {
-                self.text.clear();
-            } else {
-                return;
-            }
-        } else if k.key == "backspace" {
-            self.text.pop();
-        } else if let Some(ch) = &k.key_char
-            && !ch.chars().any(char::is_control)
-        {
-            self.text.push_str(ch);
-        } else {
-            return;
+    fn placeholder_text(&self) -> SharedString {
+        match &self.placeholder {
+            Placeholder::Fixed(text) => text.clone(),
+            Placeholder::Localized(text) => text().into(),
         }
-        cx.stop_propagation();
-        cx.notify();
     }
 }
 
 impl Focusable for TextField {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        match &self.input {
+            Some(input) => input.read(cx).focus_handle(cx),
+            None => self.focus.clone(),
+        }
     }
 }
 
 impl Render for TextField {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.focus.is_focused(window);
-        let empty = self.text.is_empty();
-        let shown: SharedString = if empty {
-            match &self.placeholder {
-                Placeholder::Fixed(text) => text.clone(),
-                Placeholder::Localized(text) => text().into(),
+        let input = match &self.input {
+            Some(input) => input.clone(),
+            None => {
+                let input = cx.new(|cx| InputState::new(window, cx));
+                self.input = Some(input.clone());
+                input
             }
-        } else {
-            self.text.clone().into()
         };
+        let placeholder = self.placeholder_text();
+        if self.shown_placeholder.as_ref() != Some(&placeholder) {
+            self.shown_placeholder = Some(placeholder.clone());
+            input.update(cx, |s, cx| s.set_placeholder(placeholder, window, cx));
+        }
+        if let Some(text) = self.pending.take() {
+            input.update(cx, |s, cx| s.set_value(text, window, cx));
+        }
+        // The frame is drawn here: the component's own is fixed at 24 px, and
+        // Mira's controls are 28.
+        let focused = input.read(cx).focus_handle(cx).is_focused(window);
         div()
-            .id("text-field")
-            .track_focus(&self.focus)
-            .tab_stop(true)
-            .on_key_down(cx.listener(Self::on_key))
-            .on_click(cx.listener(|this, _, window, cx| this.focus.focus(window, cx)))
             .flex()
             .items_center()
-            .h(px(28.))
-            .px_2()
             .w_full()
-            .overflow_hidden()
-            .bg(theme::surface())
+            .h(if self.compact { px(24.) } else { px(28.) })
+            .bg(theme::raised())
             .border_1()
             .border_color(if focused {
                 theme::accent()
             } else {
                 theme::border()
             })
-            .rounded_sm()
+            .rounded(theme::radius())
+            .overflow_hidden()
             .text_size(theme::text_size())
-            .text_color(if empty {
-                theme::placeholder()
-            } else {
-                theme::text().into()
-            })
-            .child(div().whitespace_nowrap().child(shown))
-            .when(focused, |d| {
-                d.child(div().w(px(1.)).h(px(15.)).bg(theme::accent()))
-            })
+            .child(
+                Input::new(&input)
+                    .with_size(gpui_component::Size::Size(px(13.7)))
+                    .appearance(false)
+                    .bordered(false)
+                    .focus_bordered(false),
+            )
     }
 }

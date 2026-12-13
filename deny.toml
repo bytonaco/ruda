@@ -33,6 +33,9 @@ allow = [
   "Unicode-3.0",
   "Zlib",
   "CC0-1.0",
+  # gpui-component: enum-iterator (0BSD) and xxhash-rust (BSL-1.0), both permissive.
+  "0BSD",
+  "BSL-1.0",
   # minicbor (control-message codec, required by the wire spec).
   "BlueOak-1.0.0",
   # webpki-roots (Mozilla CA root data, pulled in by iroh's relay TLS).

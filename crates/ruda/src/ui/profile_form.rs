@@ -2,7 +2,7 @@
 //! first-run card and the settings window both show it.
 
 use super::field::TextField;
-use super::{Kind, avatar_view, button, muted};
+use super::{Kind, avatar_view, button, button_compact, describe};
 use crate::avatar;
 use crate::fl;
 use crate::theme;
@@ -20,6 +20,8 @@ pub struct ProfileForm {
     avatar: Option<Vec<u8>>,
     /// The last picked file could not be used.
     image_error: bool,
+    /// Smaller buttons, as in Settings.
+    compact: bool,
 }
 
 impl ProfileForm {
@@ -29,12 +31,19 @@ impl ProfileForm {
             name_field,
             avatar,
             image_error: false,
+            compact: false,
         }
+    }
+
+    pub fn compact(mut self, cx: &mut Context<Self>) -> Self {
+        self.compact = true;
+        self.name_field.update(cx, |f, _| f.set_compact(true));
+        self
     }
 
     /// The name as it will be sent. Empty means the form is not ready.
     pub fn name(&self, cx: &App) -> String {
-        normalize_name(self.name_field.read(cx).text())
+        normalize_name(&self.name_field.read(cx).text(cx))
     }
 
     pub fn avatar(&self) -> Option<&[u8]> {
@@ -98,12 +107,12 @@ impl ProfileForm {
 
 impl Render for ProfileForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let typed = self.name_field.read(cx).text().to_string();
+        let typed = self.name_field.read(cx).text(cx);
         let swatches = avatar::PALETTE.iter().enumerate().map(|(i, c)| {
             let fill = rgb(u32::from_be_bytes([0, c[0], c[1], c[2]]));
             div()
                 .id(("swatch", i))
-                .size(px(18.))
+                .size(px(16.))
                 .rounded_full()
                 .bg(fill)
                 .cursor_pointer()
@@ -114,28 +123,37 @@ impl Render for ProfileForm {
         div()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_3()
+            .child(describe(fl!("first-run-note")).text_size(theme::small_size()))
             .child(self.name_field.clone())
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap_3()
                     .child(avatar_view(&typed, None, self.avatar.as_deref(), 56.))
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap_2()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_3()
                             .child(
                                 div().flex().child(
-                                    button("pick-image", fl!("profile-choose-image"), Kind::Ghost)
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| this.pick_image(cx)),
-                                        ),
+                                    {
+                                        let (id, label) =
+                                            ("pick-image", fl!("profile-choose-image"));
+                                        if self.compact {
+                                            button_compact(id, label, Kind::Ghost)
+                                        } else {
+                                            button(id, label, Kind::Ghost)
+                                        }
+                                    }
+                                    .on_click(cx.listener(|this, _, _, cx| this.pick_image(cx))),
                                 ),
                             )
-                            .child(div().flex().flex_wrap().gap_1().children(swatches)),
+                            .child(div().flex().flex_wrap().gap_1p5().children(swatches)),
                     ),
             )
             .when(self.image_error, |d| {
@@ -146,6 +164,5 @@ impl Render for ProfileForm {
                         .child(fl!("profile-image-error")),
                 )
             })
-            .child(muted(fl!("first-run-note")))
     }
 }

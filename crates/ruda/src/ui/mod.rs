@@ -43,9 +43,11 @@ use crate::update::Updater;
 use crate::update_policy::Trigger;
 use field::TextField;
 use gpui::{
-    AnyElement, AnyWindowHandle, App, ClipboardItem, Context, Entity, SharedString, Stateful, Task,
-    Window, WindowBounds, WindowHandle, WindowOptions, div, img, prelude::*, px, rgb, size,
+    AnyElement, AnyWindowHandle, App, ClipboardItem, Context, Entity, SharedString, Task, Window,
+    WindowBounds, WindowHandle, WindowOptions, div, img, prelude::*, px, rgb, size,
 };
+use gpui_component::Sizable as _;
+use gpui_component::button::{Button, ButtonVariants as _};
 use ruda_media::ShareSettings;
 use ruda_proto::{Delivery, EndpointId, Invite, Preset, ShareId, initials, normalize_name};
 use ruda_room::MAX_MEMBERS;
@@ -255,6 +257,7 @@ impl RudaApp {
         profile_path: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) -> Self {
+        init(cx);
         cx.observe(&store, |this: &mut Self, store, cx| {
             // Frames of Shares no longer watched are let go.
             let watched: Vec<ShareId> = match &store.read(cx).snapshot().phase {
@@ -558,7 +561,7 @@ impl RudaApp {
 
     fn finish_rename(&mut self, cx: &mut Context<Self>) {
         if let Some((peer, field)) = self.renaming.take() {
-            let text = field.read(cx).text().to_string();
+            let text = field.read(cx).text(cx);
             self.set_nickname(peer, text, cx);
         }
         cx.notify();
@@ -650,7 +653,7 @@ impl RudaApp {
         let empty = items.len() == 0;
         card()
             .child(title(fl!("known-peers-title")))
-            .when(empty, |d| d.child(muted(fl!("known-peers-empty"))))
+            .when(empty, |d| d.child(describe(fl!("known-peers-empty"))))
             .child(
                 div()
                     .id("known-peers-list")
@@ -1047,7 +1050,7 @@ impl RudaApp {
     }
 
     pub fn invite_text(&self, cx: &App) -> String {
-        self.invite_field.read(cx).text().to_string()
+        self.invite_field.read(cx).text(cx)
     }
 
     fn send(&self, intent: Intent, cx: &App) {
@@ -1304,7 +1307,7 @@ impl RudaApp {
             return;
         };
         // The field may hold a whole copied Invite message: take its link.
-        let text = self.invite_field.read(cx).text().to_string();
+        let text = self.invite_field.read(cx).text(cx);
         let link = link::find_invite(&text).unwrap_or(text.trim());
         match Invite::parse(link) {
             Ok(invite) => {
@@ -1334,12 +1337,13 @@ impl RudaApp {
         card()
             .w(px(360.))
             .child(title(fl!("first-run-title")))
-            .child(muted(fl!("first-run-body")))
+            .child(describe(fl!("first-run-body")))
             .child(self.form.clone())
             .child(muted(fl!("language-title")))
             .child(language::picker(
                 self.language,
                 cx,
+                false,
                 |this: &mut Self, language, _, cx| this.set_language(language, cx),
             ))
             .child(
@@ -1372,7 +1376,7 @@ impl RudaApp {
         div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_4()
             .w(px(420.))
             .when_some(self.relay_banner(cx), |d, text| {
                 d.child(self.relay_banner_view(text, cx))
@@ -1387,7 +1391,7 @@ impl RudaApp {
             .child(
                 card()
                     .child(title(fl!("home-start-title")))
-                    .child(muted(fl!("home-start-body")))
+                    .child(describe(fl!("home-start-body")))
                     .child(
                         div().flex().child(
                             button_icon(
@@ -1403,7 +1407,7 @@ impl RudaApp {
             .child(
                 card()
                     .child(title(fl!("home-join-title")))
-                    .child(muted(fl!("home-join-body")))
+                    .child(describe(fl!("home-join-body")))
                     .child(
                         div()
                             .text_size(theme::small_size())
@@ -1516,7 +1520,7 @@ impl RudaApp {
         match model {
             WaitingCard::Waiting { countdown } => card
                 .child(title(fl!("waiting-title")))
-                .child(muted(fl!("waiting-body")))
+                .child(describe(fl!("waiting-body")))
                 .child(div().text_color(theme::accent()).child(match countdown {
                     Some(time) => fl!("waiting-time-left", time = time),
                     None => fl!("waiting-knocking"),
@@ -1557,7 +1561,7 @@ impl RudaApp {
                         )
                     },
                 );
-                card.child(title(head)).child(muted(body)).child(actions)
+                card.child(title(head)).child(describe(body)).child(actions)
             }
         }
         .into_any_element()
@@ -2520,6 +2524,14 @@ mod nav {
 }
 pub use nav::{FocusNextControl, FocusPrevControl};
 
+/// Sets up gpui-component and Rudá's theme on it. Safe to call again.
+pub fn init(cx: &mut App) {
+    if !cx.has_global::<gpui_component::Theme>() {
+        gpui_component::init(cx);
+        theme::apply(cx);
+    }
+}
+
 /// Binds Tab and Shift-Tab to [`FocusNextControl`] and [`FocusPrevControl`].
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -2534,54 +2546,61 @@ fn tab_navigation<T: 'static, E: InteractiveElement>(root: E, cx: &mut Context<T
         .on_action(cx.listener(|_: &mut T, _: &FocusPrevControl, window, cx| window.focus_prev(cx)))
 }
 
+/// Corner radius of avatars: the same as buttons.
+const AVATAR_RADIUS: gpui::Pixels = px(6.);
+
 /// Height of every button.
-const CONTROL_HEIGHT: f32 = 26.;
+const CONTROL_HEIGHT: f32 = 28.;
 /// Size of the icon in a button.
 const ICON_SIZE: f32 = 14.;
 
-/// A button's frame: one height for all, a keyboard focus ring, and the
-/// colours of its [`Kind`].
-fn control(id: impl Into<gpui::ElementId>, kind: Kind) -> Stateful<gpui::Div> {
-    let base = div()
-        .id(id)
-        .flex()
-        .items_center()
-        .justify_center()
-        .gap_1p5()
+/// A button: gpui-component's, in the colours of its [`Kind`], at one
+/// height for all.
+fn control(id: impl Into<gpui::ElementId>, kind: Kind) -> Button {
+    let button = Button::new(id)
+        .small()
         .h(px(CONTROL_HEIGHT))
-        .px_3()
-        .rounded_sm()
-        .border_1()
-        .cursor_pointer()
-        .whitespace_nowrap()
-        .focusable()
-        .tab_stop(true);
+        .px_2()
+        .gap_1()
+        .rounded(theme::radius());
     match kind {
-        Kind::Primary => base
-            .bg(theme::accent())
-            .border_color(theme::accent())
-            .text_color(theme::on_accent())
-            .hover(|s| s.opacity(0.9))
-            .focus_visible(|s| s.border_color(theme::text())),
-        Kind::Ghost => base
-            .border_color(theme::border())
-            .hover(|s| s.bg(theme::raised()))
-            .focus_visible(|s| s.border_color(theme::accent())),
-        Kind::Danger => base
-            .border_color(theme::danger())
-            .text_color(theme::danger())
-            .hover(|s| s.bg(theme::raised()))
-            .focus_visible(|s| s.border_color(theme::text())),
+        Kind::Primary => button.primary(),
+        Kind::Ghost => button.outline(),
+        Kind::Danger => button.danger().outline(),
     }
 }
 
-fn button(
+fn button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, kind: Kind) -> Button {
+    control(id, kind).label(label)
+}
+
+/// Settings' smaller button: 24 px tall.
+fn compact(button: Button) -> Button {
+    button.xsmall().h(px(COMPACT_HEIGHT))
+}
+
+fn button_compact(
     id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     kind: Kind,
-) -> Stateful<gpui::Div> {
-    control(id, kind).child(label.into())
+) -> Button {
+    compact(control(id, kind).label(label))
 }
+
+fn button_icon_compact(
+    id: impl Into<gpui::ElementId>,
+    glyph: Icon,
+    label: impl Into<SharedString>,
+    kind: Kind,
+) -> Button {
+    compact(
+        control(id, kind)
+            .child(icon(glyph, ICON_SIZE, kind.text_color()))
+            .child(label.into()),
+    )
+}
+
+const COMPACT_HEIGHT: f32 = 24.;
 
 /// A button with an icon before its label.
 fn button_icon(
@@ -2589,7 +2608,7 @@ fn button_icon(
     glyph: Icon,
     label: impl Into<SharedString>,
     kind: Kind,
-) -> Stateful<gpui::Div> {
+) -> Button {
     control(id, kind)
         .child(icon(glyph, ICON_SIZE, kind.text_color()))
         .child(label.into())
@@ -2617,20 +2636,31 @@ fn card() -> gpui::Div {
     div()
         .flex()
         .flex_col()
-        .gap_2()
-        .p_3()
+        .gap_3()
+        .p_4()
         .bg(theme::elevated())
         .border_1()
-        .border_color(theme::border())
-        .rounded_md()
+        .border_color(theme::ring())
+        .rounded(theme::radius_lg())
 }
 
 fn title(text: impl Into<SharedString>) -> gpui::Div {
-    div().text_size(theme::title_size()).child(text.into())
+    div()
+        .text_size(theme::title_size())
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .child(text.into())
+}
+
+/// A card's description: closer to its title than the content below it.
+fn describe(text: impl Into<SharedString>) -> gpui::Div {
+    muted(text).mt(px(-6.))
 }
 
 fn muted(text: impl Into<SharedString>) -> gpui::Div {
-    div().text_color(theme::muted()).child(text.into())
+    div()
+        .text_color(theme::muted())
+        .line_height(gpui::relative(1.4))
+        .child(text.into())
 }
 
 /// What to show for a Member's name: a Peer whose name was cut to nothing
@@ -2653,14 +2683,19 @@ fn avatar_view(name: &str, id: Option<EndpointId>, jpeg: Option<&[u8]>, side: f3
         .items_center()
         .justify_center()
         .size(px(side))
-        .rounded_full()
+        .rounded(AVATAR_RADIUS)
         .overflow_hidden();
     if let Some(jpeg) = jpeg {
         let image = Arc::new(gpui::Image::from_bytes(
             gpui::ImageFormat::Jpeg,
             jpeg.to_vec(),
         ));
-        return circle.child(img(image).size_full().object_fit(gpui::ObjectFit::Cover));
+        return circle.child(
+            img(image)
+                .size_full()
+                .rounded(AVATAR_RADIUS)
+                .object_fit(gpui::ObjectFit::Cover),
+        );
     }
     let fill: gpui::Hsla = id.map_or(theme::raised().into(), |id| {
         let [r, g, b] = avatar::colour_of(id);

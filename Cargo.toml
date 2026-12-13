@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
@@ -67,13 +67,13 @@ windows = { version = "0.62", features = [
     "Win32_System_WinRT_Graphics_Capture",
     "Win32_UI_WindowsAndMessaging",
 ] }
-# GPUI from a pinned Zed rev. ADR 0002 moves it to a fork carrying
-# `patches/zed/0001-gpui-windows-zero-copy-surface.patch`; once that fork rev is
-# pinned here (gpui, gpui_platform, gpui_windows), drop the `ruda_zero_copy`
-# cfg gate in `crates/ruda` so Windows draws Shares with no copy.
-gpui = { git = "https://github.com/zed-industries/zed", rev = "1cb7fa678005406068c89fec64bece391960b15b" }
-gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "1cb7fa678005406068c89fec64bece391960b15b", features = ["font-kit", "runtime_shaders"] }
-gpui_windows = { git = "https://github.com/zed-industries/zed", rev = "1cb7fa678005406068c89fec64bece391960b15b" }
+# GPUI as `gpui-pre`, the snapshot gpui-component 0.13 builds on: both must
+# resolve to the same crate or their types do not match. The Zed-rev pin and
+# `gpui_windows` are gone, so the `ruda_zero_copy` path (ADR 0002,
+# `patches/zed/0001-gpui-windows-zero-copy-surface.patch`) cannot build until
+# it is ported to this snapshot.
+gpui = { package = "gpui-pre", version = "=0.3.16" }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.16", features = ["font-kit", "runtime_shaders"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

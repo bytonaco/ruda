@@ -107,6 +107,7 @@ fn main() -> Result<()> {
     });
     app.run(move |cx: &mut App| {
         ruda::ui::video::lend_render_device();
+        ruda::ui::init(cx);
         ruda::ui::bind_keys(cx);
         // Sleep and wake reach the driver directly, like any intent.
         ruda::power::watch_sleep(move |intent| {
@@ -131,6 +132,8 @@ fn main() -> Result<()> {
         .detach();
 
         let bounds = Bounds::centered(None, size(px(960.), px(640.)), cx);
+        let app_handle = std::rc::Rc::new(std::cell::Cell::new(None::<gpui::Entity<RudaApp>>));
+        let handle = app_handle.clone();
         let window = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -145,10 +148,12 @@ fn main() -> Result<()> {
                 ruda::ui::video::exclude_from_capture(window);
                 let app = cx.new(|cx| RudaApp::new(store.clone(), name, profile_path, cx));
                 show_frames(app.read(cx).video(), store.clone(), frame_rx, origin, cx);
-                app
+                handle.set(Some(app.clone()));
+                // gpui-component's overlays, focus and tooltips live in the Root.
+                cx.new(|cx| gpui_component::Root::new(app, window, cx))
             },
         );
-        route_links(window, link_rx, cx);
+        route_links(window, app_handle, link_rx, cx);
         cx.on_window_closed(|cx, _| {
             if cx.windows().is_empty() {
                 cx.quit();
@@ -163,7 +168,8 @@ fn main() -> Result<()> {
 /// Puts each opened `ruda://` link in the window's join field, and brings
 /// the window forward for it or for a later launch without one.
 fn route_links(
-    window: gpui::Task<Result<gpui::WindowHandle<RudaApp>>>,
+    window: gpui::Task<Result<gpui::WindowHandle<gpui_component::Root>>>,
+    app: std::rc::Rc<std::cell::Cell<Option<gpui::Entity<RudaApp>>>>,
     mut rx: UnboundedReceiver<Option<String>>,
     cx: &mut App,
 ) {
@@ -176,12 +182,12 @@ fn route_links(
             }
         };
         while let Some(link) = rx.recv().await {
-            let _ = window.update(cx, |app, window, cx| {
-                if let Some(link) = &link {
-                    app.open_link(link, cx);
-                }
-                window.activate_window();
-            });
+            let entity = app.take();
+            if let (Some(link), Some(entity)) = (&link, &entity) {
+                entity.update(cx, |app, cx| app.open_link(link, cx));
+            }
+            app.set(entity);
+            let _ = window.update(cx, |_, window, _| window.activate_window());
             cx.update(|cx| cx.activate(true));
         }
     })
@@ -326,6 +332,6 @@ fn random() -> Option<[u8; 16]> {
 mod tests {
     #[test]
     fn banner_names_app_and_protocol_version() {
-        assert_eq!(super::banner(), "ruda 0.1.0 (protocol v1.0)");
+        assert_eq!(super::banner(), "ruda 1.0.0 (protocol v1.0)");
     }
 }

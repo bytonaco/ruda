@@ -3,7 +3,11 @@
 use super::field::TextField;
 use super::language;
 use super::profile_form::ProfileForm;
-use super::{Icon, Kind, RudaApp, button, button_icon, card, muted, tab_navigation, title};
+use super::{
+    Icon, Kind, RudaApp, button_compact as button, button_icon_compact as button_icon, card, muted,
+    tab_navigation, title,
+};
+
 use crate::fl;
 use crate::logging::LogLevel;
 use crate::theme;
@@ -55,7 +59,7 @@ impl SettingsView {
         avatar: Option<Vec<u8>>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let form = cx.new(|cx| ProfileForm::new(name, avatar, cx));
+        let form = cx.new(|cx| ProfileForm::new(name, avatar, cx).compact(cx));
         cx.observe(&form, |this, _, cx| {
             this.saved = false;
             cx.notify();
@@ -71,8 +75,11 @@ impl SettingsView {
             }
         });
         let text = app.read(cx).connection().relays_text();
-        let relays =
-            cx.new(|cx| TextField::localized(text, || fl!("settings-relays-placeholder"), cx));
+        let relays = cx.new(|cx| {
+            let mut f = TextField::localized(text, || fl!("settings-relays-placeholder"), cx);
+            f.set_compact(true);
+            f
+        });
         SettingsView {
             app,
             form,
@@ -105,7 +112,7 @@ impl SettingsView {
     /// Saves the own Relays in the field and the portmapper choice. A bad
     /// URL is named and nothing changes.
     pub fn save_relays(&mut self, cx: &mut Context<Self>) {
-        let text = self.relays.read(cx).text().to_string();
+        let text = self.relays.read(cx).text(cx);
         let portmapper = self.app.read(cx).connection().portmapper;
         let result = self
             .app
@@ -284,6 +291,7 @@ impl Render for SettingsView {
                     .child(language::picker(
                         selected,
                         cx,
+                        true,
                         |this: &mut Self, language, _, cx| {
                             this.app
                                 .update(cx, |app, cx| app.set_language(language, cx));
@@ -293,7 +301,7 @@ impl Render for SettingsView {
             )
             .child(
                 card()
-                    .mt_3()
+                    .mt_4()
                     .child(title(fl!("settings-profile")))
                     .child(self.form.clone())
                     .child(
@@ -318,7 +326,7 @@ impl Render for SettingsView {
             )
             .child(
                 card()
-                    .mt_3()
+                    .mt_4()
                     .child(title(fl!("settings-updates")))
                     .child(
                         div()
@@ -351,7 +359,7 @@ impl Render for SettingsView {
             )
             .child(
                 card()
-                    .mt_3()
+                    .mt_4()
                     .child(title(fl!("settings-advanced")))
                     .child(muted(fl!("settings-relays")))
                     .child(muted(fl!("settings-relays-help")))

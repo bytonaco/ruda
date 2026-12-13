@@ -8,7 +8,7 @@ use crate::share_dialog::{ShareDialog, Tab, mbps};
 use crate::source_picker::{self, GridItem};
 use crate::state::{Intent, STORE_HEVC_URL, SourceView};
 use crate::theme;
-use gpui::{AnyElement, Context, Stateful, div, prelude::*, px};
+use gpui::{AnyElement, Context, div, prelude::*, px};
 use ruda_capture::audio_apps::App;
 use ruda_media::{CodecChoice, FPS_CHOICES, ResolutionCap, ShareSettings, Source, SourceKind};
 use ruda_proto::Preset;
@@ -80,22 +80,6 @@ fn codec_label(codec: CodecChoice) -> String {
     }
 }
 
-/// A plain-text tooltip.
-struct Hint(gpui::SharedString);
-
-impl gpui::Render for Hint {
-    fn render(&mut self, _: &mut gpui::Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            .border_1()
-            .border_color(theme::border())
-            .bg(theme::elevated())
-            .child(self.0.clone())
-    }
-}
-
 /// Why HEVC cannot be picked, if it cannot: the tooltip text.
 fn hevc_reason(dialog: &ShareDialog) -> Option<String> {
     let hevc = dialog.hevc();
@@ -117,7 +101,7 @@ fn choice(
     index: usize,
     label: impl Into<gpui::SharedString>,
     selected: bool,
-) -> Stateful<gpui::Div> {
+) -> gpui_component::button::Button {
     let kind = if selected { Kind::Primary } else { Kind::Ghost };
     button((id, index), label, kind).debug_selector(move || format!("{id}-{index}"))
 }
@@ -387,7 +371,7 @@ impl RudaApp {
                     .gap_3()
                     .debug_selector(|| "capture-primer".into())
                     .child(title(fl!("primer-title")))
-                    .child(muted(fl!("primer-body")))
+                    .child(super::describe(fl!("primer-body")))
                     .child(
                         div()
                             .flex()
@@ -738,7 +722,7 @@ impl RudaApp {
                 item.opacity(0.4)
                     .cursor_default()
                     .debug_selector(|| "adv-codec-hevc-disabled".into())
-                    .tooltip(move |_, cx| cx.new(|_| Hint(reason.clone())).into())
+                    .tooltip(reason)
             } else {
                 item.on_click(
                     cx.listener(move |this, _, _, cx| this.edit_dialog(cx, |d| d.set_codec(codec))),
