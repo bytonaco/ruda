@@ -111,7 +111,10 @@ fn invite_rows_show_how_each_offer_went(cx: &mut TestAppContext) {
     for (state, text) in [
         (InviteState::Sending, "Inviting…"),
         (InviteState::Sent, "Invited"),
-        (InviteState::Failed, "Could not reach them"),
+        (
+            InviteState::Failed,
+            "Couldn't reach them. They may be offline.",
+        ),
     ] {
         let h = open(cx, owner_room(vec![(BIA, state)]));
         let rows = h.app.read_with(h.cx, |app, cx| app.invitable_peers(cx));

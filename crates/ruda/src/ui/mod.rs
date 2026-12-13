@@ -1608,11 +1608,10 @@ impl RudaApp {
                     } else {
                         gpui::transparent_black().into()
                     };
-                    div()
+                    let head = div()
                         .flex()
                         .items_center()
                         .gap_2()
-                        .py_1()
                         .child(div().rounded_full().border_2().border_color(ring).child(
                             avatar_view(
                                 &row.name,
@@ -1631,6 +1630,7 @@ impl RudaApp {
                                     d.child(
                                         div()
                                             .debug_selector(move || format!("member-source-{i}"))
+                                            .truncate()
                                             .text_size(theme::small_size())
                                             .text_color(theme::muted())
                                             .child(chip),
@@ -1652,7 +1652,16 @@ impl RudaApp {
                         .when_some(notes.get(i).cloned().flatten(), |d, note| {
                             d.child(muted(note))
                         })
-                        .when(i == 0, |d| d.child(muted(fl!("room-owner")).flex_none()))
+                        .when(i == 0, |d| d.child(muted(fl!("room-owner")).flex_none()));
+                    let has_actions =
+                        (owner && i > 0 && ids.get(i).is_some()) || row.watch.is_some();
+                    // Buttons go on their own line, under the name, so a long
+                    // name or window title keeps the whole row width.
+                    let actions = div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .pl(px(36.))
                         .when(owner && i > 0 && ids.get(i).is_some(), |d| {
                             let target = ids.get(i).copied();
                             d.child(
@@ -1699,7 +1708,14 @@ impl RudaApp {
                                         this.send(intent.clone(), cx)
                                     })),
                             )
-                        })
+                        });
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .py_1()
+                        .child(head)
+                        .when(has_actions, |d| d.child(actions))
                 });
         let waiting = model
             .waiting
@@ -1779,8 +1795,20 @@ impl RudaApp {
                         .items_center()
                         .gap_2()
                         .py_1()
-                        .child(div().flex_1().child(shown_name(&row.name)))
-                        .when_some(row.status.clone(), |d, s| d.child(muted(s)))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().truncate().child(shown_name(&row.name)))
+                                .when_some(row.status.clone(), |d, s| {
+                                    d.child(
+                                        div()
+                                            .text_size(theme::small_size())
+                                            .text_color(theme::muted())
+                                            .child(s),
+                                    )
+                                }),
+                        )
                         .when(can_send, |d| {
                             d.child(
                                 button(("invite-peer", i), fl!("invite-peer-send"), Kind::Ghost)

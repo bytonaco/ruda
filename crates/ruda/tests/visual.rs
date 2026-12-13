@@ -39,6 +39,31 @@ mod shots {
         }
     }
 
+    /// Bia shares a window with a long title: the row must stay readable.
+    fn room_with_remote_share() -> RoomView {
+        RoomView {
+            shares: vec![ruda::state::ShareView {
+                share_id: ruda_proto::ShareId(1),
+                sharer: EndpointId([2; 32]),
+                name: "Bia".into(),
+                watching: false,
+                stall: ruda_media::Tile::Live,
+                delivery: ruda_proto::Delivery::Full,
+                codec: ruda_proto::Codec::H264,
+                unsupported: false,
+                failed: false,
+            }],
+            sources: vec![(
+                EndpointId([2; 32]),
+                ruda::state::SourceView {
+                    kind: ruda_proto::SourceKind::Window,
+                    name: "Release Rudá 1.0.0 · bytonaco/ruda - Personal - Microsoft Edge".into(),
+                },
+            )],
+            ..room(false)
+        }
+    }
+
     fn shoot<V: Render + 'static>(
         cx: &mut VisualTestAppContext,
         dir: &std::path::Path,
@@ -86,6 +111,7 @@ mod shots {
             ("home", Phase::Home),
             ("room", Phase::Room(room(false))),
             ("room-sharing", Phase::Room(room(true))),
+            ("room-remote-share", Phase::Room(room_with_remote_share())),
         ] {
             let store = store_for(&mut cx, phase);
             shoot(&mut cx, &dir, name, 960., 640., |_, cx| {
