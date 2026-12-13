@@ -1,8 +1,19 @@
 name: ci
+# Docs and notes do not run it; code, packaging, scripts and workflows do.
 on:
   pull_request:
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.scratch/**'
+      - 'LICENSE*'
   push:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.scratch/**'
+      - 'LICENSE*'
 env:
   CARGO_TERM_COLOR: always
 concurrency:
