@@ -104,6 +104,17 @@ that Viewer `Delivery` on each change:
 | 2     | `VeryWeak` | base only, and base frames are reset on their deadline       |
 | 3     | `Paused`   | no video: queueing delay over 500 ms for 2 s on base only    |
 
+Each frame goes on its own uni stream with a send priority: IDR over
+base (LTR-P frames included) over enhancement. Frame streams are
+non-incremental and opened in send order, so among frames of one priority
+the older one is sent whole before the next. Every frame is reset if it is
+not delivered within 250 ms. Before sending a frame to a Viewer, the Sharer
+resets that Viewer's frames still in flight that it makes useless: any
+enhancement frame; base frames only when the new frame is an IDR or an
+LTR-P frame; an IDR only when the new frame is an IDR. These resets are
+not deadline misses; rate control counts a frame that never arrived while
+a newer one did as shed by a congested link.
+
 `Weak` returns to `Full` after the estimate holds at 1.2 × floor for 5 s.
 A paused Viewer gets probe bursts and returns to base layer with a fresh IDR once probes arrive on time for 5 s.
 

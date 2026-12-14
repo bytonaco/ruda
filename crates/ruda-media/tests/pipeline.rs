@@ -123,7 +123,7 @@ fn frames_carry_the_share_header() {
     let mut sender = ViewerSender::new(&s.handle(), slot);
     s.step(10 * MS).unwrap();
     let sent = sender.poll(12 * MS).unwrap();
-    assert_eq!(sent.priority, Priority::Keyframe);
+    assert_eq!(sent.priority(), Priority::Keyframe);
     let (h, _) = decode_video_frame(&sent.bytes).unwrap();
     assert_eq!(h.share_id, SHARE);
     assert_eq!(h.frame_id, 0);
@@ -217,7 +217,7 @@ fn a_probe_is_reported_but_never_decoded() {
     s.step(Duration::ZERO).unwrap();
     let probe = sender.probe(5 * MS, 1 << 63, 6_000);
     assert_eq!(probe.frame_id, 1 << 63);
-    assert_eq!(probe.priority, Priority::Base);
+    assert_eq!(probe.priority(), Priority::Base);
     let (h, payload) = decode_video_frame(&probe.bytes).unwrap();
     assert!(h.is_probe() && !h.is_keyframe());
     assert_eq!(payload.len(), 6_000);

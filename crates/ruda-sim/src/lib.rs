@@ -7,7 +7,7 @@
 //! `RUDA_SIM_SEED_START=<seed>`.
 
 use ruda_media::{
-    CodecChoice, FakeFaults, MediaEngine, MediaEvent, SEND_DEADLINE, ScriptedBackend, SharerHint,
+    CodecChoice, FakeFaults, MediaEngine, MediaEvent, ScriptedBackend, SharerHint, ViewerQueue,
 };
 use ruda_media::{ShareSettings, Tile};
 use ruda_proto::{
@@ -116,6 +116,18 @@ enum Role {
 struct Link {
     conn: MemConnection,
     decoder: FrameDecoder,
+    /// Video frames to this Peer still in flight on `conn`.
+    queue: ViewerQueue,
+}
+
+impl Link {
+    fn new(conn: MemConnection) -> Self {
+        Link {
+            conn,
+            decoder: FrameDecoder::default(),
+            queue: ViewerQueue::new(),
+        }
+    }
 }
 
 struct Peer {
@@ -155,6 +167,8 @@ struct Peer {
     watched: BTreeSet<ShareId>,
     /// Frame ids shown per watched Share, in order.
     shown: BTreeMap<ShareId, Vec<u64>>,
+    /// Capture to shown, per frame shown, per watched Share.
+    delays: BTreeMap<ShareId, Vec<Duration>>,
     /// Video frames received, by sender.
     frames_from: BTreeMap<EndpointId, u64>,
     /// Video frames handed to the transport, by Viewer.
@@ -246,6 +260,7 @@ impl Sim {
             members_seen: Vec::new(),
             watched: BTreeSet::new(),
             shown: BTreeMap::new(),
+            delays: BTreeMap::new(),
             frames_from: BTreeMap::new(),
             frames_to: BTreeMap::new(),
             keyframe_times: Vec::new(),
@@ -412,10 +427,7 @@ impl Sim {
             .endpoint
             .connect(to_id, &relay_url)
             .expect("mem connect");
-        let mut link = Link {
-            conn,
-            decoder: FrameDecoder::default(),
-        };
+        let mut link = Link::new(conn);
         let hello = ControlMessage::Hello(Hello {
             proto: PROTO,
             app_version: APP_VERSION.into(),
@@ -682,6 +694,26 @@ impl Sim {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Capture-to-shown delay of each frame the Viewer has shown for
+    /// `share`, in order.
+    pub fn frame_delays(&self, viewer: PeerIx, share: ShareId) -> &[Duration] {
+        self.peers[viewer]
+            .delays
+            .get(&share)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Frames reset because they missed their deadline, and frames reset
+    /// because a newer one replaced them, on the link from `sharer` to
+    /// `viewer`.
+    pub fn resets(&self, sharer: PeerIx, viewer: PeerIx) -> (u64, u64) {
+        let to = self.peers[viewer].id;
+        self.peers[sharer].links.get(&to).map_or((0, 0), |l| {
+            let stats = l.conn.stats();
+            (stats.resets, stats.superseded)
+        })
+    }
+
     /// Video frames the Peer has received from anyone.
     pub fn frames_received(&self, peer: PeerIx) -> u64 {
         self.peers[peer].frames_from.values().sum()
@@ -862,10 +894,7 @@ impl Sim {
                 continue;
             }
             if let Some(link) = peer.links.get_mut(&to)
-                && link
-                    .conn
-                    .send_frame(out.bytes, out.priority, SEND_DEADLINE)
-                    .is_ok()
+                && link.queue.send(now, out, &mut link.conn).is_ok()
             {
                 *peer.frames_to.entry(to).or_default() += 1;
             }
@@ -912,10 +941,14 @@ impl Sim {
             }
         }
         for &share in &peer.watched {
-            if let Some(ruda_media::GpuFrame::Fake { frame_id, .. }) =
-                peer.media.display(share).and_then(|d| d.take(now))
+            if let Some(ruda_media::GpuFrame::Fake {
+                frame_id,
+                capture_ts_us,
+            }) = peer.media.display(share).and_then(|d| d.take(now))
             {
                 peer.shown.entry(share).or_default().push(frame_id);
+                let delay = now.saturating_sub(Duration::from_micros(capture_ts_us));
+                peer.delays.entry(share).or_default().push(delay);
             }
         }
         self.flush(ix);
@@ -929,7 +962,8 @@ impl Sim {
                 };
                 let viewer = &self.peers[self.ix_of(*to)];
                 let received = viewer.frames_from.get(&sharer.id).copied().unwrap_or(0);
-                let in_flight = sent.saturating_sub(received + link.conn.stats().resets);
+                let stats = link.conn.stats();
+                let in_flight = sent.saturating_sub(received + stats.resets + stats.superseded);
                 self.max_in_flight = self.max_in_flight.max(in_flight);
             }
         }
@@ -967,10 +1001,7 @@ impl Sim {
     fn poll_peer(&mut self, ix: PeerIx, now: Duration) {
         let peer = &mut self.peers[ix];
         while let Some(conn) = peer.endpoint.accept() {
-            let link = Link {
-                conn,
-                decoder: FrameDecoder::default(),
-            };
+            let link = Link::new(conn);
             replace_link(peer, link.conn.remote_id(), link);
         }
         if let Role::Joiner(_, Some(member)) = &mut peer.role {
@@ -1122,10 +1153,7 @@ impl Sim {
             match cmd {
                 Command::Connect { to, relay_url } => match peer.endpoint.connect(to, &relay_url) {
                     Ok(conn) => {
-                        let link = Link {
-                            conn,
-                            decoder: FrameDecoder::default(),
-                        };
+                        let link = Link::new(conn);
                         replace_link(peer, to, link);
                     }
                     Err(_) => self.disconnected(ix, to, CloseReason::Lost, now),

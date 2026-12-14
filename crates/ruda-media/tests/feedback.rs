@@ -154,6 +154,7 @@ fn a_path_change_drops_the_share_to_the_floor_without_an_idr() {
         rtt: 40 * MS,
         delivered_bytes: 0,
         resets: 0,
+        superseded: 0,
         path,
     };
     sharer.link_stats(SECOND, VIEWER, stats(Path::Direct));

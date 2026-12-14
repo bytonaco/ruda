@@ -1,6 +1,7 @@
 //! Per-Viewer sending on the Sharer, and per-Share decoding on the Viewer.
 
 use crate::layers::carries;
+use crate::queue::FrameKind;
 use crate::share::{Factory, ShareHandle, ViewerSlot};
 use crate::{LossRecovery, Recovery, RecoveryBudget, Slot};
 use ruda_capture::GpuFrame;
@@ -9,7 +10,7 @@ use ruda_proto::{
     Delivery, FrameFlags, KeyframeReason, ShareId, VideoFrameHeader, decode_video_frame,
     encode_video_frame,
 };
-use ruda_transport::{Connection, Priority};
+use ruda_transport::Priority;
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -19,13 +20,19 @@ use std::time::Duration;
 /// A frame not delivered within this is reset by the transport.
 pub const SEND_DEADLINE: Duration = Duration::from_millis(250);
 
+/// What an encoded frame is to the decoder.
+pub fn kind(frame: &EncodedFrame) -> FrameKind {
+    match (frame.keyframe, frame.refs_ltr, frame.layer) {
+        (true, _, _) => FrameKind::Keyframe,
+        (false, true, _) => FrameKind::LtrRecovery,
+        (false, false, 0) => FrameKind::Base,
+        (false, false, _) => FrameKind::Enhancement,
+    }
+}
+
 /// Send order on a congested link: keyframe > base > enhancement.
 pub fn priority(frame: &EncodedFrame) -> Priority {
-    match (frame.keyframe, frame.layer) {
-        (true, _) => Priority::Keyframe,
-        (false, 0) => Priority::Base,
-        (false, _) => Priority::Enhancement,
-    }
+    kind(frame).priority()
 }
 
 /// Header flags of an encoded frame: keyframe, LTR bits, base sequence.
@@ -46,7 +53,13 @@ fn frame_flags(frame: &EncodedFrame) -> FrameFlags {
 pub struct Outgoing {
     pub frame_id: u64,
     pub bytes: Vec<u8>,
-    pub priority: Priority,
+    pub kind: FrameKind,
+}
+
+impl Outgoing {
+    pub fn priority(&self) -> Priority {
+        self.kind.priority()
+    }
 }
 
 /// One Viewer's send task: takes the newest frame from its slot and
@@ -99,7 +112,7 @@ impl ViewerSender {
         Outgoing {
             frame_id,
             bytes: encode_video_frame(&header, &vec![0; bytes]),
-            priority: Priority::Base,
+            kind: FrameKind::Probe,
         }
     }
 
@@ -127,20 +140,8 @@ impl ViewerSender {
         Some(Outgoing {
             frame_id: frame.frame_id,
             bytes: encode_video_frame(&header, &frame.data),
-            priority: priority(&frame),
+            kind: kind(&frame),
         })
-    }
-
-    /// Sends what [`poll`](Self::poll) yields on `conn`.
-    pub fn send(
-        &mut self,
-        now: Duration,
-        conn: &mut impl Connection,
-    ) -> Result<(), ruda_transport::Error> {
-        if let Some(out) = self.poll(now) {
-            conn.send_frame(out.bytes, out.priority, SEND_DEADLINE)?;
-        }
-        Ok(())
     }
 }
 

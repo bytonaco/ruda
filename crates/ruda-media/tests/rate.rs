@@ -24,6 +24,9 @@ struct Link {
     delay: Duration,
     path: Path,
     resets: u64,
+    /// Every odd frame is reset before it arrives, as an enhancement frame
+    /// a newer one replaced. Not counted in `resets`.
+    shed_odd: bool,
     /// When the bottleneck is next free.
     busy_until: Duration,
     /// Arrivals not yet reported.
@@ -42,6 +45,7 @@ impl Link {
             delay: 20 * MS,
             path: Path::Direct,
             resets: 0,
+            shed_odd: false,
             busy_until: Duration::ZERO,
             pending: Vec::new(),
             seq: 0,
@@ -55,6 +59,7 @@ impl Link {
             rtt: self.delay * 2,
             delivered_bytes: 0,
             resets: self.resets,
+            superseded: 0,
             path: self.path,
         }
     }
@@ -70,6 +75,9 @@ fn run(rc: &mut RateController, links: &mut [Link], start: Duration, d: Duration
         let bytes = (u64::from(rc.bitrate()) / 8 / FPS) as u32;
         for link in links.iter_mut() {
             rc.on_sent(link.id, frame_id, bytes as usize, now);
+            if link.shed_odd && frame_id % 2 == 1 {
+                continue;
+            }
             let wire = link.capacity.map_or(Duration::ZERO, |c| {
                 Duration::from_secs_f64(f64::from(bytes) * 8.0 / c as f64)
             });
@@ -210,6 +218,20 @@ fn frames_reset_on_deadline_cut_the_estimate() {
     links[0].resets += 3;
     rc.on_stats(links[0].id, now, &links[0].stats());
     assert!(rc.estimate(links[0].id).unwrap() < TARGET);
+}
+
+#[test]
+fn frames_that_never_arrive_while_newer_ones_do_cut_the_estimate() {
+    // No queue builds, so the delay trend sees nothing; half the frames
+    // are shed, so the Viewer receives about 2.5 of 5 Mbps.
+    let mut links = [Link::new(1, None)];
+    let mut rc = controller(&links);
+    let now = run(&mut rc, &mut links, Duration::ZERO, 2 * SECOND);
+    assert_eq!(rc.estimate(links[0].id), Some(TARGET));
+    links[0].shed_odd = true;
+    run(&mut rc, &mut links, now, SECOND);
+    let estimate = rc.estimate(links[0].id).unwrap();
+    assert!(estimate < 3_000_000, "{estimate}");
 }
 
 #[test]
@@ -412,6 +434,7 @@ proptest! {
                     rtt: Duration::from_millis(rtt_ms),
                     delivered_bytes: 0,
                     resets,
+                    superseded: 0,
                     path: if relayed { Path::Relayed } else { Path::Direct },
                 }),
                 Op::Add(v) => rc.add_viewer(viewer(v)),

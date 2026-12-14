@@ -4,7 +4,9 @@
 //! clock; the Sharer knows when it sent it. The change in one-way delay
 //! between consecutive frames feeds a GCC-style trendline: a rising queue
 //! is over-use and cuts that Viewer's estimate to 85% of what it received;
-//! otherwise the estimate ramps up. The encoder runs at the slowest
+//! so does a frame that never arrived while a newer one did: the link shed
+//! it, as when a newer frame replaced an enhancement frame it had not
+//! carried yet. Otherwise the estimate ramps up. The encoder runs at the slowest
 //! subscribed Viewer's estimate, capped by the preset target and held at
 //! the floor; below the floor is the layer policy's business. Only the
 //! bitrate changes: never fps, resolution or keyframes.
@@ -174,12 +176,22 @@ fn slope(points: &VecDeque<(f64, f64)>) -> f64 {
     }
 }
 
+/// A frame sent to one Viewer.
+#[derive(Debug)]
+struct Sent {
+    frame_id: u64,
+    at: Duration,
+    acked: bool,
+    /// Already judged arrived or lost.
+    judged: bool,
+}
+
 /// One Viewer's estimate and what it was derived from.
 #[derive(Debug)]
 struct ViewerRate {
     estimate: f64,
     detector: Detector,
-    sent: VecDeque<(u64, Duration)>,
+    sent: VecDeque<Sent>,
     last_seq: Option<u32>,
     /// Arrivals in the receive-rate window: (Viewer ms, bytes).
     arrivals: VecDeque<(f64, u32)>,
@@ -225,6 +237,10 @@ impl ViewerRate {
         self.estimate = floor;
         self.detector = Detector::new();
         self.arrivals.clear();
+        // Frames still on the old path say nothing of the new one either.
+        for s in &mut self.sent {
+            s.judged = true;
+        }
         self.last_cut = None;
         self.last_update = Some(now);
         self.hold_until = now;
@@ -337,7 +353,12 @@ impl RateController {
     /// A frame of `bytes` went to `viewer` at `now`.
     pub fn on_sent(&mut self, viewer: EndpointId, frame_id: u64, _bytes: usize, now: Duration) {
         if let Some(v) = self.viewers.get_mut(&viewer) {
-            v.sent.push_back((frame_id, now));
+            v.sent.push_back(Sent {
+                frame_id,
+                at: now,
+                acked: false,
+                judged: false,
+            });
             if v.sent.len() > SENT_MEMORY {
                 v.sent.pop_front();
             }
@@ -356,9 +377,11 @@ impl RateController {
         v.last_seq = Some(fb.seq);
         v.stalls += u64::from(fb.stalls);
         for f in &fb.frames {
-            let Some(&(_, sent)) = v.sent.iter().find(|(id, _)| *id == f.frame_id) else {
+            let Some(entry) = v.sent.iter_mut().find(|s| s.frame_id == f.frame_id) else {
                 continue;
             };
+            entry.acked = true;
+            let sent = entry.at;
             v.acked = v.acked.max(Some(sent));
             v.last_ack = Some(now);
             let recv_ms = f.last_recv_us as f64 / 1000.0;
@@ -371,6 +394,22 @@ impl RateController {
             {
                 v.arrivals.pop_front();
             }
+        }
+        // A frame sent before one that arrived would have arrived first,
+        // unless it was reset on the way.
+        let mut lost = false;
+        if let Some(newest) = v.acked {
+            for s in v.sent.iter_mut().filter(|s| !s.judged && s.at <= newest) {
+                s.judged = true;
+                lost |= !s.acked && s.at < newest;
+            }
+        }
+        if lost && now >= v.hold_until {
+            v.cut(now);
+            // The bytes a shed frame took before its reset make the
+            // received rate read low: growth stays slow up to the rate
+            // the path was cut back from, not just past the cut.
+            v.last_cut = Some(v.estimate / BACKOFF);
         }
         v.update(now);
         self.clamp(viewer);
@@ -423,7 +462,7 @@ impl RateController {
         let oldest = v
             .sent
             .iter()
-            .map(|(_, at)| *at)
+            .map(|s| s.at)
             .find(|at| v.acked.is_none_or(|acked| *at > acked));
         Some(oldest.map_or(Duration::ZERO, |at| {
             now.saturating_sub(at)

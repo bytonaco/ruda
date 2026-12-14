@@ -46,8 +46,12 @@ pub struct Stats {
     pub rtt: Duration,
     /// Frame bytes that reached the Peer.
     pub delivered_bytes: u64,
-    /// Frames reset before delivery, by deadline or by the caller.
+    /// Frames reset because they missed their deadline: a sign of
+    /// congestion.
     pub resets: u64,
+    /// Frames the caller reset with [`Connection::reset_frame`] because a
+    /// newer one replaced them. Not a deadline miss.
+    pub superseded: u64,
     pub path: Path,
 }
 
@@ -72,14 +76,16 @@ pub trait Connection {
     /// The next chunk of control bytes, in order.
     fn recv_control(&mut self) -> Option<Vec<u8>>;
     /// Sends one frame on its own stream. It is reset if it cannot be
-    /// delivered within `deadline` of now.
+    /// delivered within `deadline` of now. Among frames of one priority
+    /// the older one is sent whole first; a higher priority goes ahead.
     fn send_frame(
         &mut self,
         bytes: Vec<u8>,
         priority: Priority,
         deadline: Duration,
     ) -> Result<FrameId, Error>;
-    /// Resets a frame not yet delivered, e.g. when a newer one supersedes it.
+    /// Resets a frame not yet delivered because a newer one supersedes it;
+    /// counted in [`Stats::superseded`]. Does nothing once it arrived.
     fn reset_frame(&mut self, id: FrameId);
     fn recv_frame(&mut self) -> Option<Vec<u8>>;
     /// Unreliable, unordered.

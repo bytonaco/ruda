@@ -15,7 +15,7 @@ How Rudá is tested. The rule: the sans-IO core and a deterministic simulation r
 | Protocol compatibility | `ruda-proto` golden vectors | See `docs/protocol.md`. |
 | Fakes | `fake` feature of `ruda-capture`, `ruda-codec`, `ruda-media`; `mem` feature of `ruda-transport` | Frames without pixels that carry id, timestamp, layer and keyframe flag; `MemTransport` with programmable loss, delay, bandwidth and direct/relayed path. |
 | Simulation | `ruda-sim` | N Peers in one thread on virtual time and a seeded RNG: admission, Owner leave and grace, pair drop and Rejoin, slow Viewer (floor, base layer, pause), keyframe merge, Source change, HEVC downgrade, and `tests/chaos.rs` (random drops, joins, loss). Asserts no frame waits longer than one frame interval and no queue grows. |
-| Real transport | `crates/ruda-transport/tests/iroh.rs` | Real iroh against its in-process test relay on loopback (no n0 network): handshake, ALPN, `Incompatible`, forced relay, relay-to-direct upgrade. |
+| Real transport | `crates/ruda-transport/tests/iroh.rs` | Real iroh against its in-process test relay on loopback (no n0 network): handshake, ALPN, `Incompatible`, forced relay, relay-to-direct upgrade, oldest-first frames within a priority, superseded resets. |
 | UI | `crates/ruda` view-model tests | GPUI `TestAppContext`, no screenshots. |
 | NAT and link conditions | `crates/ruda-transport/patchbay` | Nightly, Linux only, see below. |
 | Hardware (`hw`) | `crates/*/tests/hw*.rs` | Real ScreenCaptureKit, WGC, VideoToolbox and Media Foundation. |
@@ -105,5 +105,16 @@ The bench times each frame from its capture stamp to the Viewer's decoded frame 
 macOS: ScreenCaptureKit adds about 30 ms between a pixel being drawn and its capture. Windows: about 9 ms draw to capture plus about 5 ms readback and render wait.
 
 The numbers are derived from the prototype, not from a first `ruda-bench` run on a release build. On the first release run, record the measured p50/p95 next to the budget in the release notes, and tighten a budget only with a recorded run to back it. A regression that blows a budget is a release blocker until explained.
+
+## Congested link (`ruda-sim`, `tests/congestion.rs`)
+
+A Balanced Share (5 Mbps, 30 fps) to one Viewer whose link drops to 3 Mbps with 20 ms of delay, measured over the 10 s after the cap, 16 seeds. Frame delay is capture to shown, on virtual time with 5 ms steps.
+
+| | Frames shown | Delay p50 | Delay p95 | Delay max | Deadline resets | Superseded resets |
+|---|---|---|---|---|---|---|
+| Before (#74): round-robin within a priority, nothing reset when superseded | 245–266 | 55–58 ms | 68–72 ms | 93–97 ms | 14–17 | 0 |
+| After: oldest first, superseded frames reset, shed frames cut the rate | 286–290 | 52–55 ms | 63 ms | 78–95 ms | 0 | 10–13 |
+
+"Before" ran the same scenario with `MemTransport` sharing bandwidth round-robin among frames of the top priority, as QUIC does with incremental streams. Resetting superseded enhancement frames without also telling rate control made things worse (about 15 fps shown, p50 100 ms, bitrate stuck at 5 Mbps): the reset frames hid the congestion that deadline resets used to report.
 
 CI catches only structural queueing, through the `ruda-sim` assertions that no frame waits in a slot longer than one frame interval and no queue grows.

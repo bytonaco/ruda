@@ -325,9 +325,31 @@ async fn superseded_frame_is_reset_and_the_next_one_arrives() {
         .unwrap();
 
     assert_eq!(wait("new frame", || cb.recv_frame()).await, vec![2; 100]);
-    wait("reset", || (ca.stats().resets == 1).then_some(())).await;
+    wait("superseded", || (ca.stats().superseded == 1).then_some(())).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(cb.recv_frame(), None);
+    // Not a deadline miss: rate control must not read it as congestion.
+    assert_eq!(ca.stats().resets, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn frames_of_one_priority_arrive_oldest_first() {
+    let relay = relay().await;
+    let (mut a, mut b) = (transport(&relay).await, transport(&relay).await);
+    let (mut ca, mut cb) = pair(&mut a, &mut b).await;
+
+    // Round-robin would finish the smaller frame first, after sending as
+    // much of the larger one. Oldest-first finishes the larger one first,
+    // a whole small frame's transfer apart, so the two do not race on
+    // the receiving side. Stream kind 0 is a video frame.
+    let (large, small) = (1 << 20, 256 << 10);
+    ca.send_frame(vec![0; large], Priority::Base, Duration::from_secs(10))
+        .unwrap();
+    ca.send_frame(vec![0; small], Priority::Base, Duration::from_secs(10))
+        .unwrap();
+    let first = wait("frame", || cb.recv_frame()).await.len();
+    let second = wait("frame", || cb.recv_frame()).await.len();
+    assert_eq!([first, second], [large, small]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -69,6 +69,9 @@ impl<T: Transport, B: Backend> RoomDriver<T, B> {
     /// an older one.
     pub(super) fn store_link(&mut self, conn: T::Connection, dec: FrameDecoder) {
         let id = conn.remote_id();
+        // Frame ids are per connection: the old link's queue means nothing
+        // on the new one.
+        self.media.queues.remove(&id);
         if let Some((mut old, _)) = self.links.insert(id, (conn, dec)) {
             old.close(CloseCode::Superseded);
         }

@@ -3,7 +3,7 @@
 use super::{RoomDriver, problem};
 use crate::avatar;
 use crate::state::ShareProblem;
-use ruda_media::{Backend, MediaEvent, SEND_DEADLINE};
+use ruda_media::{Backend, MediaEvent};
 use ruda_proto::{
     Codec, Datagram, EndpointId, STREAM_AVATAR, ShareId, ShareState, ShareStatus, decode_datagram,
     encode_pong, is_avatar_clear,
@@ -306,7 +306,8 @@ impl<T: Transport, B: Backend> RoomDriver<T, B> {
         }
         for (to, out) in self.media.engine.outgoing(now) {
             if let Some((conn, _)) = self.links.get_mut(&to) {
-                let _ = conn.send_frame(out.bytes, out.priority, SEND_DEADLINE);
+                let queue = self.media.queues.entry(to).or_default();
+                let _ = queue.send(now, out, conn);
             }
         }
     }
