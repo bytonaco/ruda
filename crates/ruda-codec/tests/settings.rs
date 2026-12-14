@@ -3,10 +3,8 @@
 
 use ruda_codec::settings::{GOP_LENGTH, Recorder, opened, record_opened};
 
-#[test]
-fn gop_is_explicit_and_very_large() {
-    assert!(GOP_LENGTH >= 1 << 24);
-}
+// Explicit and very large: 0 would let the encoder choose.
+const _: () = assert!(GOP_LENGTH >= 1 << 24);
 
 #[test]
 fn accepted_gop_is_the_explicit_value() {
