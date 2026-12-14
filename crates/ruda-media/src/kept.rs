@@ -6,6 +6,12 @@
 use ruda_capture::GpuFrame;
 use std::time::Duration;
 
+/// How often a still, watched Share encodes its kept frame again on the
+/// base layer, well under [`STALL_UI_AFTER`](crate::STALL_UI_AFTER): its
+/// Viewers then tell a still screen from a stalled one, with no protocol
+/// change.
+pub const IDLE_REPEAT: Duration = Duration::from_millis(500);
+
 /// Why the kept frame is encoded again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Repeat {
@@ -17,6 +23,9 @@ pub enum Repeat {
     /// The encoder dropped the last frame it was given and nothing newer
     /// has come: the Viewers would stay a change behind a still screen.
     Dropped,
+    /// The screen is still: nothing is owed, but the Viewers' stall watch
+    /// needs a frame (see [`IDLE_REPEAT`]).
+    Idle,
 }
 
 /// How many times in a row the kept frame is encoded again after the
@@ -38,6 +47,9 @@ pub struct KeptFrame {
     /// Frames in a row the encoder dropped since it last took one or a
     /// new frame was captured.
     dropped: u32,
+    /// When the encoder last put out a base-layer frame: a Viewer on the
+    /// base layer only sees nothing else.
+    last_base: Option<Duration>,
 }
 
 impl KeptFrame {
@@ -97,6 +109,23 @@ impl KeptFrame {
 
     pub fn is_kept(&self) -> bool {
         self.frame.is_some()
+    }
+
+    /// The encoder put out a base-layer frame at `now`, captured or
+    /// repeated.
+    pub fn base_encoded(&mut self, now: Duration) {
+        self.last_base = Some(now);
+    }
+
+    /// Whether the kept frame is due again at `now` only to show it is
+    /// still there: no base-layer frame for [`IDLE_REPEAT`]. Repeating on
+    /// the enhancement layer is not enough, so a repeat that lands there
+    /// is followed by another a frame interval later.
+    pub fn idle_due(&self, now: Duration) -> bool {
+        self.is_kept()
+            && self
+                .last_base
+                .is_none_or(|at| now.saturating_sub(at) >= IDLE_REPEAT)
     }
 
     /// Whether the encoder has been given nothing for at least `interval`
