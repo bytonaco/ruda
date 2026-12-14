@@ -24,6 +24,9 @@ const LTR_REF_AT: usize = 23;
 /// `LTR_REF_AT` of a frame that refers to no LTR frame.
 const NO_LTR_REF: u64 = u64::MAX;
 
+/// An IDR made under a max QP, in average frames of the bitrate.
+const CAPPED_IDR_FRAMES: u64 = 15;
+
 /// An LTR-capable fake encoder marks the IDR, every recovery frame and
 /// every this many frames after either as a long-term reference.
 pub const LTR_EVERY: u64 = 8;
@@ -45,6 +48,8 @@ pub struct FakeEncoder {
     since_keyframe: u64,
     /// (bits per second, frames per second)
     rate: Option<(u32, u32)>,
+    /// The config had a max QP: IDRs are much larger.
+    capped: bool,
     ltr: bool,
     /// LTR frames since the last IDR that every Viewer acked.
     acked: Vec<u64>,
@@ -68,6 +73,7 @@ impl FakeEncoder {
             kind: Kind::H264,
             since_keyframe: 0,
             rate: config.map(|c| (c.bitrate_bps, c.fps.max(1))),
+            capped: config.is_some_and(|c| c.max_qp.is_some()),
             device: faults.device(),
             faults,
             ltr: false,
@@ -108,6 +114,9 @@ impl Encoder for FakeEncoder {
         if self.faults.take_encode_failure() {
             return Err(Error::Backend("fake encoder error".into()));
         }
+        if self.faults.take_encode_drop() {
+            return Err(Error::FrameDropped);
+        }
         let (Some((frame_id, capture_ts_us)), Some(picture)) =
             (frame.as_fake(), frame.fake_picture())
         else {
@@ -147,6 +156,13 @@ impl Encoder for FakeEncoder {
             // Base frames carry 60% of the bitrate on half the frames.
             let share = if layer == 0 { 6 } else { 4 };
             let bytes = u64::from(bps) / 8 * share * 2 / 10 / u64::from(fps);
+            // A max QP keeps the first frame of a page of text sharp: about
+            // 15 frames' worth at the bitrate (316 KB at 5 Mbps, 30 fps).
+            let bytes = if keyframe && self.capped {
+                u64::from(bps) / 8 * CAPPED_IDR_FRAMES / u64::from(fps)
+            } else {
+                bytes
+            };
             data.resize((bytes as usize).max(LEN), 0);
         }
         Ok(EncodedFrame {
@@ -175,6 +191,7 @@ impl Encoder for FakeEncoder {
         self.since_keyframe = 0;
         self.kind = config.kind;
         self.rate = Some((config.bitrate_bps, config.fps.max(1)));
+        self.capped = config.max_qp.is_some();
         Ok(())
     }
 

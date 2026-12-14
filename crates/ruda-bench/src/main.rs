@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! ruda-bench [--preset smooth|balanced|light|all] [--duration SECS] [--warmup SECS] [--no-check]
-//! ruda-bench --scenario text-pages [--preset ...] [--still SECS]
+//! ruda-bench --scenario text-pages [--preset ...] [--still SECS] [--max-qp preset|off|N]
 //! ```
 //!
 //! Keep something moving on the main display while it runs (a video or a
@@ -30,6 +30,15 @@ struct Args {
     check: bool,
     scenario: Option<Scenario>,
     still: Duration,
+    max_qp: MaxQp,
+}
+
+/// Which max QP the `text-pages` encoder gets.
+#[derive(Clone, Copy)]
+enum MaxQp {
+    /// The preset's own, as in a Share.
+    Preset,
+    Set(Option<u8>),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -37,7 +46,7 @@ enum Scenario {
     TextPages,
 }
 
-const USAGE: &str = "usage: ruda-bench [--preset smooth|balanced|light|all] [--duration SECS] [--warmup SECS] [--no-check]\n       ruda-bench --scenario text-pages [--preset ...] [--still SECS]";
+const USAGE: &str = "usage: ruda-bench [--preset smooth|balanced|light|all] [--duration SECS] [--warmup SECS] [--no-check]\n       ruda-bench --scenario text-pages [--preset ...] [--still SECS] [--max-qp preset|off|N]";
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
@@ -47,6 +56,7 @@ fn parse_args() -> Result<Args, String> {
         check: true,
         scenario: None,
         still: Duration::from_secs(2),
+        max_qp: MaxQp::Preset,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -70,6 +80,18 @@ fn parse_args() -> Result<Args, String> {
                 };
             }
             "--still" => args.still = secs(&value("--still")?)?,
+            "--max-qp" => {
+                args.max_qp = match value("--max-qp")?.as_str() {
+                    "preset" => MaxQp::Preset,
+                    "off" => MaxQp::Set(None),
+                    n => MaxQp::Set(Some(
+                        n.parse::<u8>()
+                            .ok()
+                            .filter(|q| (1..=51).contains(q))
+                            .ok_or(format!("`{n}` is not `preset`, `off` or a QP of 1 to 51"))?,
+                    )),
+                };
+            }
             other => return Err(format!("unknown argument `{other}`")),
         }
     }
@@ -125,7 +147,11 @@ fn text_pages(args: Args) -> ExitCode {
     let (a, b) = (text_page(SIZE.0, SIZE.1, 1), text_page(SIZE.0, SIZE.1, 2));
     let mut failed = false;
     for preset in args.presets {
-        let mut pipeline = match NativePipeline::new(preset, SIZE) {
+        let built = match args.max_qp {
+            MaxQp::Preset => NativePipeline::new(preset, SIZE),
+            MaxQp::Set(qp) => NativePipeline::with_max_qp(preset, SIZE, qp),
+        };
+        let mut pipeline = match built {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("ruda-bench: skipped: {e}");
@@ -169,6 +195,11 @@ fn text_pages(args: Args) -> ExitCode {
                 .map_or_else(|| "-".to_string(), |n| n.to_string()),
             r.dropped,
         );
+    }
+    // What each encoder took, so a cap the driver refused is not read as a
+    // cap that did nothing.
+    for opened in ruda_codec::settings::opened() {
+        println!("{}", opened.line());
     }
     if failed {
         ExitCode::FAILURE

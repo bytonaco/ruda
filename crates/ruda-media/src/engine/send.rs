@@ -151,6 +151,9 @@ impl<B: Backend> MediaEngine<B> {
         if let Some(rate) = &mut self.rate {
             for (viewer, o) in &out {
                 rate.on_sent(*viewer, o.frame_id, o.bytes.len(), now);
+                if o.idle_repeat {
+                    rate.not_judged(*viewer, o.frame_id);
+                }
             }
         }
         out

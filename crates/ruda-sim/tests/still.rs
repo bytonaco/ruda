@@ -264,3 +264,100 @@ fn repeats_on_a_limited_link_cut_no_bitrate_and_change_no_delivery() {
         },
     );
 }
+
+/// The screen changes once more and then goes still, with `script` making
+/// that last change fail to reach the encoder as a new frame. Returns the
+/// Viewer, watching, and what it had shown before.
+fn last_change_is_lost(
+    sim: &mut Sim,
+    script: impl Fn(&mut Sim, PeerIx),
+    lost: impl Fn(&Sim, PeerIx) -> u32,
+) -> (PeerIx, PeerIx, ShareId, u64) {
+    let (owner, m, share) = still_share(sim, 1);
+    let viewer = m[0];
+    sim.watch(viewer, share);
+    time_to_picture(sim, viewer, share, 300 * MS);
+    sim.run_for(100 * MS);
+    let last = *sim.shown(viewer, share).last().unwrap();
+    script(sim, owner);
+    sim.set_source_still(owner, false);
+    assert!(sim.run_until(SECOND, |s| lost(s, owner) >= 1));
+    // That was the last change: nothing newer comes.
+    sim.set_source_still(owner, true);
+    (owner, viewer, share, last)
+}
+
+#[test]
+fn a_last_frame_rejected_by_pacing_is_shown_within_a_frame_interval() {
+    check(
+        "a_last_frame_rejected_by_pacing_is_shown_within_a_frame_interval",
+        |sim| {
+            let (_, viewer, share, last) = last_change_is_lost(
+                sim,
+                |s, owner| s.reject_captures(owner, 1),
+                |s, owner| s.captures_rejected(owner),
+            );
+            let took = time_to_picture(sim, viewer, share, 300 * MS);
+            assert!(took < 300 * MS, "{took:?}");
+            assert!(*sim.shown(viewer, share).last().unwrap() > last);
+            assert_eq!(stall_requests(sim, viewer), 0, "no stall IDR needed");
+            assert_eq!(sim.decode_errors(viewer), 0);
+        },
+    );
+}
+
+#[test]
+fn a_last_frame_with_no_free_texture_is_shown_within_a_frame_interval() {
+    check(
+        "a_last_frame_with_no_free_texture_is_shown_within_a_frame_interval",
+        |sim| {
+            let (_, viewer, share, last) = last_change_is_lost(
+                sim,
+                |s, owner| s.lose_captures(owner, 1),
+                |s, owner| s.captures_lost(owner),
+            );
+            let took = time_to_picture(sim, viewer, share, 300 * MS);
+            assert!(took < 300 * MS, "{took:?}");
+            assert!(*sim.shown(viewer, share).last().unwrap() > last);
+            assert_eq!(stall_requests(sim, viewer), 0, "no stall IDR needed");
+            assert_eq!(sim.decode_errors(viewer), 0);
+        },
+    );
+}
+
+#[test]
+fn a_last_frame_the_encoder_drops_is_encoded_again() {
+    check("a_last_frame_the_encoder_drops_is_encoded_again", |sim| {
+        let (owner, viewer, share, last) = last_change_is_lost(
+            sim,
+            |s, owner| s.drop_encodes(owner, 1),
+            |s, owner| s.encodes_dropped(owner),
+        );
+        let repeats = sim.repeats(owner);
+        let took = time_to_picture(sim, viewer, share, 300 * MS);
+        assert!(took < 300 * MS, "{took:?}");
+        assert_eq!(sim.repeats(owner), repeats + 1);
+        assert!(*sim.shown(viewer, share).last().unwrap() > last);
+        assert_eq!(stall_requests(sim, viewer), 0, "no stall IDR needed");
+        assert_eq!(sim.decode_errors(viewer), 0);
+    });
+}
+
+#[test]
+fn an_encoder_that_drops_everything_is_not_asked_without_end() {
+    check(
+        "an_encoder_that_drops_everything_is_not_asked_without_end",
+        |sim| {
+            let (owner, _, _, _) = last_change_is_lost(
+                sim,
+                |s, owner| s.drop_encodes(owner, u32::MAX),
+                |s, owner| s.encodes_dropped(owner),
+            );
+            // Before the idle repeat and the Viewer's stall IDR, which go
+            // on their own: the first drop and a bounded number of repeats.
+            sim.run_for(250 * MS);
+            let dropped = sim.encodes_dropped(owner);
+            assert!((2..=4).contains(&dropped), "{dropped}");
+        },
+    );
+}

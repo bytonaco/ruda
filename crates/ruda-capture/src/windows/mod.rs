@@ -26,8 +26,8 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use windows::Foundation::TypedEventHandler;
 use windows::Graphics::Capture::{
-    Direct3D11CaptureFramePool, GraphicsCaptureAccess, GraphicsCaptureAccessKind,
-    GraphicsCaptureItem, GraphicsCaptureSession,
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureAccess,
+    GraphicsCaptureAccessKind, GraphicsCaptureItem, GraphicsCaptureSession,
 };
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
@@ -169,6 +169,15 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Latest> {
     shared.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// A captured frame not sent on yet: pacing rejected it, or no texture was
+/// free. WGC delivers only on a change, so with nothing newer it would
+/// never go; it is sent once [`Pacer::release`] says it is due.
+struct Held {
+    frame: Direct3D11CaptureFrame,
+    content: (u32, u32),
+    arrived: Instant,
+}
+
 /// What the frame callback owns: pacing, conversion and the texture pool.
 struct Arrival {
     device: &'static Device,
@@ -177,6 +186,7 @@ struct Arrival {
     /// The size the frame pool delivers frames at.
     pool_size: (u32, u32),
     pacer: Pacer,
+    held: Option<Held>,
     started: Instant,
     converter: Option<Converter>,
     pool: Pool,
@@ -213,9 +223,40 @@ impl Arrival {
             .map_err(wgc)?;
             self.pool_size = new;
         }
+        let held = Held {
+            frame,
+            content,
+            arrived,
+        };
+        // A newer frame supersedes a held one, admitted or not.
+        self.held = None;
         if !self.pacer.admit(arrived - self.started) {
+            self.held = Some(held);
             return Ok(());
         }
+        self.convert(held)
+    }
+
+    /// Sends the held frame on if it is due.
+    fn release(&mut self) -> Result<(), Error> {
+        if self.held.is_some()
+            && self.pacer.release(self.started.elapsed())
+            && let Some(held) = self.held.take()
+        {
+            self.convert(held)?;
+        }
+        Ok(())
+    }
+
+    /// Converts `held` into a texture and makes it the latest frame. With
+    /// no texture free it is held again, one slot on.
+    fn convert(&mut self, held: Held) -> Result<(), Error> {
+        let wgc = |e| backend("capture frame", e);
+        let Held {
+            frame,
+            content,
+            arrived,
+        } = held;
         let access: IDirect3DDxgiInterfaceAccess =
             frame.Surface().map_err(wgc)?.cast().map_err(wgc)?;
         // SAFETY: the surface is a D3D11 texture for as long as `frame`.
@@ -235,7 +276,15 @@ impl Arrival {
             )?);
         }
         let Some(dst) = self.pool.take(self.device)? else {
-            return Ok(()); // the encoder holds every texture: drop this one
+            // The encoder holds every texture: keep this frame for when
+            // one is back, rather than lose the last change of the screen.
+            self.pacer.lost();
+            self.held = Some(Held {
+                frame,
+                content,
+                arrived,
+            });
+            return Ok(());
         };
         if let Some(c) = &self.converter {
             c.blt(&src, 0, &dst.texture)?;
@@ -351,6 +400,7 @@ impl ScreenCapture {
                 item_size.Height.max(1) as u32,
             ),
             pacer: Pacer::new(fps),
+            held: None,
             started: Instant::now(),
             converter: None,
             pool: Pool {
@@ -448,6 +498,7 @@ impl Capture for ScreenCapture {
             textures: Vec::new(),
         };
         arrival.converter = None;
+        arrival.held = None;
         lock(&self.latest).frame = None;
         self.size = size;
         Ok(())
@@ -458,7 +509,16 @@ impl Capture for ScreenCapture {
             exclude_own_windows();
             self.swept = Instant::now();
         }
+        // A frame held back goes now if it is due.
+        let released = self
+            .arrival
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .release();
         let mut latest = lock(&self.latest);
+        if let Err(e) = released {
+            latest.error = Some(e.to_string());
+        }
         // A lost device stops the frame pool without a word: say so.
         if self.device.is_lost() {
             let why = latest.error.take().unwrap_or_default();

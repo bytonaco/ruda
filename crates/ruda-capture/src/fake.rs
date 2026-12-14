@@ -1,5 +1,6 @@
 //! Fake capture: a frame every interval of the pipeline clock, no pixels.
 
+use crate::pace::Pacer;
 use crate::{Capture, Error, GpuFrame, Source, SourceStatus};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -19,6 +20,12 @@ struct Script {
     audio: AtomicBool,
     revoked: AtomicBool,
     dense: AtomicBool,
+    rejects: AtomicU32,
+    losses: AtomicU32,
+    drops: AtomicU32,
+    rejected: AtomicU32,
+    lost: AtomicU32,
+    dropped: AtomicU32,
 }
 
 impl FakeFaults {
@@ -90,6 +97,65 @@ impl FakeFaults {
         self.device() > generation
     }
 
+    /// The next `n` captured frames reach capture pacing just after a frame
+    /// it passed, so it rejects them, as Windows capture does on a display
+    /// faster than the Share.
+    pub fn reject_captures(&self, n: u32) {
+        self.0.rejects.store(n, Ordering::SeqCst);
+    }
+
+    /// The next `n` captured frames are lost for want of a free texture.
+    pub fn lose_captures(&self, n: u32) {
+        self.0.losses.store(n, Ordering::SeqCst);
+    }
+
+    /// The next `n` encodes drop their frame, as a hardware encoder may.
+    pub fn drop_encodes(&self, n: u32) {
+        self.0.drops.store(n, Ordering::SeqCst);
+    }
+
+    /// Frames capture pacing has rejected so far.
+    pub fn captures_rejected(&self) -> u32 {
+        self.0.rejected.load(Ordering::SeqCst)
+    }
+
+    /// Frames lost for want of a free texture so far.
+    pub fn captures_lost(&self) -> u32 {
+        self.0.lost.load(Ordering::SeqCst)
+    }
+
+    /// Encodes dropped so far.
+    pub fn encodes_dropped(&self) -> u32 {
+        self.0.dropped.load(Ordering::SeqCst)
+    }
+
+    /// Takes one scripted capture rejection, if any is left.
+    fn take_capture_reject(&self) -> bool {
+        let taken = take(&self.0.rejects);
+        if taken {
+            self.0.rejected.fetch_add(1, Ordering::SeqCst);
+        }
+        taken
+    }
+
+    /// Takes one scripted capture loss, if any is left.
+    fn take_capture_loss(&self) -> bool {
+        let taken = take(&self.0.losses);
+        if taken {
+            self.0.lost.fetch_add(1, Ordering::SeqCst);
+        }
+        taken
+    }
+
+    /// Takes one scripted encode drop, if any is left.
+    pub fn take_encode_drop(&self) -> bool {
+        let taken = take(&self.0.drops);
+        if taken {
+            self.0.dropped.fetch_add(1, Ordering::SeqCst);
+        }
+        taken
+    }
+
     /// Takes one scripted encode failure, if any is left.
     pub fn take_encode_failure(&self) -> bool {
         take(&self.0.encodes)
@@ -122,6 +188,11 @@ pub struct FakeCapture {
     device: u64,
     /// The screen does not change: capture delivers nothing.
     still: bool,
+    /// Capture pacing, as the Windows capture has it.
+    pacer: Pacer,
+    /// A frame pacing rejected or the texture pool lost; it goes once the
+    /// pacer says it is due, unless a newer one comes first.
+    held: Option<GpuFrame>,
 }
 
 impl FakeCapture {
@@ -140,6 +211,8 @@ impl FakeCapture {
             native: (2560, 1440),
             status: SourceStatus::Live,
             still: false,
+            pacer: Pacer::new(fps),
+            held: None,
         }
     }
 
@@ -202,6 +275,9 @@ impl Capture for FakeCapture {
         if self.faults.is_lost(self.device) {
             return Err(Error::DeviceLost("fake device lost".into()));
         }
+        if self.held.is_some() && self.pacer.release(now) {
+            return Ok(self.held.take());
+        }
         if now < self.next_due {
             return Ok(None);
         }
@@ -214,11 +290,26 @@ impl Capture for FakeCapture {
         self.next_due = due + self.interval;
         let frame_id = self.next_id;
         self.next_id += 1;
-        Ok(Some(GpuFrame::Fake {
+        let frame = GpuFrame::Fake {
             frame_id,
             capture_ts_us: due.as_micros() as u64,
             picture: frame_id,
-        }))
+        };
+        if self.faults.take_capture_reject() {
+            // The display delivered one frame just before this one.
+            self.pacer.admit(due.saturating_sub(self.interval / 8));
+        }
+        if !self.pacer.admit(due) {
+            self.held = Some(frame);
+            return Ok(None);
+        }
+        if self.faults.take_capture_loss() {
+            self.pacer.lost();
+            self.held = Some(frame);
+            return Ok(None);
+        }
+        self.held = None;
+        Ok(Some(frame))
     }
 }
 

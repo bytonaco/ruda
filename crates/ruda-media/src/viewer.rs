@@ -54,6 +54,9 @@ pub struct Outgoing {
     pub frame_id: u64,
     pub bytes: Vec<u8>,
     pub kind: FrameKind,
+    /// An idle repeat of the kept frame: the next one replaces it on a slow
+    /// link without that saying the link is over-used.
+    pub idle_repeat: bool,
 }
 
 impl Outgoing {
@@ -124,6 +127,7 @@ impl ViewerSender {
             frame_id,
             bytes: encode_video_frame(&header, &vec![0; bytes]),
             kind: FrameKind::Probe,
+            idle_repeat: false,
         }
     }
 
@@ -158,6 +162,7 @@ impl ViewerSender {
             frame_id: frame.frame_id,
             bytes: encode_video_frame(&header, &frame.data),
             kind: kind(&frame),
+            idle_repeat: frame.idle_repeat,
         })
     }
 }

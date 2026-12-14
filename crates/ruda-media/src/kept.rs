@@ -33,6 +33,9 @@ pub enum Repeat {
     Keyframe,
     /// A Viewer asked for an LTR-P frame.
     Recovery,
+    /// The encoder dropped the last frame it was given and nothing newer
+    /// has come: the Viewers would stay a change behind a still screen.
+    Dropped,
     /// The screen settled: the kept frame is encoded again at the frame
     /// rate so the encoder sharpens it, until its frames are tiny or
     /// [`REFINE_LIMIT`] passes.
@@ -41,6 +44,10 @@ pub enum Repeat {
     /// needs a frame (see [`IDLE_REPEAT`]).
     Idle,
 }
+
+/// How many times in a row the kept frame is encoded again after the
+/// encoder dropped it, so an encoder that refuses it cannot spin.
+pub const REDO_LIMIT: u32 = 3;
 
 /// The last captured frame, and the frame ids the encoder is given.
 ///
@@ -54,6 +61,9 @@ pub struct KeptFrame {
     last_id: Option<u64>,
     /// When the encoder was last given a frame, captured or repeated.
     last_at: Option<Duration>,
+    /// Frames in a row the encoder dropped since it last took one or a
+    /// new frame was captured.
+    dropped: u32,
     /// When the encoder last put out a base-layer frame: a Viewer on the
     /// base layer only sees nothing else.
     last_base: Option<Duration>,
@@ -82,6 +92,7 @@ impl KeptFrame {
     /// and returns it ready to encode.
     pub fn keep(&mut self, mut frame: GpuFrame, now: Duration) -> GpuFrame {
         self.last_at = Some(now);
+        self.dropped = 0;
         let id = match self.last_id {
             Some(last) => frame.frame_id().max(last + 1),
             None => frame.frame_id(),
@@ -115,6 +126,23 @@ impl KeptFrame {
     pub fn clear(&mut self) {
         self.frame = None;
         self.refine = None;
+        self.dropped = 0;
+    }
+
+    /// The encoder dropped the frame it was last given.
+    pub fn dropped(&mut self) {
+        self.dropped += 1;
+    }
+
+    /// The encoder took the frame it was last given.
+    pub fn accepted(&mut self) {
+        self.dropped = 0;
+    }
+
+    /// Whether the encoder dropped the last frame and may be given the
+    /// kept one again.
+    pub fn redo_due(&self) -> bool {
+        self.frame.is_some() && (1..=REDO_LIMIT).contains(&self.dropped)
     }
 
     pub fn is_kept(&self) -> bool {
@@ -155,10 +183,12 @@ impl KeptFrame {
     }
 
     /// Whether the kept frame is due again at `now` to sharpen it: it
-    /// changed or was sent as an IDR less than [`REFINE_LIMIT`] ago, and
-    /// its repeats are not tiny yet.
+    /// changed or was sent as an IDR less than [`REFINE_LIMIT`] ago, its
+    /// repeats are not tiny yet, and the encoder took the last frame it
+    /// was given (a dropped one is [`redo_due`](Self::redo_due) instead).
     pub fn refine_due(&self, now: Duration) -> bool {
         self.is_kept()
+            && self.dropped == 0
             && self
                 .refine
                 .is_some_and(|r| now.saturating_sub(r.since) < REFINE_LIMIT)
