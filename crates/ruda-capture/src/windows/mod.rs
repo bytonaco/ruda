@@ -18,6 +18,7 @@ pub use d3d::{
 pub use picking::{Thumbnail, list_sources, thumbnail};
 
 use crate::pace::Pacer;
+use crate::sizing::{pool_size_for, readable_input};
 use crate::{Capture, Error, GpuFrame, Source, SourceKind, SourceStatus};
 use d3d::backend;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -30,8 +31,9 @@ use windows::Graphics::Capture::{
 };
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
+use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::{HWND, LPARAM, POINT};
-use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+use windows::Win32::Graphics::Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::{HMONITOR, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint};
@@ -170,6 +172,10 @@ fn lock(shared: &Shared) -> MutexGuard<'_, Latest> {
 /// What the frame callback owns: pacing, conversion and the texture pool.
 struct Arrival {
     device: &'static Device,
+    /// The device the frame pool was made with, for `Recreate`.
+    winrt: IDirect3DDevice,
+    /// The size the frame pool delivers frames at.
+    pool_size: (u32, u32),
     pacer: Pacer,
     started: Instant,
     converter: Option<Converter>,
@@ -190,6 +196,23 @@ impl Arrival {
         }
         let Some(frame) = newest else { return Ok(()) };
         let arrived = Instant::now();
+        let size = frame.ContentSize().map_err(wgc)?;
+        let content = (size.Width.max(1) as u32, size.Height.max(1) as u32);
+        // The pool clips content larger than its frames: follow the
+        // content size, before pacing so a rejected frame still counts.
+        if let Some(new) = pool_size_for(self.pool_size, content) {
+            pool.Recreate(
+                &self.winrt,
+                DirectXPixelFormat::B8G8R8A8UIntNormalized,
+                2,
+                SizeInt32 {
+                    Width: new.0 as i32,
+                    Height: new.1 as i32,
+                },
+            )
+            .map_err(wgc)?;
+            self.pool_size = new;
+        }
         if !self.pacer.admit(arrived - self.started) {
             return Ok(());
         }
@@ -197,8 +220,12 @@ impl Arrival {
             frame.Surface().map_err(wgc)?.cast().map_err(wgc)?;
         // SAFETY: the surface is a D3D11 texture for as long as `frame`.
         let src: ID3D11Texture2D = unsafe { access.GetInterface() }.map_err(wgc)?;
-        let size = frame.ContentSize().map_err(wgc)?;
-        let input = (size.Width.max(1) as u32, size.Height.max(1) as u32);
+        // Frames of the old size may still arrive after a `Recreate`:
+        // never read past the texture we were given.
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: a plain query of a texture we hold.
+        unsafe { src.GetDesc(&mut desc) };
+        let input = readable_input(content, (desc.Width, desc.Height));
         if self.converter.as_ref().is_none_or(|c| c.input() != input) {
             self.converter = Some(Converter::new(
                 self.device,
@@ -301,11 +328,12 @@ impl ScreenCapture {
         let winrt: IDirect3DDevice = unsafe { CreateDirect3D11DeviceFromDXGIDevice(&dxgi) }
             .and_then(|d| d.cast())
             .map_err(fail("CreateDirect3D11DeviceFromDXGIDevice"))?;
+        let item_size = item.Size().map_err(fail("capture item size"))?;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &winrt,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
             2,
-            item.Size().map_err(fail("capture item size"))?,
+            item_size,
         )
         .map_err(fail("CreateFreeThreaded"))?;
         let session = pool
@@ -317,6 +345,11 @@ impl ScreenCapture {
         let latest = Shared::default();
         let arrival = Arc::new(Mutex::new(Arrival {
             device,
+            winrt,
+            pool_size: (
+                item_size.Width.max(1) as u32,
+                item_size.Height.max(1) as u32,
+            ),
             pacer: Pacer::new(fps),
             started: Instant::now(),
             converter: None,

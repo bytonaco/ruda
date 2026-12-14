@@ -64,6 +64,7 @@ fn an_empty_report_still_says_what_build_it_is() {
     let text = Report {
         snapshot: Snapshot::default(),
         glass_to_glass: Vec::new(),
+        encoders: Vec::new(),
         log_level: "info".into(),
         log_dir: None,
         log_tail: String::new(),
@@ -72,4 +73,21 @@ fn an_empty_report_still_says_what_build_it_is() {
     assert!(text.starts_with("Rudá 1.0.0 (protocol v1.0)\n"), "{text}");
     assert!(text.contains("State: home"));
     assert!(text.contains("Log level: info"));
+}
+
+#[test]
+fn the_report_lists_each_opened_encoder_and_what_it_refused() {
+    let text = Report {
+        snapshot: Snapshot::default(),
+        glass_to_glass: Vec::new(),
+        encoders: vec!["Video encoder X (H264) refused: GOP length".into()],
+        log_level: "info".into(),
+        log_dir: None,
+        log_tail: String::new(),
+    }
+    .to_text();
+    assert!(
+        text.contains("Video encoder X (H264) refused: GOP length\n"),
+        "{text}"
+    );
 }

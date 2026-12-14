@@ -196,6 +196,8 @@ pub fn hevc_decode_probe() -> HevcDecode {
 struct Mft {
     activate: IMFActivate,
     vendor_id: Option<u32>,
+    /// The MFT's friendly name, e.g. "NVIDIA H.264 Encoder MFT".
+    name: String,
 }
 
 /// Hardware NV12 to `kind` encoders, best first.
@@ -244,11 +246,30 @@ fn enumerate(
             .filter_map(|i| std::ptr::read(list.add(i)))
             .map(|activate| Mft {
                 vendor_id: vendor_id(&activate),
+                name: friendly_name(&activate),
                 activate,
             })
             .collect();
         CoTaskMemFree(Some(list as *const _));
         out
+    }
+}
+
+/// The name of an MFT, or "unknown encoder".
+fn friendly_name(activate: &IMFActivate) -> String {
+    // SAFETY: plain attribute reads into a buffer of the asked length.
+    unsafe {
+        let Ok(len) = activate.GetStringLength(&MFT_FRIENDLY_NAME_Attribute) else {
+            return "unknown encoder".into();
+        };
+        let mut buf = vec![0u16; len as usize + 1];
+        if activate
+            .GetString(&MFT_FRIENDLY_NAME_Attribute, &mut buf, None)
+            .is_err()
+        {
+            return "unknown encoder".into();
+        }
+        String::from_utf16_lossy(&buf[..len as usize])
     }
 }
 
