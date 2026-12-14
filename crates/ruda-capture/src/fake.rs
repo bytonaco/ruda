@@ -19,6 +19,7 @@ struct Script {
     device: AtomicU64,
     audio: AtomicBool,
     revoked: AtomicBool,
+    dense: AtomicBool,
     rejects: AtomicU32,
     losses: AtomicU32,
     drops: AtomicU32,
@@ -63,6 +64,17 @@ impl FakeFaults {
     /// Whether screen capture permission is scripted as taken away.
     pub fn capture_revoked(&self) -> bool {
         self.0.revoked.load(Ordering::SeqCst)
+    }
+
+    /// The Source shows a picture too detailed for the bitrate: encoding
+    /// it again never makes it sharp, so its repeats never become tiny.
+    pub fn set_dense(&self, dense: bool) {
+        self.0.dense.store(dense, Ordering::SeqCst);
+    }
+
+    /// Whether the Source is scripted to show a dense picture.
+    pub fn dense(&self) -> bool {
+        self.0.dense.load(Ordering::SeqCst)
     }
 
     /// Whether audio capture is scripted to fail.
@@ -293,6 +305,7 @@ impl Capture for FakeCapture {
         let frame = GpuFrame::Fake {
             frame_id,
             capture_ts_us: due.as_micros() as u64,
+            picture: frame_id,
         };
         if self.faults.take_capture_reject() {
             // The display delivered one frame just before this one.

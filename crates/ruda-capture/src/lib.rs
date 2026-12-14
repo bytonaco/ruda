@@ -44,9 +44,15 @@ impl Error {
 /// pixel type; platform handles join as cfg-gated variants.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GpuFrame {
-    /// No pixels: just enough to trace a frame end to end.
+    /// No pixels: just enough to trace a frame end to end. `picture`
+    /// names what the frame shows: frames of one picture, such as a kept
+    /// frame encoded again, share it.
     #[cfg(feature = "fake")]
-    Fake { frame_id: u64, capture_ts_us: u64 },
+    Fake {
+        frame_id: u64,
+        capture_ts_us: u64,
+        picture: u64,
+    },
     /// An NV12 full-range `CVPixelBuffer` (macOS) or D3D11 texture
     /// (Windows).
     #[cfg(target_os = "macos")]
@@ -98,7 +104,17 @@ impl GpuFrame {
             GpuFrame::Fake {
                 frame_id,
                 capture_ts_us,
+                ..
             } => Some((*frame_id, *capture_ts_us)),
+            _ => None,
+        }
+    }
+
+    /// The picture a fake frame shows; `None` for a native one.
+    #[cfg(feature = "fake")]
+    pub fn fake_picture(&self) -> Option<u64> {
+        match self {
+            GpuFrame::Fake { picture, .. } => Some(*picture),
             _ => None,
         }
     }

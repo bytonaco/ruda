@@ -5,6 +5,7 @@
 #![allow(non_upper_case_globals, non_snake_case)]
 
 use crate::avcc::{ParameterSets, keyframe_payload, split_payload};
+use crate::settings::{Recorder, announce};
 use crate::{Decoder, EncodeConfig, EncodedFrame, Encoder, Error, GpuFrame, Kind, hevc};
 use ruda_capture::macos::cf::{self, CFDictionaryRef, CFStringRef, CFTypeRef, OSStatus};
 use ruda_capture::macos::{Frame, PixelBuffer, guard};
@@ -172,6 +173,7 @@ unsafe extern "C" {
     static kVTCompressionPropertyKey_YCbCrMatrix: CFStringRef;
     static kVTEncodeFrameOptionKey_ForceKeyFrame: CFStringRef;
     static kVTCompressionPropertyKey_EnableLTR: CFStringRef;
+    static kVTCompressionPropertyKey_MaxAllowedFrameQP: CFStringRef;
     static kVTEncodeFrameOptionKey_AcknowledgedLTRTokens: CFStringRef;
     static kVTEncodeFrameOptionKey_ForceLTRRefresh: CFStringRef;
     static kVTSampleAttachmentKey_RequireLTRAcknowledgementToken: CFStringRef;
@@ -241,6 +243,7 @@ pub fn hardware_encode_available_for(kind: Kind) -> bool {
         fps: 30,
         bitrate_bps: 2_000_000,
         kind,
+        max_qp: None,
     };
     VtEncoder::with_kind(probe, kind).is_ok()
 }
@@ -571,6 +574,24 @@ impl VtEncoder {
             // with an IDR.
             enc.ltr =
                 VTSessionSetProperty(session, kVTCompressionPropertyKey_EnableLTR, cf::yes()) == 0;
+            let cap = config
+                .max_qp
+                .map_or_else(String::new, |q| format!(", max QP {q}"));
+            let mut rec = Recorder::new(format!("VideoToolbox ({kind:?}{cap})"));
+            rec.set("long-term references", enc.ltr);
+            // The cap is optional: a session that refuses it keeps working
+            // without, and the refusal is logged.
+            if let Some(qp) = config.max_qp {
+                let value = cf::num_i32(i32::from(qp));
+                let st = VTSessionSetProperty(
+                    session,
+                    kVTCompressionPropertyKey_MaxAllowedFrameQP,
+                    value,
+                );
+                cf::release(&[value]);
+                rec.set("max QP", st == 0);
+            }
+            announce(rec.finish());
             VTCompressionSessionPrepareToEncodeFrames(session);
             Ok(enc)
         }

@@ -38,7 +38,7 @@ pub use engine::{
 };
 #[cfg(feature = "fake")]
 pub use engine::{FakeBackend, FlakyDecoder, ScriptedBackend};
-pub use kept::{IDLE_REPEAT, KeptFrame, Repeat};
+pub use kept::{IDLE_REPEAT, KeptFrame, REFINE_LIMIT, Repeat, TINY_FRAME, TINY_RUN};
 pub use keyframe::{KEYFRAME_MERGE, KeyframeGate};
 pub use layers::{
     LayerSelector, PAUSE_AFTER, PAUSE_DELAY, PROBE_ON_TIME, PathSample, RECOVER_AFTER,
@@ -60,8 +60,8 @@ pub use recovery::{RECOVERY_ATTEMPTS, RECOVERY_WINDOW, RecoveryBudget};
 pub use ruda_capture::fake::FakeFaults;
 pub use ruda_capture::{GpuFrame, Source, SourceKind, SourceStatus};
 pub use settings::{
-    CodecChoice, FPS_CHOICES, MAX_BITRATE, MIN_BITRATE, ResolutionCap, ShareSettings,
-    audio_bitrate, clamp_bitrate,
+    CodecChoice, FPS_CHOICES, MAX_BITRATE, MIN_BITRATE, Platform, ResolutionCap, ShareSettings,
+    audio_bitrate, clamp_bitrate, max_qp_of, text_max_qp,
 };
 pub use share::{
     Clock, Factory, Notify, REPEAT_POLL, RESIZE_DEBOUNCE, Share, ShareHandle, ShareThreads,

@@ -14,7 +14,7 @@ How Rudá is tested. The rule: the sans-IO core and a deterministic simulation r
 | Fuzz | `crates/ruda-proto/fuzz` | One `cargo-fuzz` target per decoder against the receive limits. |
 | Protocol compatibility | `ruda-proto` golden vectors | See `docs/protocol.md`. |
 | Fakes | `fake` feature of `ruda-capture`, `ruda-codec`, `ruda-media`; `mem` feature of `ruda-transport` | Frames without pixels that carry id, timestamp, layer and keyframe flag; `MemTransport` with programmable loss, delay, bandwidth and direct/relayed path. |
-| Simulation | `ruda-sim` | N Peers in one thread on virtual time and a seeded RNG: admission, Owner leave and grace, pair drop and Rejoin, slow Viewer (floor, base layer, pause), keyframe merge, Source change, HEVC downgrade, still Share answered from the Kept Frame and kept live by idle repeats, and `tests/chaos.rs` (random drops, joins, loss). Asserts no frame waits longer than one frame interval and no queue grows. |
+| Simulation | `ruda-sim` | N Peers in one thread on virtual time and a seeded RNG: admission, Owner leave and grace, pair drop and Rejoin, slow Viewer (floor, base layer, pause), keyframe merge, Source change, HEVC downgrade, still Share answered from the Kept Frame, refined until its frames are tiny or a second passes, and kept live by idle repeats, and `tests/chaos.rs` (random drops, joins, loss). Asserts no frame waits longer than one frame interval and no queue grows. |
 | Real transport | `crates/ruda-transport/tests/iroh.rs` | Real iroh against its in-process test relay on loopback (no n0 network): handshake, ALPN, `Incompatible`, forced relay, relay-to-direct upgrade, oldest-first frames within a priority, superseded resets. |
 | UI | `crates/ruda` view-model tests | GPUI `TestAppContext`, no screenshots. |
 | NAT and link conditions | `crates/ruda-transport/patchbay` | Nightly, Linux only, see below. |
@@ -111,6 +111,7 @@ These columns come from the frames already on the wire, so they add no work to t
 ```sh
 cargo run --release -p ruda-bench -- --scenario text-pages                      # three presets, 2 s per page
 cargo run --release -p ruda-bench -- --scenario text-pages --preset light --still 4
+cargo run --release -p ruda-bench -- --scenario text-pages --max-qp 40      # `off`, or a QP of 1 to 51, instead of the preset's own
 ```
 
 It runs the real hardware encoder and decoder at 1920x1080 and the preset's frame rate and bitrate, on generated pictures: a page of pseudo text (A) for `--still` seconds (default 2), then a different page (B) for as long. It captures nothing, so it needs no Screen Recording permission and no motion on screen, and it has no latency budget: nothing in it is timed, and the exit code is `0` unless the encoder or decoder fails (`1`) or is missing (`3`). Pages come from a fixed seed, so a run repeats up to the encoder's own variation.
@@ -127,6 +128,27 @@ light     29.7      133.0      24.9        26.6        30.2                36   
 - `dropped`: page B frames the encoder skipped.
 
 PSNR is luma only, between the generated page and the decoded picture read back from the GPU. The read-back runs between frames and is not timed. Windows reads the picture back as BGRA and converts it to luma, so its figures can differ from macOS by a fraction of a dB. The text is synthetic: compare runs of the same build and machine, and do not read the numbers as a real-screen figure.
+
+After the table it prints one line per encoder opened, naming the settings the driver refused (`Video encoder ... refused: nothing`), so a max QP the driver refused is not read as one that did nothing.
+
+### Maximum QP
+
+A maximum QP on Smooth and Balanced (`ruda_media::text_max_qp`, one knob per platform, starting from 40) is meant to make a page of text readable on the first frame after a scene change. Light never has one. An encoder that refuses it keeps working without it and the refusal is in the log line above (`max QP`). It ships only on a platform where `text-pages` supports it: no frame drops after the change, latency inside the budgets below, and a gain.
+
+Recorded results, `ruda-bench --scenario text-pages`, 1920x1080, 2 s per page, hardware encoder, three runs each (identical to the figure shown):
+
+| Platform | Preset | Max QP | first KB | first dB | settled dB | dropped |
+|---|---|---|---|---|---|---|
+| macOS (M4, VideoToolbox) | Smooth | off | 320.9 | 49.6 | 50.1 | 0 |
+| macOS | Smooth | 40 | 320.2 | 49.6 | 50.1 | 0 |
+| macOS | Balanced | off | 317.1 | 50.1 | 50.5 | 0 |
+| macOS | Balanced | 40 | 321.2 | 49.9 | 50.3 | 0 |
+| macOS | Balanced | 32 | 317.4 | 50.1 | 50.5 | 0 |
+| macOS | Light (never capped) | off | 133.0 | 24.9 | 30.2 | 29 |
+| macOS | Light (for reference) | 40 | 193.7 | 30.3 | 32.9 | 44 |
+
+- macOS: **off**. VideoToolbox accepts the setting, but on this scenario the uncapped first frame is already as sharp (49.6 dB) and as large (about 320 KB) as the capped one, so the cap gains nothing here. The 24 to 35 dB gain in the earlier probe came from a denser page than this generated one; the generated page is not that page. A 320 KB frame is also about 0.5 s on a 5 Mbps link, past the 250 ms `SEND_DEADLINE`. IDRs now get a deadline sized for them (see `tests/large_idr.rs` below), so in `ruda-sim` such a first IDR arrives once with no loop, but the Viewer still sends one answered `Stall` request before it lands; `a_capped_first_idr_on_a_link_at_the_preset_bitrate_arrives_once` asserts no request at all and stays ignored for that (its uncapped twin passes). The live latency run was not repeated, as nothing changed in the live path with the cap off. Turn it on by setting `MACOS_MAX_QP` in `crates/ruda-media/src/settings.rs`, once a denser page shows a gain and the deadline is handled.
+- Windows: **off**, not measured, no Windows GPU in this run. `CODECAPI_AVEncVideoMaxQP` is wired in `MfEncoder` (set before encoding, refusal logged) but untested. To measure: run the table above on an NVIDIA/AMD/Intel GPU with `--max-qp off` and `--max-qp 40`, record it here, then set `WINDOWS_MAX_QP`.
 
 ### Budgets
 
