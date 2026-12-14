@@ -63,6 +63,8 @@ pub struct Report {
     pub snapshot: Snapshot,
     /// Latest glass-to-glass per watched Share, by the Sharer's name.
     pub glass_to_glass: Vec<(String, Duration)>,
+    /// One line per video encoder opened: its name and refused settings.
+    pub encoders: Vec<String>,
     pub log_level: String,
     pub log_dir: Option<String>,
     /// The end of the newest log file.
@@ -124,6 +126,10 @@ impl Report {
         }
         for (name, d) in &self.glass_to_glass {
             out.push_str(&format!("  {name}: {} ms\n", d.as_millis()));
+        }
+        for line in &self.encoders {
+            out.push_str(line);
+            out.push('\n');
         }
         out.push_str(&format!("Log level: {}\n", self.log_level));
         if let Some(dir) = &self.log_dir {
