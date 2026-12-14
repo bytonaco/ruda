@@ -12,6 +12,19 @@ use std::time::Duration;
 /// change.
 pub const IDLE_REPEAT: Duration = Duration::from_millis(500);
 
+/// How long after a change a still picture is refined at most: the time
+/// since the last captured frame, or the last IDR.
+pub const REFINE_LIMIT: Duration = Duration::from_secs(1);
+
+/// An encoded frame of at most this many bytes is tiny: encoding the
+/// picture again changes next to nothing. Repeats of a converged picture
+/// were 84 to 150 bytes on VideoToolbox at 1080p.
+pub const TINY_FRAME: usize = 512;
+
+/// Refinement ends early after this many tiny repeats in a row, so a
+/// tiny frame on one temporal layer alone does not end it.
+pub const TINY_RUN: u32 = 3;
+
 /// Why the kept frame is encoded again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Repeat {
@@ -23,6 +36,10 @@ pub enum Repeat {
     /// The encoder dropped the last frame it was given and nothing newer
     /// has come: the Viewers would stay a change behind a still screen.
     Dropped,
+    /// The screen settled: the kept frame is encoded again at the frame
+    /// rate so the encoder sharpens it, until its frames are tiny or
+    /// [`REFINE_LIMIT`] passes.
+    Refine,
     /// The screen is still: nothing is owed, but the Viewers' stall watch
     /// needs a frame (see [`IDLE_REPEAT`]).
     Idle,
@@ -50,6 +67,20 @@ pub struct KeptFrame {
     /// When the encoder last put out a base-layer frame: a Viewer on the
     /// base layer only sees nothing else.
     last_base: Option<Duration>,
+    /// The kept frame is being refined.
+    refine: Option<Refining>,
+    /// The frame last given to the encoder was a repeat.
+    repeated: bool,
+}
+
+/// A refinement under way.
+#[derive(Debug, Clone, Copy)]
+struct Refining {
+    /// The last captured frame or IDR: when the picture became worth
+    /// refining.
+    since: Duration,
+    /// Tiny repeats in a row.
+    tiny: u32,
 }
 
 impl KeptFrame {
@@ -69,6 +100,11 @@ impl KeptFrame {
         frame.set_frame_id(id);
         self.last_id = Some(id);
         self.frame = Some(frame.clone());
+        self.refine = Some(Refining {
+            since: now,
+            tiny: 0,
+        });
+        self.repeated = false;
         frame
     }
 
@@ -81,6 +117,7 @@ impl KeptFrame {
         frame.set_capture_ts_us(now.as_micros() as u64);
         self.last_id = Some(id);
         self.last_at = Some(now);
+        self.repeated = true;
         Some(frame)
     }
 
@@ -88,6 +125,7 @@ impl KeptFrame {
     /// encoder could not take it (Change Source, resize, device loss, end).
     pub fn clear(&mut self) {
         self.frame = None;
+        self.refine = None;
         self.dropped = 0;
     }
 
@@ -115,6 +153,45 @@ impl KeptFrame {
     /// repeated.
     pub fn base_encoded(&mut self, now: Duration) {
         self.last_base = Some(now);
+    }
+
+    /// The encoder put out a frame of `bytes` at `now`. An IDR makes the
+    /// picture worth refining again; a run of [`TINY_RUN`] tiny repeats
+    /// ends refinement.
+    pub fn encoded(&mut self, now: Duration, keyframe: bool, bytes: usize) {
+        if keyframe {
+            self.refine = Some(Refining {
+                since: now,
+                tiny: 0,
+            });
+            return;
+        }
+        let Some(refine) = &mut self.refine else {
+            return;
+        };
+        if !self.repeated {
+            return;
+        }
+        if bytes <= TINY_FRAME {
+            refine.tiny += 1;
+            if refine.tiny >= TINY_RUN {
+                self.refine = None;
+            }
+        } else {
+            refine.tiny = 0;
+        }
+    }
+
+    /// Whether the kept frame is due again at `now` to sharpen it: it
+    /// changed or was sent as an IDR less than [`REFINE_LIMIT`] ago, its
+    /// repeats are not tiny yet, and the encoder took the last frame it
+    /// was given (a dropped one is [`redo_due`](Self::redo_due) instead).
+    pub fn refine_due(&self, now: Duration) -> bool {
+        self.is_kept()
+            && self.dropped == 0
+            && self
+                .refine
+                .is_some_and(|r| now.saturating_sub(r.since) < REFINE_LIMIT)
     }
 
     /// Whether the kept frame is due again at `now` only to show it is

@@ -38,7 +38,7 @@ pub use engine::{
 };
 #[cfg(feature = "fake")]
 pub use engine::{FakeBackend, FlakyDecoder, ScriptedBackend};
-pub use kept::{IDLE_REPEAT, KeptFrame, Repeat};
+pub use kept::{IDLE_REPEAT, KeptFrame, REFINE_LIMIT, Repeat, TINY_FRAME, TINY_RUN};
 pub use keyframe::{KEYFRAME_MERGE, KeyframeGate};
 pub use layers::{
     LayerSelector, PAUSE_AFTER, PAUSE_DELAY, PROBE_ON_TIME, PathSample, RECOVER_AFTER,
