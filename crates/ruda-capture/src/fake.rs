@@ -97,6 +97,8 @@ pub struct FakeCapture {
     status: SourceStatus,
     faults: FakeFaults,
     device: u64,
+    /// The screen does not change: capture delivers nothing.
+    still: bool,
 }
 
 impl FakeCapture {
@@ -114,7 +116,14 @@ impl FakeCapture {
             size: (2560, 1440),
             native: (2560, 1440),
             status: SourceStatus::Live,
+            still: false,
         }
+    }
+
+    /// Scripts the screen going still, or moving again: a still screen
+    /// delivers no frames, as ScreenCaptureKit and WGC do.
+    pub fn set_still(&mut self, still: bool) {
+        self.still = still;
     }
 
     /// Scripts the Source: closed, minimised or live again. A closed
@@ -171,6 +180,10 @@ impl Capture for FakeCapture {
             return Err(Error::DeviceLost("fake device lost".into()));
         }
         if now < self.next_due {
+            return Ok(None);
+        }
+        if self.still {
+            // Frames stay due: moving again delivers one at once.
             return Ok(None);
         }
         let missed = ((now - self.next_due).as_nanos() / self.interval.as_nanos()) as u32;

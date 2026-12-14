@@ -47,8 +47,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::{BOOL, Interface};
 
 /// Frames the capture may hold at once: one being converted, one waiting
-/// to encode, one being encoded, and slack.
-const POOL: usize = 6;
+/// to encode, one being encoded, the one the Share keeps for repeats, and
+/// slack.
+const POOL: usize = 7;
 /// How often a running capture re-checks that every Rudá window is
 /// excluded, so windows opened mid-Share stay out too.
 const SWEEP: Duration = Duration::from_secs(1);
