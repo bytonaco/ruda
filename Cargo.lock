@@ -7418,6 +7418,7 @@ name = "ruda-bench"
 version = "1.0.0"
 dependencies = [
  "ruda-capture",
+ "ruda-codec",
  "ruda-media",
  "ruda-proto",
 ]

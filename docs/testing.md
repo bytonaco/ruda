@@ -19,7 +19,7 @@ How Rudá is tested. The rule: the sans-IO core and a deterministic simulation r
 | UI | `crates/ruda` view-model tests | GPUI `TestAppContext`, no screenshots. |
 | NAT and link conditions | `crates/ruda-transport/patchbay` | Nightly, Linux only, see below. |
 | Hardware (`hw`) | `crates/*/tests/hw*.rs` | Real ScreenCaptureKit, WGC, VideoToolbox and Media Foundation. |
-| Latency | `crates/ruda-bench` | Per-preset p50/p95 against recorded budgets. By hand before a release. |
+| Latency and encoder output | `crates/ruda-bench` | Per-preset p50/p95 against recorded budgets, plus frame size, drops, bitrate and a scene-change quality scenario. By hand before a release. |
 
 ## CI jobs
 
@@ -89,6 +89,44 @@ cargo run --release -p ruda-bench -- --preset balanced --duration 30
 Keep something moving on the main Display (a video or a clock) while it runs: capture only delivers frames when the screen changes. It needs Screen Recording permission on macOS.
 
 Exit codes: `0` within budget, `1` over budget or too few frames, `2` usage, `3` skipped (no permission or hardware). A skip is not a pass.
+
+### Encoder output
+
+Under the latency table, each run prints what the encoder produced after the warm-up, per preset:
+
+```text
+preset      sent   size p50   size p95   size max  dropped  kbit/s avg  quality dB   (sizes in KB)
+balanced     118       0.6       40.6       47.4        0        1444         -
+```
+
+- `sent`, `size p50/p95/max`: the wire frames (header included) the Sharer handed on, nearest-rank percentiles. A frame the send slot replaced before it was sent is not counted.
+- `dropped`: frames the encoder skipped (`ShareHandle::dropped_frames`).
+- `kbit/s avg`: bytes sent over the measured duration.
+- `quality dB`: `-`. A live screen has no reference picture, and neither VideoToolbox nor Media Foundation reports a QP through Rudá's encoder wrapper. A figure a platform cannot give is `-`, never `0`. Use the scenario below for quality.
+
+These columns come from the frames already on the wire, so they add no work to the timed loop and the latency numbers, budgets and exit codes are the same as before. They never affect the exit code.
+
+### Scene-change scenario (`--scenario text-pages`)
+
+```sh
+cargo run --release -p ruda-bench -- --scenario text-pages                      # three presets, 2 s per page
+cargo run --release -p ruda-bench -- --scenario text-pages --preset light --still 4
+```
+
+It runs the real hardware encoder and decoder at 1920x1080 and the preset's frame rate and bitrate, on generated pictures: a page of pseudo text (A) for `--still` seconds (default 2), then a different page (B) for as long. It captures nothing, so it needs no Screen Recording permission and no motion on screen, and it has no latency budget: nothing in it is timed, and the exit code is `0` unless the encoder or decoder fails (`1`) or is missing (`3`). Pages come from a fixed seed, so a run repeats up to the encoder's own variation.
+
+```text
+preset    A dB   first KB  first dB  settled KB  settled dB  frames to settle  dropped
+light     29.7      133.0      24.9        26.6        30.2                36       29
+```
+
+- `A dB`: luma PSNR of page A's last picture.
+- `first KB`, `first dB`: size and PSNR of the first page B picture the encoder did not drop.
+- `settled KB`, `settled dB`: the same for page B's last picture.
+- `frames to settle`: frames of page B until a picture came within 0.5 dB of the settled PSNR.
+- `dropped`: page B frames the encoder skipped.
+
+PSNR is luma only, between the generated page and the decoded picture read back from the GPU. The read-back runs between frames and is not timed. Windows reads the picture back as BGRA and converts it to luma, so its figures can differ from macOS by a fraction of a dB. The text is synthetic: compare runs of the same build and machine, and do not read the numbers as a real-screen figure.
 
 ### Budgets
 

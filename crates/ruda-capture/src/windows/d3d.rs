@@ -166,8 +166,21 @@ impl Device {
 
     /// An NV12 texture filled with one grey level, e.g. for codec tests.
     pub fn grey(&self, (w, h): (u32, u32), luma: u8) -> Result<Texture, Error> {
+        self.nv12_from_luma((w, h), &vec![luma; w as usize * h as usize])
+    }
+
+    /// An NV12 texture whose picture is `luma` (`w * h` bytes, rows
+    /// packed) with neutral chroma: a grey scale image, e.g. a generated
+    /// page for the bench.
+    pub fn nv12_from_luma(&self, (w, h): (u32, u32), luma: &[u8]) -> Result<Texture, Error> {
         let pitch = w as usize;
-        let mut pixels = vec![luma; pitch * h as usize];
+        if luma.len() != pitch * h as usize {
+            return Err(Error::Backend(format!(
+                "{} luma bytes for a {w}x{h} picture",
+                luma.len()
+            )));
+        }
+        let mut pixels = luma.to_vec();
         pixels.resize(pitch * h as usize * 3 / 2, 128);
         let desc = D3D11_TEXTURE2D_DESC {
             Width: w,
@@ -349,6 +362,16 @@ impl fmt::Debug for CpuImage {
 }
 
 impl CpuImage {
+    /// The luma (BT.601) of every pixel, `width * height` packed bytes.
+    pub fn luma(&self) -> Vec<u8> {
+        let (px, _) = self.bgra.as_chunks::<4>();
+        px.iter()
+            .map(|p| {
+                ((u64::from(p[0]) * 29 + u64::from(p[1]) * 150 + u64::from(p[2]) * 77) >> 8) as u8
+            })
+            .collect()
+    }
+
     /// Mean luma (BT.601), for tests.
     pub fn mean_luma(&self) -> u8 {
         let (px, _) = self.bgra.as_chunks::<4>();
