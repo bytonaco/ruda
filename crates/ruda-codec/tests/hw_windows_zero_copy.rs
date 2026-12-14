@@ -16,6 +16,7 @@ const CONFIG: EncodeConfig = EncodeConfig {
     fps: 30,
     bitrate_bps: 5_000_000,
     kind: Kind::H264,
+    max_qp: None,
 };
 
 /// Stands in for GPUI's device: a separate device on the same adapter.

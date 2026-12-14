@@ -13,3 +13,6 @@ ruda-proto.workspace = true
 ruda-room.workspace = true
 ruda-media = { workspace = true, features = ["fake"] }
 ruda-transport = { workspace = true, features = ["mem"] }
+
+[dev-dependencies]
+ruda-codec = { workspace = true, features = ["fake"] }
