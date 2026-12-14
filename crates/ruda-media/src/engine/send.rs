@@ -1,4 +1,68 @@
 use super::*;
+use crate::KEYFRAME_MERGE;
+use crate::queue::FrameKind;
+
+/// The newest IDR or LTR-P frame sent to one Viewer. Until the Viewer
+/// reports it, a loss or stall of that Viewer is answered by it; a loss
+/// of a base frame sent after it is not.
+#[derive(Debug)]
+pub(super) struct InFlightRecovery {
+    frame_id: u64,
+    /// When its deadline passes.
+    until: Duration,
+    /// The Viewer reported it, or a frame after it.
+    arrived: bool,
+    /// Base deltas sent after it that the Viewer has not reported.
+    base_after: Vec<u64>,
+    /// Newest frame the Viewer reported since it was sent.
+    newest: Option<u64>,
+    /// When the Viewer asked for an IDR for `Loss` while it was on its
+    /// way. The request may have crossed the Feedback that reports it:
+    /// it is answered if a base delta sent after it turns out lost.
+    loss_asked: Option<Duration>,
+}
+
+impl InFlightRecovery {
+    fn new(frame_id: u64, until: Duration) -> Self {
+        Self {
+            frame_id,
+            until,
+            arrived: false,
+            base_after: Vec::new(),
+            newest: None,
+            loss_asked: None,
+        }
+    }
+
+    /// On its way: sent, not reported and not past its deadline.
+    fn on_its_way(&self, now: Duration) -> bool {
+        !self.arrived && now < self.until
+    }
+
+    /// A base delta sent after it never arrived while a newer frame did:
+    /// it cannot repair that loss.
+    fn lost_after(&self) -> bool {
+        self.newest
+            .is_some_and(|newest| self.base_after.iter().any(|b| *b < newest))
+    }
+
+    /// Takes the frames a Feedback reports, probes aside.
+    fn reported(&mut self, frames: impl Iterator<Item = u64>) {
+        for id in frames {
+            if id >= self.frame_id {
+                self.arrived = true;
+                self.base_after.retain(|b| *b != id);
+                self.newest = self.newest.max(Some(id));
+            }
+        }
+    }
+
+    /// Whether it still has a say in that Viewer's requests.
+    fn live(&self, now: Duration) -> bool {
+        self.on_its_way(now)
+            || (self.arrived && self.loss_asked.is_some_and(|at| now < at + KEYFRAME_MERGE))
+    }
+}
 
 impl<B: Backend> MediaEngine<B> {
     pub fn add_viewer(&mut self, share_id: ShareId, viewer: EndpointId) {
@@ -61,9 +125,11 @@ impl<B: Backend> MediaEngine<B> {
         Ok(())
     }
 
-    /// `viewer` asks for an IDR of the local Share. A loss or stall while
-    /// an IDR or LTR-P frame is still on its way to it asks for nothing
-    /// new: that frame answers it.
+    /// `viewer` asks for an IDR of the local Share. A stall while an IDR
+    /// or LTR-P frame is still on its way to it asks for nothing new: that
+    /// frame answers it. So does a loss, unless a base delta sent after
+    /// that frame turns out lost: the request may have been sent after
+    /// the frame arrived, before the Feedback that says so.
     pub fn keyframe_request(
         &mut self,
         share_id: ShareId,
@@ -71,33 +137,49 @@ impl<B: Backend> MediaEngine<B> {
         reason: KeyframeReason,
         now: Duration,
     ) {
-        let answered = matches!(reason, KeyframeReason::Loss | KeyframeReason::Stall)
-            && self.recovering(viewer, now);
-        if let Some(handle) = self.own(share_id)
-            && !answered
+        if self.own(share_id).is_none() {
+            return;
+        }
+        if let Some(r) = self
+            .recovering
+            .get_mut(&viewer)
+            .filter(|r| r.on_its_way(now))
         {
+            match reason {
+                KeyframeReason::Stall => return,
+                KeyframeReason::Loss if !r.lost_after() => {
+                    r.loss_asked = Some(now);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if let Some(handle) = self.own(share_id) {
             handle.request_keyframe();
         }
     }
 
     /// `viewer` lost a base frame of the local Share and asks for an
     /// LTR-P frame; an IDR if the encoder has no LTR frame every Viewer
-    /// receiving video acked. Nothing new while an IDR or LTR-P frame is
+    /// receiving video acked. Nothing new while an IDR or LTR-P frame
+    /// newer than `last_good_frame_id`, the newest frame it decoded, is
     /// still on its way to it.
-    pub fn ltr_recovery(&mut self, share_id: ShareId, viewer: EndpointId, now: Duration) {
+    pub fn ltr_recovery(
+        &mut self,
+        share_id: ShareId,
+        viewer: EndpointId,
+        last_good_frame_id: u64,
+        now: Duration,
+    ) {
+        let answered = self
+            .recovering
+            .get(&viewer)
+            .is_some_and(|r| r.on_its_way(now) && last_good_frame_id < r.frame_id);
         if let Some(handle) = self.own(share_id)
-            && !self.recovering(viewer, now)
+            && !answered
         {
             handle.ltr_recovery();
         }
-    }
-
-    /// Whether an IDR or LTR-P frame is on its way to `viewer`: sent, not
-    /// acknowledged and not past its deadline.
-    fn recovering(&self, viewer: EndpointId, now: Duration) -> bool {
-        self.recovering
-            .get(&viewer)
-            .is_some_and(|(_, until)| now < *until)
     }
 
     /// `viewer` decoded the local Share's LTR frame `frame_id`.
@@ -195,10 +277,15 @@ impl<B: Backend> MediaEngine<B> {
                 }
             }
         }
+        self.recovering.retain(|_, r| r.live(now));
         for (viewer, o) in &out {
             if o.kind.is_recovery() {
                 self.recovering
-                    .insert(*viewer, (o.frame_id, now + o.deadline));
+                    .insert(*viewer, InFlightRecovery::new(o.frame_id, now + o.deadline));
+            } else if o.kind == FrameKind::Base
+                && let Some(r) = self.recovering.get_mut(viewer)
+            {
+                r.base_after.push(o.frame_id);
             }
         }
         out
@@ -229,14 +316,24 @@ impl<B: Backend> MediaEngine<B> {
         if fb.generation != handle.state().generation {
             return;
         }
-        // The Viewer has the IDR or LTR-P frame, or one after it. Probes
-        // are numbered apart and say nothing of it.
-        if self.recovering.get(&from).is_some_and(|(id, _)| {
-            fb.frames
-                .iter()
-                .any(|f| f.frame_id >= *id && f.frame_id < probe_frame_id(0))
-        }) {
-            self.recovering.remove(&from);
+        // Whether the Viewer has the IDR or LTR-P frame, and lost a base
+        // delta after it. Probes are numbered apart and say nothing of it.
+        if let Some(r) = self.recovering.get_mut(&from) {
+            r.reported(
+                fb.frames
+                    .iter()
+                    .map(|f| f.frame_id)
+                    .filter(|id| *id < probe_frame_id(0)),
+            );
+            if r.arrived {
+                let lost = r.loss_asked.is_some() && r.lost_after();
+                if lost || r.loss_asked.is_none() {
+                    self.recovering.remove(&from);
+                }
+                if lost {
+                    handle.request_keyframe();
+                }
+            }
         }
         if let Some(rate) = &mut self.rate {
             rate.on_feedback(from, now, &fb);

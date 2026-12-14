@@ -1359,7 +1359,11 @@ fn apply_media(peer: &mut Peer, cmd: MediaCommand, now: Duration) {
             reason,
         } => media.keyframe_request(share_id, viewer, reason, now),
         MediaCommand::Stalled { share_id } => media.stalled(share_id, now),
-        MediaCommand::LtrRecovery { share_id, viewer } => media.ltr_recovery(share_id, viewer, now),
+        MediaCommand::LtrRecovery {
+            share_id,
+            viewer,
+            last_good_frame_id,
+        } => media.ltr_recovery(share_id, viewer, last_good_frame_id, now),
         MediaCommand::LtrAck {
             share_id,
             viewer,

@@ -159,8 +159,14 @@ no enhancement frames at all. A path change asks for nothing.
   decoded frame dims its tile with "Reconnecting…".
 - While an IDR or LTR-P frame is in flight to a Viewer (sent, not yet
   acknowledged in `Feedback` and not past its deadline), the Sharer answers
-  that Viewer's `LtrRecovery` and `KeyframeRequest { reason: Loss | Stall }`
-  with nothing new: the frame on its way recovers it.
+  that Viewer's `KeyframeRequest { reason: Stall }`, and its `LtrRecovery`
+  whose `last_good_frame_id` is older than that frame, with nothing new:
+  the frame on its way recovers it. A `KeyframeRequest { reason: Loss }`
+  can cross the `Feedback` that reports the frame arrived, so the Sharer
+  holds it: if a later `Feedback` shows a base frame sent after that frame
+  missing while a newer frame arrived, the frame cannot repair it and the
+  Sharer sends an IDR. Otherwise the request is dropped 500 ms after it
+  came, or when the frame misses its deadline.
 - A still screen is not a stall. While capture has nothing new, a Sharer
   with a live, watched Share encodes its last captured frame again so that
   a base-layer frame goes out at least every 500 ms (a repeat that lands

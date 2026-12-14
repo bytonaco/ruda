@@ -46,6 +46,8 @@ pub enum MediaCommand {
     LtrRecovery {
         share_id: ShareId,
         viewer: EndpointId,
+        /// The newest frame the Viewer decoded.
+        last_good_frame_id: u64,
     },
     /// `viewer` decoded the local Share's LTR frame `frame_id`.
     LtrAck {
@@ -532,12 +534,14 @@ impl Shares {
                     reason,
                 });
             }
-            ControlMessage::LtrRecovery { share_id, .. }
-                if self.my_share(share_id).is_some() && self.viewers().contains(&from) =>
-            {
+            ControlMessage::LtrRecovery {
+                share_id,
+                last_good_frame_id,
+            } if self.my_share(share_id).is_some() && self.viewers().contains(&from) => {
                 self.media(MediaCommand::LtrRecovery {
                     share_id,
                     viewer: from,
+                    last_good_frame_id,
                 });
             }
             ControlMessage::LtrAck { share_id, frame_id }
