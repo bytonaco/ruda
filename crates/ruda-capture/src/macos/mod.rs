@@ -78,30 +78,55 @@ impl PixelBuffer {
     /// A blank IOSurface-backed `420f` buffer filled with one grey level,
     /// e.g. for codec tests.
     pub fn grey(width: u32, height: u32, luma: u8) -> Result<Self, Error> {
+        Self::from_luma(width, height, &vec![luma; width as usize * height as usize])
+    }
+
+    /// An IOSurface-backed `420f` buffer whose picture is `luma`
+    /// (`width * height` bytes, rows packed) with neutral chroma: a grey
+    /// scale image, e.g. a generated page for the bench.
+    pub fn from_luma(width: u32, height: u32, luma: &[u8]) -> Result<Self, Error> {
+        let (w, h) = (width as usize, height as usize);
+        if luma.len() != w * h {
+            return Err(Error::Backend(format!(
+                "{} luma bytes for a {width}x{height} picture",
+                luma.len()
+            )));
+        }
         let attrs = cf::surface_attributes();
         let mut out = std::ptr::null_mut();
         // SAFETY: `attrs` is a valid dictionary; `out` receives a +1 buffer.
         let status = unsafe {
-            cf::CVPixelBufferCreate(
-                cf::kCFAllocatorDefault,
-                width as usize,
-                height as usize,
-                PIXEL_420F,
-                attrs,
-                &mut out,
-            )
+            cf::CVPixelBufferCreate(cf::kCFAllocatorDefault, w, h, PIXEL_420F, attrs, &mut out)
         };
         cf::release(&[attrs]);
         // SAFETY: on success `out` is a buffer we own.
         let pb = unsafe { Self::from_owned(out) }
             .filter(|_| status == 0)
             .ok_or_else(|| Error::Backend(format!("CVPixelBufferCreate failed: {status}")))?;
-        pb.with_planes(|planes| {
-            for (plane, value) in planes.into_iter().zip([luma, 128]) {
-                plane.fill(value);
+        pb.with_rows(|plane, row, bytes| {
+            for (y, dst) in bytes.chunks_exact_mut(row).enumerate() {
+                if plane == 0 {
+                    dst[..w].copy_from_slice(&luma[y * w..(y + 1) * w]);
+                } else {
+                    dst.fill(128);
+                }
             }
         })?;
         Ok(pb)
+    }
+
+    /// The luma plane as `width * height` packed bytes.
+    pub fn luma(&self) -> Result<Vec<u8>, Error> {
+        let (w, h) = self.size();
+        let mut out = Vec::with_capacity(w as usize * h as usize);
+        self.with_rows(|plane, row, plane_bytes| {
+            if plane == 0 {
+                for line in plane_bytes.chunks_exact(row).take(h as usize) {
+                    out.extend_from_slice(&line[..w as usize]);
+                }
+            }
+        })?;
+        Ok(out)
     }
 
     /// Mean of the luma plane, for tests.
@@ -114,6 +139,23 @@ impl PixelBuffer {
 
     /// Runs `f` over the locked luma and chroma planes.
     fn with_planes<T>(&self, f: impl FnOnce(Vec<&mut [u8]>) -> T) -> Result<T, Error> {
+        self.with_planes_stride(|planes| f(planes.into_iter().map(|(_, bytes)| bytes).collect()))
+    }
+
+    /// Runs `f` over each locked plane: its index, its row length in bytes
+    /// (stride) and its bytes.
+    fn with_rows(&self, mut f: impl FnMut(usize, usize, &mut [u8])) -> Result<(), Error> {
+        self.with_planes_stride(|planes| {
+            for (i, (stride, bytes)) in planes.into_iter().enumerate() {
+                f(i, stride, bytes);
+            }
+        })
+    }
+
+    fn with_planes_stride<T>(
+        &self,
+        f: impl FnOnce(Vec<(usize, &mut [u8])>) -> T,
+    ) -> Result<T, Error> {
         let pb = self.as_ptr();
         // SAFETY: `pb` is valid; it is locked for the duration of `f`.
         unsafe {
@@ -123,9 +165,9 @@ impl PixelBuffer {
             let planes = (0..2)
                 .map(|i| {
                     let base = cf::CVPixelBufferGetBaseAddressOfPlane(pb, i);
-                    let len = cf::CVPixelBufferGetBytesPerRowOfPlane(pb, i)
-                        * cf::CVPixelBufferGetHeightOfPlane(pb, i);
-                    std::slice::from_raw_parts_mut(base, len)
+                    let stride = cf::CVPixelBufferGetBytesPerRowOfPlane(pb, i);
+                    let len = stride * cf::CVPixelBufferGetHeightOfPlane(pb, i);
+                    (stride, std::slice::from_raw_parts_mut(base, len))
                 })
                 .collect();
             let out = f(planes);
@@ -368,7 +410,11 @@ impl ScreenCapture {
                 flags: CMTimeFlags(1),
                 epoch: 0,
             });
-            cfg.setQueueDepth(4);
+            // Apple asks for surfaces back within minimumFrameInterval x
+            // (queueDepth - 1). The Share keeps its last frame for repeats,
+            // which holds one surface for as long as the screen is still:
+            // one more than the 4 the pipeline needs.
+            cfg.setQueueDepth(5);
             cfg.setShowsCursor(cursor);
             let stream = SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),

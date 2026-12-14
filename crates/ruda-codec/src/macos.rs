@@ -240,6 +240,7 @@ pub fn hardware_encode_available_for(kind: Kind) -> bool {
         height: 720,
         fps: 30,
         bitrate_bps: 2_000_000,
+        kind,
     };
     VtEncoder::with_kind(probe, kind).is_ok()
 }
@@ -692,7 +693,7 @@ impl Encoder for VtEncoder {
 
     /// A new session for the new size; its first frame is an IDR.
     fn reconfigure(&mut self, config: EncodeConfig) -> Result<(), Error> {
-        *self = VtEncoder::new(config)?;
+        *self = VtEncoder::with_kind(config, config.kind)?;
         Ok(())
     }
 

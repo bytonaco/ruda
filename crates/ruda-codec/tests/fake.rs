@@ -56,6 +56,7 @@ fn a_configured_encoder_sizes_frames_to_its_bitrate() {
         height: 720,
         fps: 30,
         bitrate_bps: 2_400_000,
+        kind: ruda_codec::Kind::H264,
     };
     let mut enc = FakeEncoder::new(config);
     let mut dec = FakeDecoder::default();
@@ -74,6 +75,7 @@ fn the_base_layer_carries_sixty_percent_of_the_bitrate() {
         height: 720,
         fps: 30,
         bitrate_bps: 2_400_000,
+        kind: ruda_codec::Kind::H264,
     };
     let mut enc = FakeEncoder::new(config);
     assert_eq!(enc.temporal_layers(), 2);
@@ -127,6 +129,27 @@ fn ltr_encoder_marks_base_frames_and_recovers_from_an_acked_one() {
 }
 
 #[test]
+fn a_decoder_refuses_an_ltr_p_frame_whose_ltr_frame_it_never_decoded() {
+    let mut enc = FakeEncoder::default().with_ltr();
+    let out: Vec<_> = (0..10)
+        .map(|i| enc.encode(frame(i), i == 0).unwrap())
+        .collect();
+    enc.ack_ltr(8);
+    assert!(enc.refresh_ltr());
+    let p = enc.encode(frame(10), false).unwrap();
+    let mut missed = FakeDecoder::default();
+    let mut whole = FakeDecoder::default();
+    for f in &out {
+        if f.frame_id != 8 {
+            missed.decode(&f.data).unwrap();
+        }
+        whole.decode(&f.data).unwrap();
+    }
+    assert!(missed.decode(&p.data).is_err());
+    assert!(whole.decode(&p.data).is_ok());
+}
+
+#[test]
 fn an_idr_forgets_acked_ltrs() {
     let mut enc = FakeEncoder::default().with_ltr();
     enc.encode(frame(0), true).unwrap();
@@ -143,6 +166,7 @@ fn a_decoder_refuses_the_other_codecs_bitstream() {
         height: 720,
         fps: 30,
         bitrate_bps: 1_000_000,
+        kind: Kind::Hevc,
     };
     let hevc = FakeEncoder::with_kind(config, Kind::Hevc)
         .encode(frame(1), true)

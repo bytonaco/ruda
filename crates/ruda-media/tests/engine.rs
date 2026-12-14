@@ -50,6 +50,8 @@ fn a_dropped_frame_does_not_end_the_share() {
     }
     // Frames 2 and 5 were dropped; the rest went on.
     assert_eq!(ids, [0, 1, 3, 4]);
+    // The bench reads the count to report what the encoder dropped.
+    assert_eq!(share.handle().dropped_frames(), 2);
 }
 
 #[test]

@@ -4,10 +4,16 @@
 //!
 //! ```text
 //! ruda-bench [--preset smooth|balanced|light|all] [--duration SECS] [--warmup SECS] [--no-check]
+//! ruda-bench --scenario text-pages [--preset ...] [--still SECS]
 //! ```
 //!
 //! Keep something moving on the main display while it runs (a video or a
 //! clock): capture only delivers frames when the screen changes.
+//!
+//! `--scenario text-pages` feeds generated pages of text to the encoder and
+//! decoder (page A still, then page B still) and reports the first frame
+//! after the change and the settled picture. It captures nothing, so it
+//! needs no Screen Recording permission and no motion on screen.
 //!
 //! Exit codes: 0 within budget, 1 over budget or too few frames, 2 usage,
 //! 3 skipped (no permission or hardware; a skip is not a pass).
@@ -22,7 +28,16 @@ struct Args {
     duration: Duration,
     warmup: Duration,
     check: bool,
+    scenario: Option<Scenario>,
+    still: Duration,
 }
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Scenario {
+    TextPages,
+}
+
+const USAGE: &str = "usage: ruda-bench [--preset smooth|balanced|light|all] [--duration SECS] [--warmup SECS] [--no-check]\n       ruda-bench --scenario text-pages [--preset ...] [--still SECS]";
 
 fn parse_args() -> Result<Args, String> {
     let mut args = Args {
@@ -30,6 +45,8 @@ fn parse_args() -> Result<Args, String> {
         duration: Duration::from_secs(20),
         warmup: Duration::from_secs(2),
         check: true,
+        scenario: None,
+        still: Duration::from_secs(2),
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -46,6 +63,13 @@ fn parse_args() -> Result<Args, String> {
             "--duration" => args.duration = secs(&value("--duration")?)?,
             "--warmup" => args.warmup = secs(&value("--warmup")?)?,
             "--no-check" => args.check = false,
+            "--scenario" => {
+                args.scenario = match value("--scenario")?.as_str() {
+                    "text-pages" => Some(Scenario::TextPages),
+                    other => return Err(format!("unknown scenario `{other}`")),
+                };
+            }
+            "--still" => args.still = secs(&value("--still")?)?,
             other => return Err(format!("unknown argument `{other}`")),
         }
     }
@@ -62,13 +86,95 @@ fn main() -> ExitCode {
     let args = match parse_args() {
         Ok(a) => a,
         Err(e) => {
-            eprintln!(
-                "ruda-bench: {e}\nusage: ruda-bench [--preset smooth|balanced|light|all] [--duration SECS] [--warmup SECS] [--no-check]"
-            );
+            eprintln!("ruda-bench: {e}\n{USAGE}");
             return ExitCode::from(2);
         }
     };
-    run(args)
+    match args.scenario {
+        Some(Scenario::TextPages) => text_pages(args),
+        None => run(args),
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn text_pages(_: Args) -> ExitCode {
+    eprintln!("ruda-bench: skipped: no hardware pipeline on this OS");
+    ExitCode::from(3)
+}
+
+/// Page A still, then page B still, per preset, through the real encoder
+/// and decoder. Pictures are generated, so no capture permission is needed;
+/// it has no latency budget and nothing is timed.
+#[cfg(any(target_os = "macos", target_os = "windows"))]
+fn text_pages(args: Args) -> ExitCode {
+    use ruda_bench::native::NativePipeline;
+    use ruda_bench::scenario::{self, Plan, text_page};
+    use ruda_bench::{preset_name, show};
+    use std::time::Instant;
+
+    const SIZE: (u32, u32) = (1920, 1080);
+    println!(
+        "text-pages {}x{}: page A still, then page B still ({} s each); dB is luma PSNR against the generated page",
+        SIZE.0,
+        SIZE.1,
+        args.still.as_secs()
+    );
+    println!(
+        "preset    A dB   first KB  first dB  settled KB  settled dB  frames to settle  dropped"
+    );
+    let (a, b) = (text_page(SIZE.0, SIZE.1, 1), text_page(SIZE.0, SIZE.1, 2));
+    let mut failed = false;
+    for preset in args.presets {
+        let mut pipeline = match NativePipeline::new(preset, SIZE) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("ruda-bench: skipped: {e}");
+                return ExitCode::from(3);
+            }
+        };
+        let fps = pipeline.fps();
+        let frames = (args.still.as_secs() as usize * fps as usize).max(1);
+        let plan = Plan {
+            still_a: frames,
+            still_b: frames,
+        };
+        // Keep the encoder's real-time rate: one frame per interval.
+        let start = Instant::now();
+        let pace = |n: usize| {
+            let at = Duration::from_secs_f64(n as f64 / f64::from(fps));
+            if let Some(wait) = at.checked_sub(start.elapsed()) {
+                std::thread::sleep(wait);
+            }
+        };
+        let name = preset_name(preset);
+        let records = match scenario::run(&mut pipeline, &a, &b, plan, pace) {
+            Ok(r) => r,
+            Err(e) => {
+                println!("{name:<9} failed: {e}");
+                failed = true;
+                continue;
+            }
+        };
+        let r = scenario::report(&records);
+        let kb = |s: Option<scenario::Shot>| s.map(|s| s.bytes as f64 / 1000.0);
+        let db = |s: Option<scenario::Shot>| s.and_then(|s| s.psnr_db);
+        println!(
+            "{name:<9} {:>5} {:>10} {:>9} {:>11} {:>11} {:>17} {:>8}",
+            show(db(r.before), 1),
+            show(kb(r.first), 1),
+            show(db(r.first), 1),
+            show(kb(r.settled), 1),
+            show(db(r.settled), 1),
+            r.frames_to_settle
+                .map_or_else(|| "-".to_string(), |n| n.to_string()),
+            r.dropped,
+        );
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -79,7 +185,9 @@ fn run(_: Args) -> ExitCode {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 fn run(args: Args) -> ExitCode {
-    use ruda_bench::{Os, budget, preset_name, summarize, violations};
+    use ruda_bench::{
+        Os, bitrate_bps, budget, preset_name, show, summarize, summarize_sizes, violations,
+    };
     use ruda_media::{GpuFrame, MediaEngine, NativeBackend};
     use ruda_proto::{EndpointId, ShareId};
     use std::sync::{Arc, mpsc};
@@ -103,6 +211,7 @@ fn run(args: Args) -> ExitCode {
     };
     let mut failed = false;
     println!("preset    frames   p50 ms   p95 ms   max ms  budget p50/p95  result");
+    let mut details = Vec::new();
     for preset in args.presets {
         let start = Instant::now();
         let clock = Arc::new(move || start.elapsed());
@@ -131,9 +240,23 @@ fn run(args: Args) -> ExitCode {
             return ExitCode::from(3);
         };
         let mut samples = Vec::new();
+        // Sizes of the frames sent after the warm-up, and the encoder's
+        // drops since then: read off the wire frames, outside the latency
+        // timing of each frame.
+        let mut sizes = Vec::new();
+        let mut sent_bytes = 0u64;
+        let handle = sharer.share();
+        let mut dropped_at_warmup = None;
         let end = args.warmup + args.duration;
         while start.elapsed() < end {
+            if dropped_at_warmup.is_none() && start.elapsed() >= args.warmup {
+                dropped_at_warmup = Some(handle.as_ref().map_or(0, |h| h.dropped_frames()));
+            }
             for (_, out) in sharer.outgoing(clock()) {
+                if start.elapsed() >= args.warmup {
+                    sizes.push(out.bytes.len());
+                    sent_bytes += out.bytes.len() as u64;
+                }
                 viewer.receive(clock(), &out.bytes);
             }
             if woke.recv_timeout(Duration::from_millis(1)).is_ok()
@@ -146,6 +269,10 @@ fn run(args: Args) -> ExitCode {
                 }
             }
         }
+        let dropped = handle.as_ref().map(|h| {
+            h.dropped_frames()
+                .saturating_sub(dropped_at_warmup.unwrap_or(0))
+        });
         sharer.stop_share(SHARE);
         let name = preset_name(preset);
         let (Some(stats), true) = (summarize(&samples), samples.len() >= MIN_FRAMES) else {
@@ -177,6 +304,23 @@ fn run(args: Args) -> ExitCode {
             }
         );
         failed |= args.check && !broken.is_empty();
+        let kb = |b: usize| Some(b as f64 / 1000.0);
+        let size = summarize_sizes(&sizes);
+        details.push(format!(
+            "{name:<9} {:>6} {:>9} {:>9} {:>9} {:>8} {:>10}  {:>8}",
+            sizes.len(),
+            show(size.and_then(|s| kb(s.p50_bytes)), 1),
+            show(size.and_then(|s| kb(s.p95_bytes)), 1),
+            show(size.and_then(|s| kb(s.max_bytes)), 1),
+            dropped.map_or_else(|| "-".to_string(), |d| d.to_string()),
+            show(
+                bitrate_bps(sent_bytes, args.duration).map(|b| b / 1000.0),
+                0
+            ),
+            // A live screen has no reference picture, and VideoToolbox and
+            // Media Foundation do not report a QP here: missing, not zero.
+            show(None, 1),
+        ));
         if viewer.decode_errors() > 0 {
             eprintln!(
                 "ruda-bench: {name}: {} decode errors",
@@ -184,6 +328,16 @@ fn run(args: Args) -> ExitCode {
             );
             failed = true;
         }
+    }
+    if !details.is_empty() {
+        println!();
+        println!(
+            "preset      sent   size p50   size p95   size max  dropped  kbit/s avg  quality dB   (sizes in KB)"
+        );
+        for line in &details {
+            println!("{line}");
+        }
+        println!("quality is `-` on a live screen; `--scenario text-pages` measures PSNR.");
     }
     if failed {
         ExitCode::FAILURE

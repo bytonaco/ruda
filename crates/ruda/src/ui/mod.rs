@@ -1197,6 +1197,10 @@ impl RudaApp {
         Report {
             snapshot: store.snapshot().clone(),
             glass_to_glass: store.glass_to_glass(),
+            encoders: ruda_codec::settings::opened()
+                .iter()
+                .map(|e| e.line())
+                .collect(),
             log_level: self.log_level.as_str().into(),
             log_dir: log_dir.as_ref().map(|d| d.display().to_string()),
             log_tail: log_dir

@@ -13,6 +13,7 @@ pub struct FakeFaults(Arc<Script>);
 #[derive(Debug, Default)]
 struct Script {
     encodes: AtomicU32,
+    reconfigures: AtomicU32,
     decodes: AtomicU32,
     device: AtomicU64,
     audio: AtomicBool,
@@ -27,6 +28,11 @@ impl FakeFaults {
     /// The next `n` encodes fail with a backend error.
     pub fn fail_encodes(&self, n: u32) {
         self.0.encodes.store(n, Ordering::SeqCst);
+    }
+
+    /// The next `n` encoder reconfigures fail with a backend error.
+    pub fn fail_reconfigures(&self, n: u32) {
+        self.0.reconfigures.store(n, Ordering::SeqCst);
     }
 
     /// The next `n` decodes fail with a backend error.
@@ -77,6 +83,11 @@ impl FakeFaults {
         take(&self.0.encodes)
     }
 
+    /// Takes one scripted reconfigure failure, if any is left.
+    pub fn take_reconfigure_failure(&self) -> bool {
+        take(&self.0.reconfigures)
+    }
+
     /// Takes one scripted decode failure, if any is left.
     pub fn take_decode_failure(&self) -> bool {
         take(&self.0.decodes)
@@ -97,6 +108,8 @@ pub struct FakeCapture {
     status: SourceStatus,
     faults: FakeFaults,
     device: u64,
+    /// The screen does not change: capture delivers nothing.
+    still: bool,
 }
 
 impl FakeCapture {
@@ -114,7 +127,14 @@ impl FakeCapture {
             size: (2560, 1440),
             native: (2560, 1440),
             status: SourceStatus::Live,
+            still: false,
         }
+    }
+
+    /// Scripts the screen going still, or moving again: a still screen
+    /// delivers no frames, as ScreenCaptureKit and WGC do.
+    pub fn set_still(&mut self, still: bool) {
+        self.still = still;
     }
 
     /// Scripts the Source: closed, minimised or live again. A closed
@@ -171,6 +191,10 @@ impl Capture for FakeCapture {
             return Err(Error::DeviceLost("fake device lost".into()));
         }
         if now < self.next_due {
+            return Ok(None);
+        }
+        if self.still {
+            // Frames stay due: moving again delivers one at once.
             return Ok(None);
         }
         let missed = ((now - self.next_due).as_nanos() / self.interval.as_nanos()) as u32;

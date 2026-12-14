@@ -12,6 +12,7 @@ pub mod hevc;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod present;
+pub mod settings;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
@@ -59,6 +60,8 @@ pub struct EncodeConfig {
     pub fps: u32,
     /// Average bitrate the rate control aims for.
     pub bitrate_bps: u32,
+    /// The codec the encoder makes, and keeps when it is reconfigured.
+    pub kind: Kind,
 }
 
 /// One encoder output. Shared by every Viewer as an `Arc`.

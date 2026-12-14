@@ -7418,6 +7418,7 @@ name = "ruda-bench"
 version = "1.0.0"
 dependencies = [
  "ruda-capture",
+ "ruda-codec",
  "ruda-media",
  "ruda-proto",
 ]
@@ -7451,6 +7452,7 @@ dependencies = [
  "ruda-capture",
  "ruda-codec",
  "thiserror 2.0.21",
+ "tracing",
  "windows 0.62.2",
 ]
 

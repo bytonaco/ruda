@@ -7,6 +7,7 @@ pub mod fake;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod pace;
+pub mod sizing;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
@@ -112,6 +113,26 @@ impl GpuFrame {
             GpuFrame::Fake { capture_ts_us, .. } => *capture_ts_us,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             GpuFrame::Native(frame) => frame.capture_ts_us,
+        }
+    }
+
+    /// The capture's count of this frame; the encoder passes it on.
+    pub fn frame_id(&self) -> u64 {
+        match self {
+            #[cfg(feature = "fake")]
+            GpuFrame::Fake { frame_id, .. } => *frame_id,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            GpuFrame::Native(frame) => frame.frame_id,
+        }
+    }
+
+    /// Renumbers the frame, e.g. a kept frame encoded again.
+    pub fn set_frame_id(&mut self, id: u64) {
+        match self {
+            #[cfg(feature = "fake")]
+            GpuFrame::Fake { frame_id, .. } => *frame_id = id,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            GpuFrame::Native(frame) => frame.frame_id = id,
         }
     }
 
