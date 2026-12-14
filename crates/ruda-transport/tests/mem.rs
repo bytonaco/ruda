@@ -100,6 +100,58 @@ fn frames_take_bandwidth_and_delay() {
 }
 
 #[test]
+fn a_frame_reports_when_its_first_and_last_bytes_arrived() {
+    // 1000 bytes at 100 kB/s: the first byte lands after the 5 ms delay,
+    // the last 10 ms of wire time later.
+    let (net, mut ca, mut cb) = pair(LinkConfig {
+        delay: ms(5),
+        bandwidth: Some(100_000),
+        ..LinkConfig::default()
+    });
+    ca.send_frame(vec![0; 1000], Priority::Base, ms(100))
+        .unwrap();
+    net.advance_to(net.now() + ms(20));
+    let got = cb.recv_frame_timed().unwrap();
+    assert_eq!(got.bytes.len(), 1000);
+    assert_eq!((got.first_byte_ago, got.last_byte_ago), (ms(15), ms(5)));
+}
+
+#[test]
+fn a_frame_queued_behind_another_starts_arriving_when_its_turn_comes() {
+    // Both are sent at once; the second waits 10 ms for the first.
+    let (net, mut ca, mut cb) = pair(LinkConfig {
+        delay: ms(5),
+        bandwidth: Some(100_000),
+        ..LinkConfig::default()
+    });
+    ca.send_frame(vec![0; 1000], Priority::Base, ms(100))
+        .unwrap();
+    ca.send_frame(vec![1; 500], Priority::Base, ms(100))
+        .unwrap();
+    net.advance_to(net.now() + ms(30));
+    let first = cb.recv_frame_timed().unwrap();
+    let second = cb.recv_frame_timed().unwrap();
+    assert_eq!(
+        (first.first_byte_ago, first.last_byte_ago),
+        (ms(25), ms(15))
+    );
+    assert_eq!(
+        (second.first_byte_ago, second.last_byte_ago),
+        (ms(15), ms(10))
+    );
+}
+
+#[test]
+fn on_an_unlimited_link_first_and_last_bytes_arrive_together() {
+    let (net, mut ca, mut cb) = pair(link(3));
+    ca.send_frame(vec![0; 1000], Priority::Base, ms(100))
+        .unwrap();
+    net.advance_to(net.now() + ms(10));
+    let got = cb.recv_frame_timed().unwrap();
+    assert_eq!((got.first_byte_ago, got.last_byte_ago), (ms(7), ms(7)));
+}
+
+#[test]
 fn higher_priority_frames_go_first() {
     let (net, mut ca, mut cb) = pair(LinkConfig {
         delay: ms(1),

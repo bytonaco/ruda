@@ -6,7 +6,7 @@ use ruda_proto::{
     EndpointId, Feedback, FrameFlags, FrameReport, Preset, ShareId, VideoFrameHeader,
     decode_feedback, decode_video_frame, encode_feedback, encode_video_frame,
 };
-use ruda_transport::{Path, Stats};
+use ruda_transport::{Path, ReceivedFrame, Stats};
 use std::time::Duration;
 
 const SHARE: ShareId = ShareId(9);
@@ -67,6 +67,33 @@ fn a_viewer_reports_arrivals_every_50_ms_while_watching() {
     );
     viewer.unwatch(SHARE);
     assert!(viewer.poll_feedback(SECOND).is_empty());
+}
+
+#[test]
+fn a_viewer_reports_when_a_frames_first_and_last_bytes_arrived() {
+    let mut viewer = MediaEngine::new(FakeBackend);
+    viewer.watch(SHARE).unwrap();
+    let bytes = frame(0, true);
+    // Handed over at 45 ms: the first byte came at 10 ms, the last at 40.
+    viewer.receive_frame(
+        45 * MS,
+        &ReceivedFrame {
+            bytes: bytes.clone(),
+            first_byte_ago: 35 * MS,
+            last_byte_ago: 5 * MS,
+        },
+    );
+    let out = viewer.poll_feedback(50 * MS);
+    let fb = decode_feedback(&out.last().unwrap().1).unwrap();
+    assert_eq!(
+        fb.frames,
+        [FrameReport {
+            frame_id: 0,
+            bytes: bytes.len() as u32,
+            first_recv_us: 10_000,
+            last_recv_us: 40_000,
+        }]
+    );
 }
 
 const SECOND: Duration = Duration::from_secs(1);

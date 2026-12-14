@@ -119,8 +119,22 @@ impl<B: Backend> MediaEngine<B> {
         self.receivers.get(&share_id).map(|r| r.display().clone())
     }
 
-    /// Takes one video frame stream from a Sharer.
+    /// Takes one video frame stream from a Sharer, handed over by the
+    /// transport at `now`; Feedback reports when its first and last bytes
+    /// arrived.
+    pub fn receive_frame(&mut self, now: Duration, frame: &ruda_transport::ReceivedFrame) {
+        let first = now.saturating_sub(frame.first_byte_ago);
+        let last = now.saturating_sub(frame.last_byte_ago);
+        self.receive_timed(now, &frame.bytes, first, last);
+    }
+
+    /// Takes one video frame stream from a Sharer whose bytes all arrived
+    /// at `now`.
     pub fn receive(&mut self, now: Duration, bytes: &[u8]) {
+        self.receive_timed(now, bytes, now, now);
+    }
+
+    fn receive_timed(&mut self, now: Duration, bytes: &[u8], first: Duration, last: Duration) {
         let Ok((header, _)) = decode_video_frame(bytes) else {
             return;
         };
@@ -132,14 +146,11 @@ impl<B: Backend> MediaEngine<B> {
             }
             r.last_arrival = Some(now);
             r.generation = header.generation;
-            let at = now.as_micros() as u64;
-            // The transport hands over whole frames: first and last byte
-            // arrive together as far as media can tell.
             r.frames.push(FrameReport {
                 frame_id: header.frame_id,
                 bytes: bytes.len().min(u32::MAX as usize) as u32,
-                first_recv_us: at,
-                last_recv_us: at,
+                first_recv_us: first.as_micros() as u64,
+                last_recv_us: last.as_micros() as u64,
             });
         }
         // A probe only measures the path: reported, never decoded.

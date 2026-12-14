@@ -243,17 +243,18 @@ impl<T: Transport, B: Backend> RoomDriver<T, B> {
     pub(super) fn pump_media(&mut self, now: Duration) {
         let now_us = now.as_micros() as u64;
         for (id, (conn, _)) in self.links.iter_mut() {
-            while let Some(bytes) = conn.recv_frame() {
+            while let Some(frame) = conn.recv_frame_timed() {
+                let bytes = &frame.bytes;
                 if bytes.first() == Some(&(STREAM_AVATAR as u8)) {
-                    if is_avatar_clear(&bytes) {
+                    if is_avatar_clear(bytes) {
                         self.avatars.remove(id);
                         self.known.clear_avatar(id);
                     // Invalid or oversize avatars are dropped without a word.
-                    } else if let Some(jpeg) = avatar::accept_stream(&bytes) {
+                    } else if let Some(jpeg) = avatar::accept_stream(bytes) {
                         self.avatars.insert(*id, jpeg);
                     }
                 } else {
-                    self.media.engine.receive(now, &bytes);
+                    self.media.engine.receive_frame(now, &frame);
                 }
             }
             // The one place datagrams are read: Ping/Pong here, the rest

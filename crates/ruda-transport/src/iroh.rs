@@ -10,7 +10,10 @@
 //! older one (the lower stream id) whole first.
 
 use crate::identity::DeviceIdentity;
-use crate::{CloseReason, Connection, Error, FrameId, Path, PeerId, Priority, Stats, Transport};
+use crate::{
+    CloseReason, Connection, Error, FrameId, Path, PeerId, Priority, ReceivedFrame, Stats,
+    Transport,
+};
 use ::iroh::address_lookup::AddrFilter;
 use ::iroh::endpoint::{
     ConnectionError, IdleTimeout, PortmapperConfig, QuicTransportConfig, ReadToEndError,
@@ -20,7 +23,7 @@ use ::iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, TransportAddr};
 use ruda_proto::{CloseCode, MAX_INCOMING_UNI_STREAMS, MAX_VIDEO_FRAME, RecvLimits, Verdict};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -255,7 +258,8 @@ enum Control {
 #[derive(Default)]
 struct Shared {
     control: VecDeque<Vec<u8>>,
-    frames: VecDeque<Vec<u8>>,
+    /// (bytes, first byte arrived, last byte arrived)
+    frames: VecDeque<(Vec<u8>, Instant, Instant)>,
     datagrams: VecDeque<Vec<u8>>,
     closed: Option<CloseReason>,
     /// The control reader has stopped, so every control byte is queued.
@@ -487,12 +491,12 @@ async fn read_frames(conn: ::iroh::endpoint::Connection, shared: Arc<Mutex<Share
         let (conn, shared) = (conn.clone(), shared.clone());
         tokio::spawn(async move {
             // A reset frame fails here and is dropped.
-            let verdict = match recv.read_to_end(MAX_VIDEO_FRAME).await {
-                Ok(bytes) => {
+            let verdict = match read_timed(&mut recv).await {
+                Ok((bytes, first, last)) => {
                     let mut s = lock(&shared);
                     let verdict = s.limits.check_stream(&bytes);
                     if verdict == Verdict::Accept {
-                        s.frames.push_back(bytes);
+                        s.frames.push_back((bytes, first, last));
                     }
                     verdict
                 }
@@ -503,6 +507,23 @@ async fn read_frames(conn: ::iroh::endpoint::Connection, shared: Arc<Mutex<Share
             enforce(verdict, &conn, &shared);
         });
     }
+}
+
+/// Reads a frame stream to its end, at most [`MAX_VIDEO_FRAME`] bytes,
+/// stamping when its first and last bytes arrived.
+async fn read_timed(recv: &mut RecvStream) -> Result<(Vec<u8>, Instant, Instant), ReadToEndError> {
+    let mut bytes = Vec::new();
+    let mut first = None;
+    while let Some(chunk) = recv.read_chunk(usize::MAX).await? {
+        first.get_or_insert_with(Instant::now);
+        if bytes.len() + chunk.len() > MAX_VIDEO_FRAME {
+            let _ = recv.stop(VarInt::from_u32(0));
+            return Err(ReadToEndError::TooLong);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let last = Instant::now();
+    Ok((bytes, first.unwrap_or(last), last))
 }
 
 async fn read_datagrams(conn: ::iroh::endpoint::Connection, shared: Arc<Mutex<Shared>>) {
@@ -633,8 +654,14 @@ impl Connection for IrohConnection {
         }
     }
 
-    fn recv_frame(&mut self) -> Option<Vec<u8>> {
-        self.shared().frames.pop_front()
+    fn recv_frame_timed(&mut self) -> Option<ReceivedFrame> {
+        let (bytes, first, last) = self.shared().frames.pop_front()?;
+        let now = Instant::now();
+        Some(ReceivedFrame {
+            bytes,
+            first_byte_ago: now.saturating_duration_since(first),
+            last_byte_ago: now.saturating_duration_since(last),
+        })
     }
 
     /// Dropped silently before the connection is up, as datagrams may be.

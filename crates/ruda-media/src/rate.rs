@@ -1,12 +1,17 @@
 //! Delay-based rate control. Sans-IO: the caller passes the time.
 //!
-//! Each Viewer's Feedback gives, per frame, when it arrived on the Viewer's
-//! clock; the Sharer knows when it sent it. The change in one-way delay
-//! between consecutive frames feeds a GCC-style trendline: a rising queue
-//! is over-use and cuts that Viewer's estimate to 85% of what it received;
-//! so does a frame that never arrived while a newer one did: the link shed
-//! it, as when a newer frame replaced an enhancement frame it had not
-//! carried yet. Otherwise the estimate ramps up. The encoder runs at the slowest
+//! Each Viewer's Feedback gives, per frame, when its first and last bytes
+//! arrived on the Viewer's clock; the Sharer knows when it sent it. The
+//! change in one-way delay to the first byte between consecutive frames
+//! feeds a GCC-style trendline, so a big frame's own transfer is not
+//! queueing: a rising queue is over-use and cuts that Viewer's estimate to
+//! 85% of what it received; so does a frame that never arrived while a
+//! newer one did: the link shed it, as when a newer frame replaced an
+//! enhancement frame it had not carried yet. A shed while the path's wire
+//! rate, from first to last byte, is well above the send rate was a burst
+//! the path had room for, and cuts nothing. An older Peer reports one time
+//! for both bytes: no wire rate, and every shed cuts. Otherwise the
+//! estimate ramps up. The encoder runs at the slowest
 //! subscribed Viewer's estimate, capped by the preset target and held at
 //! the floor; below the floor is the layer policy's business. Only the
 //! bitrate changes: never fps, resolution or keyframes.
@@ -47,6 +52,14 @@ const MIN_ESTIMATE: f64 = 50_000.0;
 const DARK_CUT: f64 = 0.5;
 /// After a cut, the queue gets this long (or two RTTs) to drain.
 const MIN_HOLD: Duration = Duration::from_millis(300);
+/// A frame shed while the path's wire rate is at least this many times
+/// the send rate was a burst the path had room for, not a path that
+/// cannot keep up.
+const HEADROOM: f64 = 1.25;
+/// Bytes of a frame that arrive with its first byte: one packet.
+const FIRST_PACKET: u32 = 1200;
+/// Wire time a wire-rate measurement needs before it is trusted.
+const MIN_WIRE_MS: f64 = 20.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Signal {
@@ -181,6 +194,7 @@ fn slope(points: &VecDeque<(f64, f64)>) -> f64 {
 struct Sent {
     frame_id: u64,
     at: Duration,
+    bytes: usize,
     acked: bool,
     /// Already judged arrived or lost.
     judged: bool,
@@ -195,6 +209,10 @@ struct ViewerRate {
     last_seq: Option<u32>,
     /// Arrivals in the receive-rate window: (Viewer ms, bytes).
     arrivals: VecDeque<(f64, u32)>,
+    /// Frames in the receive-rate window that took wire time: (last byte
+    /// Viewer ms, bytes after the first packet, first to last byte ms).
+    /// An older Peer reports none.
+    wire: VecDeque<(f64, u32, f64)>,
     last_update: Option<Duration>,
     last_cut: Option<f64>,
     hold_until: Duration,
@@ -218,6 +236,7 @@ impl ViewerRate {
             sent: VecDeque::new(),
             last_seq: None,
             arrivals: VecDeque::new(),
+            wire: VecDeque::new(),
             last_update: None,
             last_cut: None,
             hold_until: Duration::ZERO,
@@ -237,6 +256,7 @@ impl ViewerRate {
         self.estimate = floor;
         self.detector = Detector::new();
         self.arrivals.clear();
+        self.wire.clear();
         // Frames still on the old path say nothing of the new one either.
         for s in &mut self.sent {
             s.judged = true;
@@ -261,6 +281,34 @@ impl ViewerRate {
             .map(|(_, b)| f64::from(*b))
             .sum();
         Some(bytes * 8.0 * 1000.0 / span)
+    }
+
+    /// Bits per second the path carried while frames were on the wire,
+    /// from their first and last byte times; `None` until it is measured.
+    fn wire_bps(&self) -> Option<f64> {
+        let (bytes, ms) = self.wire.iter().fold((0.0, 0.0), |(b, t), (_, bytes, ms)| {
+            (b + f64::from(*bytes), t + ms)
+        });
+        (ms >= MIN_WIRE_MS).then(|| bytes * 8.0 * 1000.0 / ms)
+    }
+
+    /// Bits per second sent over the rate window up to `now`.
+    fn sent_bps(&self, now: Duration) -> f64 {
+        let window = Duration::from_secs_f64(RATE_WINDOW_MS / 1000.0);
+        let bytes: usize = self
+            .sent
+            .iter()
+            .filter(|s| s.at + window > now)
+            .map(|s| s.bytes)
+            .sum();
+        bytes as f64 * 8.0 * 1000.0 / RATE_WINDOW_MS
+    }
+
+    /// Whether the path carries well more than is sent to it: a frame it
+    /// shed then went in a burst, as behind one big frame.
+    fn has_headroom(&self, now: Duration) -> bool {
+        self.wire_bps()
+            .is_some_and(|wire| wire >= HEADROOM * self.sent_bps(now))
     }
 
     fn cut(&mut self, now: Duration) {
@@ -361,11 +409,12 @@ impl RateController {
     }
 
     /// A frame of `bytes` went to `viewer` at `now`.
-    pub fn on_sent(&mut self, viewer: EndpointId, frame_id: u64, _bytes: usize, now: Duration) {
+    pub fn on_sent(&mut self, viewer: EndpointId, frame_id: u64, bytes: usize, now: Duration) {
         if let Some(v) = self.viewers.get_mut(&viewer) {
             v.sent.push_back(Sent {
                 frame_id,
                 at: now,
+                bytes,
                 acked: false,
                 judged: false,
             });
@@ -395,7 +444,11 @@ impl RateController {
             v.acked = v.acked.max(Some(sent));
             v.last_ack = Some(now);
             let recv_ms = f.last_recv_us as f64 / 1000.0;
-            v.detector.frame(sent.as_secs_f64() * 1000.0, recv_ms);
+            // The first byte waited out any queue ahead of the frame but
+            // not the frame's own transfer: a big frame is not a queue.
+            // An older Peer reports its last byte for both.
+            let first_ms = f.first_recv_us.min(f.last_recv_us) as f64 / 1000.0;
+            v.detector.frame(sent.as_secs_f64() * 1000.0, first_ms);
             v.arrivals.push_back((recv_ms, f.bytes));
             while v
                 .arrivals
@@ -403,6 +456,18 @@ impl RateController {
                 .is_some_and(|(t, _)| *t < recv_ms - RATE_WINDOW_MS || *t > recv_ms)
             {
                 v.arrivals.pop_front();
+            }
+            let span_ms = recv_ms - first_ms;
+            if span_ms > 0.0 {
+                v.wire
+                    .push_back((recv_ms, f.bytes.saturating_sub(FIRST_PACKET), span_ms));
+            }
+            while v
+                .wire
+                .front()
+                .is_some_and(|(t, ..)| *t < recv_ms - RATE_WINDOW_MS || *t > recv_ms)
+            {
+                v.wire.pop_front();
             }
         }
         // A frame sent before one that arrived would have arrived first,
@@ -414,7 +479,7 @@ impl RateController {
                 lost |= !s.acked && s.at < newest;
             }
         }
-        if lost && now >= v.hold_until {
+        if lost && now >= v.hold_until && !v.has_headroom(now) {
             v.cut(now);
             // The bytes a shed frame took before its reset make the
             // received rate read low: growth stays slow up to the rate

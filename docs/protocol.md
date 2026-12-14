@@ -121,7 +121,8 @@ resets that Viewer's frames still in flight that it makes useless: any
 enhancement frame; base frames only when the new frame is an IDR or an
 LTR-P frame; an IDR only when the new frame is an IDR. These resets are
 not deadline misses; rate control counts a frame that never arrived while
-a newer one did as shed by a congested link.
+a newer one did as shed by a congested link, unless the path's wire rate
+shows room to spare (see `Feedback`).
 
 `Weak` returns to `Full` after the estimate holds at 1.2 × floor for 5 s.
 A paused Viewer gets probe bursts and returns to base layer with a fresh IDR once probes arrive on time for 5 s.
@@ -237,10 +238,17 @@ subscribed. After the type comes a little-endian header led by
 `header_len: u8` (counting itself; `proto 1.0` writes 19): `share_id u64`,
 `generation u32`, `seq u32`, `stalls u16`. Then `count u8`, `entry_len u8`
 (`proto 1.0` writes 28) and `count` entries of `frame_id u64`, `bytes u32`,
-`first_recv_us u64`, `last_recv_us u64` on the Viewer's clock. Readers skip
-bytes past the fields they know in the header and in each entry. At most
-42 entries, so it fits one datagram. The Sharer's `RateController`
-(`ruda-media`) turns it into a delay-based estimate per Viewer.
+`first_recv_us u64`, `last_recv_us u64` on the Viewer's clock: when the
+frame's first and last bytes arrived, stamped by the transport as they
+arrive. Readers skip bytes past the fields they know in the header and in
+each entry. At most 42 entries, so it fits one datagram. The Sharer's
+`RateController` (`ruda-media`) turns it into a delay-based estimate per
+Viewer. Its delay trend uses the first byte, so a big frame's own transfer
+is not read as queueing; the two times give the path's wire rate, and a
+frame shed while that rate is at least 1.25 times the send rate was a
+burst, not a congested link, and cuts nothing. An older Peer writes the
+same time in both fields: the delay trend then uses it, and every shed
+frame cuts, as before.
 
 `Ping` and `Pong` carry little-endian `u64` microseconds on the sender's own
 clock after the type byte: `Ping` is `t0`; `Pong` is `t0` echoed, `t1`, `t2`.

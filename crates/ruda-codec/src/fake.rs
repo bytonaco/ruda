@@ -155,7 +155,9 @@ impl Encoder for FakeEncoder {
         {
             // Base frames carry 60% of the bitrate on half the frames.
             let share = if layer == 0 { 6 } else { 4 };
-            let bytes = u64::from(bps) / 8 * share * 2 / 10 / u64::from(fps);
+            let bytes = u64::from(bps) / 8 * share * 2 / 10 / u64::from(fps)
+                * self.faults.size_halves(frame_id)
+                / 2;
             // A max QP keeps the first frame of a page of text sharp: about
             // 15 frames' worth at the bitrate (316 KB at 5 Mbps, 30 fps). A
             // scripted size wins over it.
