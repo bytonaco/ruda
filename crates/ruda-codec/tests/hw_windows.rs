@@ -6,7 +6,7 @@
 use ruda_capture::windows::{Device, Frame};
 use ruda_codec::avcc::split_payload;
 use ruda_codec::windows::{MfDecoder, MfEncoder};
-use ruda_codec::{Decoder, EncodeConfig, Encoder, Error, GpuFrame};
+use ruda_codec::{Decoder, EncodeConfig, Encoder, Error, GpuFrame, Kind};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
 
 const BALANCED: EncodeConfig = EncodeConfig {
@@ -65,6 +65,32 @@ fn idr_only_when_asked_and_keyframes_carry_avcc() {
     }
     let expected: Vec<_> = (0..12).map(|i| i == 0 || i == 8).collect();
     assert_eq!(keys, expected);
+}
+
+#[test]
+#[ignore = "hw: needs a hardware H.264 or HEVC encoder"]
+fn a_long_run_with_no_requests_gives_exactly_one_idr() {
+    let device = Device::shared().unwrap();
+    eprintln!("GPU: {}", device.adapter);
+    for kind in [Kind::H264, Kind::Hevc] {
+        let mut enc = match MfEncoder::with_kind(BALANCED, kind) {
+            Ok(enc) => enc,
+            Err(Error::NoHardware) => {
+                eprintln!("skipped: no hardware {kind:?} encoder");
+                continue;
+            }
+            Err(e) => panic!("encoder: {e}"),
+        };
+        // One minute at 30 fps; only the first frame asks for an IDR.
+        let keys: Vec<u64> = (0..1800)
+            .filter_map(|i| {
+                let out = enc.encode(frame(i, (i % 200) as u8 + 20), i == 0).unwrap();
+                out.keyframe.then_some(i)
+            })
+            .collect();
+        eprintln!("{kind:?}: IDRs at {keys:?}");
+        assert_eq!(keys, [0], "{kind:?} on {}", device.adapter);
+    }
 }
 
 #[test]
