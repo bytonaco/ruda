@@ -26,6 +26,7 @@ cpal.workspace = true
 ruda-media = { path = ".", features = ["fake"] }
 ruda-capture = { workspace = true, features = ["fake"] }
 ruda-codec = { workspace = true, features = ["fake"] }
+ruda-transport = { workspace = true, features = ["mem"] }
 proptest.workspace = true
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]

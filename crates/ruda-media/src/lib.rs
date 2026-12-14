@@ -19,6 +19,7 @@ mod native;
 #[cfg(target_os = "windows")]
 #[path = "native_windows.rs"]
 mod native;
+mod queue;
 mod rate;
 mod recovery;
 mod settings;
@@ -52,6 +53,7 @@ pub use native::{NativeBackend, hevc_extension_missing};
 pub fn hevc_extension_missing() -> bool {
     false
 }
+pub use queue::{FrameKind, ViewerQueue};
 pub use rate::{RateController, preset_floor};
 pub use recovery::{RECOVERY_ATTEMPTS, RECOVERY_WINDOW, RecoveryBudget};
 #[cfg(feature = "fake")]
@@ -69,7 +71,7 @@ pub use slot::{Slot, SlotStats};
 pub use stall::{STALL_UI_AFTER, StallWatch, Tile};
 pub use viewer::{
     Outgoing, ReceiveOutcome, ReceiverThread, SEND_DEADLINE, ShareReceiver, ViewerSender, Wake,
-    priority,
+    kind, priority,
 };
 
 /// The real capture and codecs of this platform; [`NoMedia`] where Rudá

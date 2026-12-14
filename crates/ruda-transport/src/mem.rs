@@ -64,13 +64,23 @@ struct Queued {
     priority: Priority,
     enqueued: Duration,
     deadline: Duration,
+    /// Wire time still needed, at the bandwidth it was sent with.
+    left: Duration,
+}
+
+impl Queued {
+    /// The last moment it can finish and still meet its deadline.
+    fn expiry(&self, delay: Duration) -> Duration {
+        self.deadline.saturating_sub(delay)
+    }
 }
 
 /// Traffic sent by one side.
 #[derive(Default)]
 struct Outbound {
     queue: Vec<Queued>,
-    busy_until: Duration,
+    /// How far the link's schedule for this side has been played.
+    clock: Duration,
     last_control: Duration,
     control: VecDeque<(Duration, Vec<u8>)>,
     frames: Vec<(Duration, FrameId, Vec<u8>)>,
@@ -78,6 +88,7 @@ struct Outbound {
     close: Option<(Duration, CloseCode)>,
     delivered_bytes: u64,
     resets: u64,
+    superseded: u64,
 }
 
 /// What one side has received.
@@ -135,37 +146,42 @@ impl Net {
         (z >> 11) as f64 / (1u64 << 53) as f64
     }
 
-    /// Starts queued frames from `side` whose turn on the link comes by `upto`.
+    /// Plays the link's schedule for frames from `side` up to `upto`.
     fn pump(&mut self, key: usize, side: usize, upto: Duration) {
         let conn = &self.conns[key];
-        let link = self.link(conn.ends[0], conn.ends[1]);
+        let delay = self.link(conn.ends[0], conn.ends[1]).delay;
         let out = &mut self.conns[key].out[side];
         loop {
             let Some(oldest) = out.queue.iter().map(|q| q.enqueued).min() else {
+                out.clock = out.clock.max(upto);
                 return;
             };
-            let start = out.busy_until.max(oldest);
-            if start > upto {
-                return;
-            }
+            out.clock = out.clock.max(oldest);
             let (i, _) = out
                 .queue
                 .iter()
                 .enumerate()
-                .filter(|(_, q)| q.enqueued <= start)
                 .min_by_key(|(_, q)| (q.priority, q.id))
-                .expect("oldest is a candidate");
-            let q = out.queue.remove(i);
-            let wire = link.bandwidth.map_or(Duration::ZERO, |bw| {
-                Duration::from_secs_f64(q.bytes.len() as f64 / bw as f64)
-            });
-            let finish = start + wire;
-            if finish + link.delay > q.deadline {
-                out.resets += 1;
-                out.busy_until = finish.min(q.deadline).max(start);
-            } else {
-                out.busy_until = finish;
-                out.frames.push((finish + link.delay, q.id, q.bytes));
+                .expect("queue is not empty");
+            let first_expiry = out.queue.iter().map(|q| q.expiry(delay)).min();
+            let next = (out.clock + out.queue[i].left)
+                .min(first_expiry.expect("queue is not empty").max(out.clock))
+                .min(upto.max(out.clock));
+            out.queue[i].left -= next - out.clock;
+            out.clock = next;
+            let mut changed = false;
+            if out.queue[i].left.is_zero() && out.clock <= out.queue[i].expiry(delay) {
+                let q = out.queue.remove(i);
+                out.frames.push((out.clock + delay, q.id, q.bytes));
+                changed = true;
+            }
+            let before = out.queue.len();
+            let clock = out.clock;
+            out.queue.retain(|q| q.expiry(delay) > clock);
+            out.resets += (before - out.queue.len()) as u64;
+            changed |= out.queue.len() < before;
+            if !changed && out.clock >= upto {
+                return;
             }
         }
     }
@@ -427,16 +443,25 @@ impl Connection for MemConnection {
         deadline: Duration,
     ) -> Result<FrameId, Error> {
         self.check_open()?;
+        let bandwidth = self.link().bandwidth;
         let mut net = self.net.0.borrow_mut();
         let id = FrameId(net.next_frame);
         net.next_frame += 1;
         let now = net.now;
+        let left = bandwidth.map_or(Duration::ZERO, |bw| {
+            Duration::from_nanos(
+                (bytes.len() as u128 * 1_000_000_000 / u128::from(bw.max(1))) as u64,
+            )
+        });
+        // Play the link up to now first: the frame exists only from now.
+        net.pump(self.key, self.side, now);
         net.conns[self.key].out[self.side].queue.push(Queued {
             id,
             bytes,
             priority,
             enqueued: now,
             deadline: now + deadline,
+            left,
         });
         net.pump(self.key, self.side, now);
         Ok(id)
@@ -445,11 +470,11 @@ impl Connection for MemConnection {
     fn reset_frame(&mut self, id: FrameId) {
         let mut net = self.net.0.borrow_mut();
         let out = &mut net.conns[self.key].out[self.side];
-        let before = out.queue.len() + out.frames.len();
+        // Once its last byte left, the reset comes too late to stop it.
+        let before = out.queue.len();
         out.queue.retain(|q| q.id != id);
-        out.frames.retain(|(_, f, _)| *f != id);
-        if out.queue.len() + out.frames.len() < before {
-            out.resets += 1;
+        if out.queue.len() < before {
+            out.superseded += 1;
         }
     }
 
@@ -511,6 +536,7 @@ impl Connection for MemConnection {
             rtt: link.delay * 2,
             delivered_bytes: out.delivered_bytes,
             resets: out.resets,
+            superseded: out.superseded,
             path: link.path,
         }
     }
