@@ -27,12 +27,26 @@ pub struct NativePipeline {
 }
 
 impl NativePipeline {
-    /// `Err` when this machine has no hardware encoder or decoder.
+    /// `Err` when this machine has no hardware encoder or decoder. The
+    /// encoder gets the preset's own max QP, if it has one.
     pub fn new(preset: Preset, size: (u32, u32)) -> Result<Self, ruda_media::Error> {
+        Self::with_max_qp(preset, size, ruda_media::encode_config(preset, size).max_qp)
+    }
+
+    /// [`NativePipeline::new`] with `max_qp` in place of the preset's: the
+    /// way to measure a cap before it ships, or without it.
+    pub fn with_max_qp(
+        preset: Preset,
+        size: (u32, u32),
+        max_qp: Option<u8>,
+    ) -> Result<Self, ruda_media::Error> {
         let fps = ruda_media::preset_fps(preset);
         let mut backend = NativeBackend;
+        let mut config = ruda_media::encode_config(preset, size);
+        (config.width, config.height) = size;
+        config.max_qp = max_qp;
         Ok(NativePipeline {
-            encoder: backend.encoder(preset, size)?,
+            encoder: Enc::new(config).map_err(ruda_media::Error::from)?,
             decoder: backend.decoder()?,
             size,
             fps,

@@ -644,6 +644,12 @@ impl Sim {
         self.peers[peer].media.backend_mut().ltr = on;
     }
 
+    /// Whether the Peer's next Share has an encoder under a max QP, whose
+    /// IDRs are far larger.
+    pub fn set_max_qp(&mut self, peer: PeerIx, qp: Option<u8>) {
+        self.peers[peer].media.backend_mut().max_qp = qp;
+    }
+
     /// Drops the next frame of that kind from `sharer` to `viewer`, as if
     /// the transport lost it.
     pub fn lose_next(&mut self, sharer: PeerIx, viewer: PeerIx, what: Lose) {
