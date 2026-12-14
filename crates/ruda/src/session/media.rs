@@ -121,9 +121,15 @@ impl<T: Transport, B: Backend> RoomDriver<T, B> {
             MediaCommand::RemoveViewer { share_id, viewer } => {
                 engine.remove_viewer(share_id, viewer)
             }
-            MediaCommand::KeyframeRequest { share_id, .. } => engine.keyframe_request(share_id),
+            MediaCommand::KeyframeRequest {
+                share_id,
+                viewer,
+                reason,
+            } => engine.keyframe_request(share_id, viewer, reason, self.media.now),
             MediaCommand::Stalled { share_id } => engine.stalled(share_id, self.media.now),
-            MediaCommand::LtrRecovery { share_id } => engine.ltr_recovery(share_id),
+            MediaCommand::LtrRecovery { share_id, viewer } => {
+                engine.ltr_recovery(share_id, viewer, self.media.now)
+            }
             MediaCommand::LtrAck {
                 share_id,
                 viewer,

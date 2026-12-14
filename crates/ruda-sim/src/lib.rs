@@ -765,6 +765,12 @@ impl Sim {
         self.peers[peer].faults.fail_encodes(n);
     }
 
+    /// The Peer's IDRs from now on are `n` average frames' worth at the
+    /// bitrate, as a complex picture makes them.
+    pub fn set_keyframe_frames(&mut self, peer: PeerIx, n: u32) {
+        self.peers[peer].faults.set_keyframe_frames(n);
+    }
+
     /// The Peer's next `n` captured frames are rejected by capture pacing.
     pub fn reject_captures(&mut self, peer: PeerIx, n: u32) {
         self.peers[peer].faults.reject_captures(n);
@@ -1341,9 +1347,13 @@ fn apply_media(peer: &mut Peer, cmd: MediaCommand, now: Duration) {
         MediaCommand::StopShare { share_id } => media.stop_share(share_id),
         MediaCommand::AddViewer { share_id, viewer } => media.add_viewer(share_id, viewer),
         MediaCommand::RemoveViewer { share_id, viewer } => media.remove_viewer(share_id, viewer),
-        MediaCommand::KeyframeRequest { share_id, .. } => media.keyframe_request(share_id),
+        MediaCommand::KeyframeRequest {
+            share_id,
+            viewer,
+            reason,
+        } => media.keyframe_request(share_id, viewer, reason, now),
         MediaCommand::Stalled { share_id } => media.stalled(share_id, now),
-        MediaCommand::LtrRecovery { share_id } => media.ltr_recovery(share_id),
+        MediaCommand::LtrRecovery { share_id, viewer } => media.ltr_recovery(share_id, viewer, now),
         MediaCommand::LtrAck {
             share_id,
             viewer,

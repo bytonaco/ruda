@@ -54,7 +54,8 @@ impl Pair {
                 if let MediaEvent::KeyframeNeeded { share_id, reason } = e {
                     assert_eq!(reason, KeyframeReason::DecoderReset);
                     if share_id == SHARE {
-                        self.sharer.keyframe_request(SHARE);
+                        self.sharer
+                            .keyframe_request(SHARE, VIEWER, reason, self.now);
                     }
                 }
                 self.events.push(e);

@@ -76,12 +76,14 @@ fn an_uncapped_first_idr_on_a_link_at_the_preset_bitrate_arrives_once() {
     );
 }
 
-/// Fails today, which is why the cap is off: the 316 KB IDR needs about
-/// 0.5 s on the link and the transport resets a frame after the 250 ms
-/// `SEND_DEADLINE`, so the Viewer never gets an IDR it can decode and asks
-/// again, in a loop. Shipping a cap needs a longer deadline for IDRs first.
+/// The 316 KB IDR needs about 0.5 s on the link, past the 250 ms
+/// `SEND_DEADLINE`. With IDR deadlines sized for them (#75) it arrives once
+/// and there is no IDR loop, but the subscribe IDR waits out the 500 ms
+/// merge window first, so the Viewer still sends one `Stall` request at
+/// 1 s; the IDR on its way answers it and no other is encoded. This test
+/// asserts no request at all.
 #[test]
-#[ignore = "the capped IDR misses SEND_DEADLINE on a link at the preset bitrate: IDR loop"]
+#[ignore = "the Viewer sends one Stall request before the large capped IDR lands (answered, no IDR loop)"]
 fn a_capped_first_idr_on_a_link_at_the_preset_bitrate_arrives_once() {
     check(
         "a_capped_first_idr_on_a_link_at_the_preset_bitrate_arrives_once",

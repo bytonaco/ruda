@@ -26,6 +26,7 @@ struct Script {
     rejected: AtomicU32,
     lost: AtomicU32,
     dropped: AtomicU32,
+    keyframe_frames: AtomicU32,
 }
 
 impl FakeFaults {
@@ -112,6 +113,17 @@ impl FakeFaults {
     /// The next `n` encodes drop their frame, as a hardware encoder may.
     pub fn drop_encodes(&self, n: u32) {
         self.0.drops.store(n, Ordering::SeqCst);
+    }
+
+    /// Fake IDRs from now on are `n` average frames' worth at the bitrate,
+    /// as a complex picture makes them; 0 sizes them as a base frame.
+    pub fn set_keyframe_frames(&self, n: u32) {
+        self.0.keyframe_frames.store(n, Ordering::SeqCst);
+    }
+
+    /// Average frames' worth of a fake IDR; 0 means a base frame's.
+    pub fn keyframe_frames(&self) -> u32 {
+        self.0.keyframe_frames.load(Ordering::SeqCst)
     }
 
     /// Frames capture pacing has rejected so far.

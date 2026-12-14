@@ -53,7 +53,7 @@ pub use native::{NativeBackend, hevc_extension_missing};
 pub fn hevc_extension_missing() -> bool {
     false
 }
-pub use queue::{FrameKind, ViewerQueue};
+pub use queue::{FrameKind, MAX_RECOVERY_DEADLINE, ViewerQueue};
 pub use rate::{RateController, preset_floor};
 pub use recovery::{RECOVERY_ATTEMPTS, RECOVERY_WINDOW, RecoveryBudget};
 #[cfg(feature = "fake")]

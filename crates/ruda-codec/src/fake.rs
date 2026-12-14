@@ -157,9 +157,14 @@ impl Encoder for FakeEncoder {
             let share = if layer == 0 { 6 } else { 4 };
             let bytes = u64::from(bps) / 8 * share * 2 / 10 / u64::from(fps);
             // A max QP keeps the first frame of a page of text sharp: about
-            // 15 frames' worth at the bitrate (316 KB at 5 Mbps, 30 fps).
-            let bytes = if keyframe && self.capped {
-                u64::from(bps) / 8 * CAPPED_IDR_FRAMES / u64::from(fps)
+            // 15 frames' worth at the bitrate (316 KB at 5 Mbps, 30 fps). A
+            // scripted size wins over it.
+            let frames = match u64::from(self.faults.keyframe_frames()) {
+                0 if self.capped => CAPPED_IDR_FRAMES,
+                n => n,
+            };
+            let bytes = if keyframe && frames > 0 {
+                u64::from(bps) / 8 * frames / u64::from(fps)
             } else {
                 bytes
             };
