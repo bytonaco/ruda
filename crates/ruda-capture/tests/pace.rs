@@ -45,3 +45,57 @@ fn a_frame_after_a_still_screen_goes_at_once() {
     assert!(!pacer.admit(Duration::from_millis(3005)));
     assert!(pacer.admit(Duration::from_millis(3017)));
 }
+
+#[test]
+fn a_rejected_frame_with_nothing_after_it_is_released_once_due() {
+    let mut pacer = Pacer::new(60);
+    assert!(pacer.admit(Duration::ZERO));
+    assert!(!pacer.admit(Duration::from_millis(5)));
+    // Not due yet: the next slot is at 16.7 ms.
+    assert!(!pacer.release(Duration::from_millis(10)));
+    // Due, and at most one frame interval after it arrived.
+    assert!(pacer.release(Duration::from_micros(16_667)));
+    // Released once.
+    assert!(!pacer.release(Duration::from_millis(40)));
+}
+
+#[test]
+fn a_newer_admitted_frame_supersedes_the_rejected_one() {
+    let mut pacer = Pacer::new(60);
+    assert!(pacer.admit(Duration::ZERO));
+    assert!(!pacer.admit(Duration::from_millis(5)));
+    assert!(pacer.admit(Duration::from_millis(17)));
+    assert!(!pacer.release(Duration::from_millis(40)));
+}
+
+#[test]
+fn a_released_frame_counts_against_the_rate() {
+    let mut pacer = Pacer::new(60);
+    assert!(pacer.admit(Duration::ZERO));
+    assert!(!pacer.admit(Duration::from_millis(5)));
+    assert!(pacer.release(Duration::from_micros(16_667)));
+    // The next display frame is a slot later, not at once.
+    assert!(!pacer.admit(Duration::from_millis(20)));
+    assert!(pacer.admit(Duration::from_micros(33_334)));
+}
+
+#[test]
+fn a_frame_lost_for_want_of_a_texture_is_released_one_slot_on() {
+    let mut pacer = Pacer::new(60);
+    assert!(pacer.admit(Duration::ZERO));
+    pacer.lost();
+    assert!(!pacer.release(Duration::from_millis(10)));
+    assert!(pacer.release(Duration::from_micros(16_667)));
+    assert!(!pacer.release(Duration::from_millis(40)));
+}
+
+#[test]
+fn a_released_frame_lost_again_is_retried_a_slot_later() {
+    let mut pacer = Pacer::new(60);
+    assert!(pacer.admit(Duration::ZERO));
+    pacer.lost();
+    assert!(pacer.release(Duration::from_micros(16_667)));
+    pacer.lost();
+    assert!(!pacer.release(Duration::from_millis(20)));
+    assert!(pacer.release(Duration::from_micros(33_334)));
+}

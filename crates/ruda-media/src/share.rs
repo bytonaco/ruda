@@ -608,7 +608,9 @@ impl<E: Encoder> EncodeStage<E> {
             if !self.kept.quiet(now, interval) {
                 return Ok(None);
             }
+            let live = f.state.state == ShareStatus::Live && f.reconfigure.is_none();
             f.repeat_due(now)
+                .or_else(|| (live && self.kept.redo_due()).then_some(Repeat::Dropped))
         };
         let Some(why) = due else {
             return Ok(None);
@@ -682,12 +684,14 @@ impl<E: Encoder> EncodeStage<E> {
         let result = self.active().encode(frame, keyframe);
         let encoded = match result {
             Ok(mut encoded) => {
+                self.kept.accepted();
                 encoded.frame_id += self.id_base;
                 self.last_id = Some(encoded.frame_id);
                 self.handle.lock().ltr.encoded(&mut encoded);
                 Arc::new(encoded)
             }
             Err(CodecError::FrameDropped) => {
+                self.kept.dropped();
                 self.handle.lock().dropped += 1;
                 // The IDR is still owed.
                 if keyframe {

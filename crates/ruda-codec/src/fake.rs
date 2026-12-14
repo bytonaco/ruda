@@ -96,6 +96,9 @@ impl Encoder for FakeEncoder {
         if self.faults.take_encode_failure() {
             return Err(Error::Backend("fake encoder error".into()));
         }
+        if self.faults.take_encode_drop() {
+            return Err(Error::FrameDropped);
+        }
         let Some((frame_id, capture_ts_us)) = frame.as_fake() else {
             return Err(Error::Backend("not a fake frame".into()));
         };

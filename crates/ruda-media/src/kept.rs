@@ -14,7 +14,14 @@ pub enum Repeat {
     Keyframe,
     /// A Viewer asked for an LTR-P frame.
     Recovery,
+    /// The encoder dropped the last frame it was given and nothing newer
+    /// has come: the Viewers would stay a change behind a still screen.
+    Dropped,
 }
+
+/// How many times in a row the kept frame is encoded again after the
+/// encoder dropped it, so an encoder that refuses it cannot spin.
+pub const REDO_LIMIT: u32 = 3;
 
 /// The last captured frame, and the frame ids the encoder is given.
 ///
@@ -28,6 +35,9 @@ pub struct KeptFrame {
     last_id: Option<u64>,
     /// When the encoder was last given a frame, captured or repeated.
     last_at: Option<Duration>,
+    /// Frames in a row the encoder dropped since it last took one or a
+    /// new frame was captured.
+    dropped: u32,
 }
 
 impl KeptFrame {
@@ -39,6 +49,7 @@ impl KeptFrame {
     /// and returns it ready to encode.
     pub fn keep(&mut self, mut frame: GpuFrame, now: Duration) -> GpuFrame {
         self.last_at = Some(now);
+        self.dropped = 0;
         let id = match self.last_id {
             Some(last) => frame.frame_id().max(last + 1),
             None => frame.frame_id(),
@@ -65,6 +76,23 @@ impl KeptFrame {
     /// encoder could not take it (Change Source, resize, device loss, end).
     pub fn clear(&mut self) {
         self.frame = None;
+        self.dropped = 0;
+    }
+
+    /// The encoder dropped the frame it was last given.
+    pub fn dropped(&mut self) {
+        self.dropped += 1;
+    }
+
+    /// The encoder took the frame it was last given.
+    pub fn accepted(&mut self) {
+        self.dropped = 0;
+    }
+
+    /// Whether the encoder dropped the last frame and may be given the
+    /// kept one again.
+    pub fn redo_due(&self) -> bool {
+        self.frame.is_some() && (1..=REDO_LIMIT).contains(&self.dropped)
     }
 
     pub fn is_kept(&self) -> bool {

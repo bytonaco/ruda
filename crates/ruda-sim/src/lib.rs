@@ -706,6 +706,36 @@ impl Sim {
         self.peers[peer].faults.fail_encodes(n);
     }
 
+    /// The Peer's next `n` captured frames are rejected by capture pacing.
+    pub fn reject_captures(&mut self, peer: PeerIx, n: u32) {
+        self.peers[peer].faults.reject_captures(n);
+    }
+
+    /// The Peer's next `n` captured frames are lost for want of a texture.
+    pub fn lose_captures(&mut self, peer: PeerIx, n: u32) {
+        self.peers[peer].faults.lose_captures(n);
+    }
+
+    /// The Peer's next `n` encodes drop their frame.
+    pub fn drop_encodes(&mut self, peer: PeerIx, n: u32) {
+        self.peers[peer].faults.drop_encodes(n);
+    }
+
+    /// Frames capture pacing rejected on the Peer so far.
+    pub fn captures_rejected(&self, peer: PeerIx) -> u32 {
+        self.peers[peer].faults.captures_rejected()
+    }
+
+    /// Frames lost for want of a texture on the Peer so far.
+    pub fn captures_lost(&self, peer: PeerIx) -> u32 {
+        self.peers[peer].faults.captures_lost()
+    }
+
+    /// Encodes dropped on the Peer so far.
+    pub fn encodes_dropped(&self, peer: PeerIx) -> u32 {
+        self.peers[peer].faults.encodes_dropped()
+    }
+
     /// The Peer's next `n` encoder reconfigures fail.
     pub fn fail_reconfigures(&mut self, peer: PeerIx, n: u32) {
         self.peers[peer].faults.fail_reconfigures(n);
