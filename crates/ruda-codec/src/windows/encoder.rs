@@ -5,6 +5,7 @@ use super::{
     sample_bytes, set, subtype, video_type,
 };
 use crate::annexb::{Packed, Packetizer};
+use crate::settings::{Recorder, announce};
 use crate::{EncodeConfig, EncodedFrame, Encoder, Error, GpuFrame};
 use crate::{Kind, hevc};
 use ruda_capture::windows::Frame;
@@ -131,50 +132,58 @@ impl MfEncoder {
                 .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)
                 .map_err(|_| Error::NoHardware)?;
             let api: ICodecAPI = transform.cast().map_err(fail("ICodecAPI"))?;
+            let mut rec = Recorder::new(format!("{} ({kind:?})", mft.name));
             // Before the media types, as some MFTs read them only then.
-            set(&api, &CODECAPI_AVLowLatencyMode, VARIANT::from(true));
-            set(
+            let ok = set(&api, &CODECAPI_AVLowLatencyMode, VARIANT::from(true));
+            rec.set("low latency mode", ok);
+            let ok = set(
                 &api,
                 &CODECAPI_AVEncCommonRateControlMode,
                 VARIANT::from(eAVEncCommonRateControlMode_CBR.0 as u32),
             );
-            set(
+            rec.set("CBR rate control", ok);
+            let ok = set(
                 &api,
                 &CODECAPI_AVEncCommonMeanBitRate,
                 VARIANT::from(config.bitrate_bps),
             );
-            set(
+            rec.set("mean bitrate", ok);
+            let ok = set(
                 &api,
                 &CODECAPI_AVEncMPVDefaultBPictureCount,
                 VARIANT::from(0u32),
             );
-            // Infinite GOP: IDRs only when asked.
-            set(&api, &CODECAPI_AVEncMPVGOPSize, VARIANT::from(0u32));
+            rec.set("no B pictures", ok);
+            // Infinite GOP: IDRs only when asked. An explicit length, as 0
+            // lets the encoder choose its own; a driver that refuses it
+            // gets 0, as before.
+            rec.gop(|len| set(&api, &CODECAPI_AVEncMPVGOPSize, VARIANT::from(len)));
             // Two temporal layers where the MFT has them (NVIDIA does);
             // elsewhere one layer, and deadline drops do the rest.
-            let layers = if set(
+            let two_layers = set(
                 &api,
                 &CODECAPI_AVEncVideoTemporalLayerCount,
                 VARIANT::from(2u32),
-            ) {
-                2
-            } else {
-                1
-            };
+            );
+            rec.set("temporal layers", two_layers);
+            let layers = if two_layers { 2 } else { 1 };
             // LTR with acks where the MFT has it: two slots, trust mode 1
             // (the app says which acked slot a frame may refer to).
             let ltr = if kind == Kind::H264 {
+                let on = set(
+                    &api,
+                    &CODECAPI_AVEncVideoLTRBufferControl,
+                    VARIANT::from((1u32 << 16) | LTR_SLOTS),
+                );
+                rec.set("long-term references", on);
                 Ltr {
-                    on: set(
-                        &api,
-                        &CODECAPI_AVEncVideoLTRBufferControl,
-                        VARIANT::from((1u32 << 16) | LTR_SLOTS),
-                    ),
+                    on,
                     ..Ltr::default()
                 }
             } else {
                 Ltr::default()
             };
+            announce(rec.finish());
             let output = video_type(&subtype(kind), &config).map_err(fail("output type"))?;
             output
                 .SetUINT32(&MF_MT_AVG_BITRATE, config.bitrate_bps)

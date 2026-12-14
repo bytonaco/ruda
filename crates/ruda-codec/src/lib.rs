@@ -12,6 +12,7 @@ pub mod hevc;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod present;
+pub mod settings;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
