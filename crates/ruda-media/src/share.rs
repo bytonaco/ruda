@@ -3,7 +3,7 @@
 
 use crate::{Error, KeyframeGate, RecoveryBudget, ShareSettings, Slot};
 use ruda_capture::{Capture, GpuFrame, SourceStatus};
-use ruda_codec::{EncodeConfig, EncodedFrame, Encoder, Error as CodecError};
+use ruda_codec::{EncodeConfig, EncodedFrame, Encoder, Error as CodecError, Kind};
 use ruda_proto::{Codec, EndpointId, PauseReason, Preset, ShareId, ShareState, ShareStatus};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -253,8 +253,13 @@ impl ShareHandle {
 
     /// The Source settled at a new size: the encoder reopens for `config`
     /// with an IDR.
-    fn reconfigure(&self, config: EncodeConfig) {
+    fn reconfigure(&self, mut config: EncodeConfig) {
         let mut f = self.lock();
+        // The Share keeps its codec: Viewers decode what they were told.
+        config.kind = match f.state.codec {
+            Codec::Hevc => Kind::Hevc,
+            _ => Kind::H264,
+        };
         f.state.width = config.width;
         f.state.height = config.height;
         f.reconfigure = Some(config);
@@ -537,8 +542,13 @@ impl<E: Encoder> EncodeStage<E> {
                 f.reconfigure.take(),
             )
         };
-        if let Some(config) = reconfigure {
-            self.active().reconfigure(config)?;
+        if let Some(config) = reconfigure
+            && let Err(e) = self.active().reconfigure(config)
+        {
+            // The recovery budget decides; a new encoder owes an IDR and
+            // gets the new size on the next frame.
+            self.handle.lock().reconfigure = Some(config);
+            return self.recreate(now, e.into());
         }
         if let Some(bps) = bitrate {
             // A refused change keeps the old bitrate; the Share goes on.
