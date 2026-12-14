@@ -2,7 +2,7 @@
 //! advanced settings that turn it into Custom.
 
 use crate::{preset_bitrate, preset_floor};
-use ruda_codec::EncodeConfig;
+use ruda_codec::{EncodeConfig, Kind};
 use ruda_proto::{Codec, Preset};
 
 /// Lowest and highest bitrate a Sharer can set, in bits per second.
@@ -176,6 +176,7 @@ impl ShareSettings {
             height: even(h),
             fps: self.fps,
             bitrate_bps: self.target_bitrate(),
+            kind: Kind::H264,
         }
     }
 }

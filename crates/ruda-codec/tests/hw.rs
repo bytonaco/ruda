@@ -5,13 +5,14 @@
 use ruda_capture::macos::{Frame, PIXEL_420F, PixelBuffer};
 use ruda_codec::avcc::split_payload;
 use ruda_codec::macos::{VtDecoder, VtEncoder};
-use ruda_codec::{Decoder, EncodeConfig, Encoder, Error, GpuFrame};
+use ruda_codec::{Decoder, EncodeConfig, Encoder, Error, GpuFrame, Kind};
 
 const BALANCED: EncodeConfig = EncodeConfig {
     width: 1280,
     height: 720,
     fps: 30,
     bitrate_bps: 5_000_000,
+    kind: Kind::H264,
 };
 
 fn frame(frame_id: u64, luma: u8) -> GpuFrame {
@@ -205,4 +206,38 @@ fn hevc_round_trip_decodes_and_keyframes_carry_parameter_sets() {
         let got = img.buffer.mean_luma().unwrap();
         assert!(got.abs_diff(luma) < 12, "luma {got}, want {luma}");
     }
+}
+
+#[test]
+#[ignore = "hw: needs a hardware HEVC encoder and decoder"]
+fn a_reconfigured_hevc_encoder_gives_hevc_of_the_new_size_that_decodes() {
+    use ruda_codec::{Kind, hevc};
+    let Ok(mut enc) = VtEncoder::with_kind(BALANCED, Kind::Hevc) else {
+        eprintln!("skipped: no hardware HEVC encoder");
+        return;
+    };
+    enc.encode(frame(0, 60), false).unwrap();
+    let small = EncodeConfig {
+        width: 640,
+        height: 360,
+        kind: Kind::Hevc,
+        ..BALANCED
+    };
+    enc.reconfigure(small).unwrap();
+    let grey = GpuFrame::Native(Frame {
+        buffer: PixelBuffer::grey(small.width, small.height, 120).unwrap(),
+        frame_id: 1,
+        capture_ts_us: 33_333,
+    });
+    let out = enc.encode(grey, false).unwrap();
+    assert!(out.keyframe, "a reconfigure opens with an IDR");
+    // HEVC parameter sets lead the payload; H.264's would not parse.
+    let (params, _) = hevc::split_payload(&out.data).unwrap();
+    assert!(params.is_some());
+    let GpuFrame::Native(img) = VtDecoder::with_kind(Kind::Hevc).decode(&out.data).unwrap() else {
+        panic!("not a native frame")
+    };
+    assert_eq!(img.buffer.size(), (small.width, small.height));
+    let got = img.buffer.mean_luma().unwrap();
+    assert!(got.abs_diff(120) < 12, "luma {got}, want 120");
 }

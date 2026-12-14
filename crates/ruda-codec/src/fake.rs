@@ -136,7 +136,11 @@ impl Encoder for FakeEncoder {
     }
 
     fn reconfigure(&mut self, config: EncodeConfig) -> Result<(), Error> {
+        if self.faults.take_reconfigure_failure() {
+            return Err(Error::Backend("fake reconfigure error".into()));
+        }
         self.since_keyframe = 0;
+        self.kind = config.kind;
         self.rate = Some((config.bitrate_bps, config.fps.max(1)));
         Ok(())
     }

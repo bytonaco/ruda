@@ -1,4 +1,4 @@
-use ruda_codec::EncodeConfig;
+use ruda_codec::{EncodeConfig, Kind};
 use ruda_media::encode_config;
 use ruda_proto::Preset;
 
@@ -15,6 +15,7 @@ fn balanced_is_1440p_30fps_5mbps() {
             height: 1440,
             fps: 30,
             bitrate_bps: 5_000_000,
+            kind: Kind::H264,
         }
     );
 }

@@ -133,3 +133,85 @@ fn a_resized_source_reconfigures_the_encoder_once_after_the_debounce() {
         assert_eq!(sim.decode_errors(m[0]), 0);
     });
 }
+
+mod resize_keeps_the_codec {
+    use super::*;
+    use ruda_proto::{Caps, Codec};
+
+    fn both() -> Caps {
+        Caps(Caps::HEVC_DECODE.0 | Caps::HEVC_ENCODE.0)
+    }
+
+    /// An HEVC Share with one Viewer watching it.
+    fn hevc_share(sim: &mut Sim) -> (PeerIx, PeerIx, ruda_proto::ShareId) {
+        let owner = sim.add_owner_with_caps("Owner", both());
+        let invite = sim.invite(owner);
+        let viewer = sim.add_joiner_with_caps("Ana", invite, both());
+        assert!(sim.run_until(SECOND, |s| s.requests(owner) == [viewer]));
+        sim.admit(owner, viewer);
+        assert!(sim.run_until(SECOND, |s| matches!(
+            s.join_state(viewer),
+            JoinState::Admitted(_)
+        )));
+        assert!(sim.run_until(SECOND, |s| s.hevc_blockers(owner).is_empty()));
+        let share = sim.start_share_codec(owner, Codec::Hevc).unwrap();
+        assert!(sim.run_until(SECOND, |s| s.shares_seen(viewer).len() == 1));
+        sim.watch(viewer, share);
+        assert!(sim.run_until(2 * SECOND, |s| s.shown(viewer, share).len() >= 10));
+        (owner, viewer, share)
+    }
+
+    fn codec(sim: &Sim, viewer: PeerIx) -> Codec {
+        sim.shares_seen(viewer)[0].1.codec
+    }
+
+    #[test]
+    fn a_resized_hevc_share_stays_hevc_for_its_viewers() {
+        check("a_resized_hevc_share_stays_hevc", |sim| {
+            let (owner, viewer, share) = hevc_share(sim);
+            let keyframes = sim.keyframe_times(owner).len();
+            sim.resize_source(owner, (1600, 900));
+            sim.run_for(RESIZE_DEBOUNCE + SECOND / 4);
+            let state = sim.shares_seen(viewer)[0].1;
+            assert_eq!((state.width, state.height), (1600, 900));
+            assert_eq!(state.generation, 0);
+            assert_eq!(codec(sim, viewer), Codec::Hevc);
+            assert_eq!(sim.keyframe_times(owner).len(), keyframes + 1);
+            let shown = sim.shown(viewer, share).len();
+            sim.run_for(SECOND);
+            assert!(sim.shown(viewer, share).len() > shown + 10);
+            assert_eq!(sim.decode_errors(viewer), 0);
+        });
+    }
+
+    #[test]
+    fn a_reconfigure_that_fails_once_recovers_and_the_share_goes_on() {
+        check("a_reconfigure_that_fails_once_recovers", |sim| {
+            let (owner, viewer, share) = hevc_share(sim);
+            sim.fail_reconfigures(owner, 1);
+            sim.resize_source(owner, (1600, 900));
+            sim.run_for(RESIZE_DEBOUNCE + SECOND);
+            assert!(sim.sharing(owner));
+            assert_eq!(sim.share_failure(owner), None);
+            let state = sim.shares_seen(viewer)[0].1;
+            assert_eq!((state.width, state.height), (1600, 900));
+            assert_eq!(codec(sim, viewer), Codec::Hevc);
+            let shown = sim.shown(viewer, share).len();
+            sim.run_for(SECOND);
+            assert!(sim.shown(viewer, share).len() > shown + 10);
+            assert_eq!(sim.decode_errors(viewer), 0);
+        });
+    }
+
+    #[test]
+    fn a_reconfigure_that_keeps_failing_ends_the_share_past_the_budget() {
+        check("a_reconfigure_that_keeps_failing_ends_the_share", |sim| {
+            let (owner, _, _) = hevc_share(sim);
+            sim.fail_reconfigures(owner, 100);
+            sim.resize_source(owner, (1600, 900));
+            sim.run_for(RESIZE_DEBOUNCE + 2 * SECOND);
+            assert!(!sim.sharing(owner));
+            assert!(sim.share_failure(owner).is_some());
+        });
+    }
+}

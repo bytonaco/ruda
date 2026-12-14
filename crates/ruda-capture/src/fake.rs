@@ -13,6 +13,7 @@ pub struct FakeFaults(Arc<Script>);
 #[derive(Debug, Default)]
 struct Script {
     encodes: AtomicU32,
+    reconfigures: AtomicU32,
     decodes: AtomicU32,
     device: AtomicU64,
     audio: AtomicBool,
@@ -27,6 +28,11 @@ impl FakeFaults {
     /// The next `n` encodes fail with a backend error.
     pub fn fail_encodes(&self, n: u32) {
         self.0.encodes.store(n, Ordering::SeqCst);
+    }
+
+    /// The next `n` encoder reconfigures fail with a backend error.
+    pub fn fail_reconfigures(&self, n: u32) {
+        self.0.reconfigures.store(n, Ordering::SeqCst);
     }
 
     /// The next `n` decodes fail with a backend error.
@@ -75,6 +81,11 @@ impl FakeFaults {
     /// Takes one scripted encode failure, if any is left.
     pub fn take_encode_failure(&self) -> bool {
         take(&self.0.encodes)
+    }
+
+    /// Takes one scripted reconfigure failure, if any is left.
+    pub fn take_reconfigure_failure(&self) -> bool {
+        take(&self.0.reconfigures)
     }
 
     /// Takes one scripted decode failure, if any is left.

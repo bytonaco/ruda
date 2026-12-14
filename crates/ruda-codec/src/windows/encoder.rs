@@ -464,7 +464,7 @@ impl Encoder for MfEncoder {
 
     /// A new MFT for the new size; its first frame is an IDR.
     fn reconfigure(&mut self, config: EncodeConfig) -> Result<(), Error> {
-        *self = MfEncoder::new(config)?;
+        *self = MfEncoder::with_kind(config, config.kind)?;
         Ok(())
     }
 

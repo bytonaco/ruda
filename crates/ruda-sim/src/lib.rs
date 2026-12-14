@@ -692,6 +692,11 @@ impl Sim {
         self.peers[peer].faults.fail_encodes(n);
     }
 
+    /// The Peer's next `n` encoder reconfigures fail.
+    pub fn fail_reconfigures(&mut self, peer: PeerIx, n: u32) {
+        self.peers[peer].faults.fail_reconfigures(n);
+    }
+
     /// The Peer's next `n` decodes fail.
     pub fn fail_decodes(&mut self, peer: PeerIx, n: u32) {
         self.peers[peer].faults.fail_decodes(n);
