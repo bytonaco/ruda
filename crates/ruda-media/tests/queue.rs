@@ -1,7 +1,7 @@
 //! A Viewer's send queue over a congested `MemTransport` link: which
 //! frames still in flight a newer frame resets.
 
-use ruda_media::{FrameKind, Outgoing, ViewerQueue};
+use ruda_media::{FrameKind, MAX_RECOVERY_DEADLINE, Outgoing, SEND_DEADLINE, ViewerQueue};
 use ruda_proto::EndpointId;
 use ruda_transport::mem::{LinkConfig, MemConnection, MemNetwork};
 use ruda_transport::{Connection, Transport};
@@ -38,6 +38,7 @@ fn frame(frame_id: u64, kind: FrameKind) -> Outgoing {
         frame_id,
         bytes,
         kind,
+        deadline: SEND_DEADLINE,
     }
 }
 
@@ -125,4 +126,60 @@ fn delivered_frames_are_not_reset_or_counted() {
     net.advance_to(net.now() + 50 * MS);
     assert_eq!(std::iter::from_fn(|| cb.recv_frame()).count(), 2);
     assert_eq!(ca.stats().superseded, 0);
+}
+
+/// A 316 KB frame, as an IDR of a complex picture at 5 Mbps.
+const LARGE: usize = 316_000;
+const FIVE_MBPS: u32 = 5_000_000;
+
+#[test]
+fn a_large_idr_or_ltr_p_frame_gets_the_time_its_size_needs() {
+    // 0.506 s on the wire at 5 Mbps; with half again and a 40 ms round
+    // trip, 0.8 s.
+    for kind in [FrameKind::Keyframe, FrameKind::LtrRecovery] {
+        let d = kind.deadline(LARGE, FIVE_MBPS, 40 * MS);
+        assert!(d > 750 * MS && d < 850 * MS, "{kind:?}: {d:?}");
+    }
+}
+
+#[test]
+fn deltas_keep_the_send_deadline_whatever_their_size() {
+    for kind in [FrameKind::Base, FrameKind::Enhancement, FrameKind::Probe] {
+        assert_eq!(kind.deadline(LARGE, FIVE_MBPS, 40 * MS), SEND_DEADLINE);
+    }
+}
+
+#[test]
+fn a_small_idr_keeps_the_send_deadline_and_a_huge_one_is_capped() {
+    assert_eq!(
+        FrameKind::Keyframe.deadline(20_000, FIVE_MBPS, 40 * MS),
+        SEND_DEADLINE
+    );
+    assert_eq!(
+        FrameKind::Keyframe.deadline(LARGE, 1_000_000, 40 * MS),
+        MAX_RECOVERY_DEADLINE
+    );
+}
+
+#[test]
+fn a_base_frame_behind_a_large_idr_is_not_reset_while_it_waits() {
+    for kind in [FrameKind::Keyframe, FrameKind::LtrRecovery] {
+        // 50 KB at 100 KB/s: half a second ahead of the base frame.
+        let (net, mut ca, mut cb) = congested();
+        let mut queue = ViewerQueue::new();
+        let mut large = frame(0, kind);
+        large.bytes = vec![0; 50_000];
+        large.deadline = MAX_RECOVERY_DEADLINE;
+        queue.send(net.now(), large, &mut ca).unwrap();
+        queue
+            .send(net.now(), frame(1, FrameKind::Base), &mut ca)
+            .unwrap();
+        net.advance_to(net.now() + 600 * MS);
+        assert_eq!(
+            std::iter::from_fn(|| cb.recv_frame()).count(),
+            2,
+            "{kind:?}"
+        );
+        assert_eq!(ca.stats().resets, 0);
+    }
 }

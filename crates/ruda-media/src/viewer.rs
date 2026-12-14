@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-/// A frame not delivered within this is reset by the transport.
+/// A frame not delivered within this is reset by the transport. An IDR or
+/// LTR-P frame may get longer: see [`FrameKind::deadline`].
 pub const SEND_DEADLINE: Duration = Duration::from_millis(250);
 
 /// What an encoded frame is to the decoder.
@@ -57,6 +58,8 @@ pub struct Outgoing {
     /// An idle repeat of the kept frame: the next one replaces it on a slow
     /// link without that saying the link is over-used.
     pub idle_repeat: bool,
+    /// Reset by the transport if not delivered within this.
+    pub deadline: Duration,
 }
 
 impl Outgoing {
@@ -128,6 +131,7 @@ impl ViewerSender {
             bytes: encode_video_frame(&header, &vec![0; bytes]),
             kind: FrameKind::Probe,
             idle_repeat: false,
+            deadline: SEND_DEADLINE,
         }
     }
 
@@ -163,6 +167,7 @@ impl ViewerSender {
             bytes: encode_video_frame(&header, &frame.data),
             kind: kind(&frame),
             idle_repeat: frame.idle_repeat,
+            deadline: SEND_DEADLINE,
         })
     }
 }

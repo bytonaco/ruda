@@ -169,6 +169,7 @@ fn keyframe_requests_from_viewers_reach_media() {
         drain(&mut s),
         [media(MediaCommand::KeyframeRequest {
             share_id: MINE,
+            viewer: peer(1),
             reason: KeyframeReason::Loss
         })]
     );
@@ -456,7 +457,10 @@ fn ltr_messages_from_viewers_reach_media() {
                 viewer: peer(1),
                 frame_id: 8
             }),
-            media(MediaCommand::LtrRecovery { share_id: MINE }),
+            media(MediaCommand::LtrRecovery {
+                share_id: MINE,
+                viewer: peer(1)
+            }),
         ]
     );
 }

@@ -20,6 +20,7 @@ impl<B: Backend> MediaEngine<B> {
         if let Some(handle) = self.own(share_id) {
             handle.remove_viewer(viewer);
             self.senders.remove(&viewer);
+            self.recovering.remove(&viewer);
             if let Some(rate) = &mut self.rate {
                 rate.remove_viewer(viewer);
             }
@@ -60,19 +61,43 @@ impl<B: Backend> MediaEngine<B> {
         Ok(())
     }
 
-    pub fn keyframe_request(&mut self, share_id: ShareId) {
-        if let Some(handle) = self.own(share_id) {
+    /// `viewer` asks for an IDR of the local Share. A loss or stall while
+    /// an IDR or LTR-P frame is still on its way to it asks for nothing
+    /// new: that frame answers it.
+    pub fn keyframe_request(
+        &mut self,
+        share_id: ShareId,
+        viewer: EndpointId,
+        reason: KeyframeReason,
+        now: Duration,
+    ) {
+        let answered = matches!(reason, KeyframeReason::Loss | KeyframeReason::Stall)
+            && self.recovering(viewer, now);
+        if let Some(handle) = self.own(share_id)
+            && !answered
+        {
             handle.request_keyframe();
         }
     }
 
-    /// A Viewer of the local Share lost a base frame and asks for an
+    /// `viewer` lost a base frame of the local Share and asks for an
     /// LTR-P frame; an IDR if the encoder has no LTR frame every Viewer
-    /// receiving video acked.
-    pub fn ltr_recovery(&mut self, share_id: ShareId) {
-        if let Some(handle) = self.own(share_id) {
+    /// receiving video acked. Nothing new while an IDR or LTR-P frame is
+    /// still on its way to it.
+    pub fn ltr_recovery(&mut self, share_id: ShareId, viewer: EndpointId, now: Duration) {
+        if let Some(handle) = self.own(share_id)
+            && !self.recovering(viewer, now)
+        {
             handle.ltr_recovery();
         }
+    }
+
+    /// Whether an IDR or LTR-P frame is on its way to `viewer`: sent, not
+    /// acknowledged and not past its deadline.
+    fn recovering(&self, viewer: EndpointId, now: Duration) -> bool {
+        self.recovering
+            .get(&viewer)
+            .is_some_and(|(_, until)| now < *until)
     }
 
     /// `viewer` decoded the local Share's LTR frame `frame_id`.
@@ -149,11 +174,31 @@ impl<B: Backend> MediaEngine<B> {
             }
         }
         if let Some(rate) = &mut self.rate {
-            for (viewer, o) in &out {
+            for (viewer, o) in &mut out {
+                // An IDR or LTR-P frame gets the time its size needs on
+                // this Viewer's path, unless even its base frames miss
+                // their deadline: then the layer policy must see it fail
+                // and pause it.
+                let very_weak = self
+                    .layers
+                    .as_ref()
+                    .is_some_and(|l| l.delivery(*viewer) == Some(Delivery::VeryWeak));
+                if let Some(estimate) = rate.estimate(*viewer)
+                    && !very_weak
+                {
+                    let rtt = self.rtts.get(viewer).copied().unwrap_or_default();
+                    o.deadline = o.kind.deadline(o.bytes.len(), estimate, rtt);
+                }
                 rate.on_sent(*viewer, o.frame_id, o.bytes.len(), now);
                 if o.idle_repeat {
                     rate.not_judged(*viewer, o.frame_id);
                 }
+            }
+        }
+        for (viewer, o) in &out {
+            if o.kind.is_recovery() {
+                self.recovering
+                    .insert(*viewer, (o.frame_id, now + o.deadline));
             }
         }
         out
@@ -183,6 +228,15 @@ impl<B: Backend> MediaEngine<B> {
         };
         if fb.generation != handle.state().generation {
             return;
+        }
+        // The Viewer has the IDR or LTR-P frame, or one after it. Probes
+        // are numbered apart and say nothing of it.
+        if self.recovering.get(&from).is_some_and(|(id, _)| {
+            fb.frames
+                .iter()
+                .any(|f| f.frame_id >= *id && f.frame_id < probe_frame_id(0))
+        }) {
+            self.recovering.remove(&from);
         }
         if let Some(rate) = &mut self.rate {
             rate.on_feedback(from, now, &fb);
@@ -251,6 +305,7 @@ impl<B: Backend> MediaEngine<B> {
     /// watches the local Share.
     pub fn link_stats(&mut self, now: Duration, peer: EndpointId, stats: Stats) {
         self.resets.insert(peer, stats.resets);
+        self.rtts.insert(peer, stats.rtt);
         if let Some(rate) = &mut self.rate {
             rate.on_stats(peer, now, &stats);
         }

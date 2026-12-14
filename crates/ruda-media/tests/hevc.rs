@@ -128,7 +128,7 @@ fn a_viewer_that_keeps_failing_gives_up_after_the_retry_budget() {
             let outcome = receiver.receive(now, &out.bytes);
             if outcome.keyframe_needed == Some(KeyframeReason::DecoderReset) {
                 asked += 1;
-                sharer.keyframe_request(SHARE);
+                sharer.keyframe_request(SHARE, VIEWER, KeyframeReason::DecoderReset, now);
             }
             if outcome.failed && gave_up_at.is_none() {
                 gave_up_at = Some(now);

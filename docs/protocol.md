@@ -107,8 +107,16 @@ that Viewer `Delivery` on each change:
 Each frame goes on its own uni stream with a send priority: IDR over
 base (LTR-P frames included) over enhancement. Frame streams are
 non-incremental and opened in send order, so among frames of one priority
-the older one is sent whole before the next. Every frame is reset if it is
-not delivered within 250 ms. Before sending a frame to a Viewer, the Sharer
+the older one is sent whole before the next. A delta (base or enhancement)
+is reset if it is not delivered within 250 ms. An IDR or LTR-P frame gets
+one and a half times its size at that Viewer's estimated bitrate plus the
+round trip, never less than 250 ms nor more than 1 s: a large IDR on a slow
+link would otherwise always be reset and asked for again. A `VeryWeak`
+Viewer gets 250 ms for these too, so a path that cannot carry the base
+layer still pauses. A frame sent to a Viewer while such a longer IDR or
+LTR-P frame is in flight to it waits behind that frame, so its 250 ms
+count from that frame's deadline. Deadlines are
+per Viewer: one slow Viewer's IDR delays nothing sent to the others. Before sending a frame to a Viewer, the Sharer
 resets that Viewer's frames still in flight that it makes useless: any
 enhancement frame; base frames only when the new frame is an IDR or an
 LTR-P frame; an IDR only when the new frame is an IDR. These resets are
@@ -148,6 +156,10 @@ no enhancement frames at all. A path change asks for nothing.
   decodes nothing for 1 s sends one `KeyframeRequest { reason: Stall }`,
   and no other until a frame decodes again. The same 1 s without a
   decoded frame dims its tile with "Reconnecting…".
+- While an IDR or LTR-P frame is in flight to a Viewer (sent, not yet
+  acknowledged in `Feedback` and not past its deadline), the Sharer answers
+  that Viewer's `LtrRecovery` and `KeyframeRequest { reason: Loss | Stall }`
+  with nothing new: the frame on its way recovers it.
 - A still screen is not a stall. While capture has nothing new, a Sharer
   with a live, watched Share encodes its last captured frame again so that
   a base-layer frame goes out at least every 500 ms (a repeat that lands

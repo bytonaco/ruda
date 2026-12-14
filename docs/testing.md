@@ -156,3 +156,7 @@ A Balanced Share (5 Mbps, 30 fps) to one Viewer whose link drops to 3 Mbps with 
 "Before" ran the same scenario with `MemTransport` sharing bandwidth round-robin among frames of the top priority, as QUIC does with incremental streams. Resetting superseded enhancement frames without also telling rate control made things worse (about 15 fps shown, p50 100 ms, bitrate stuck at 5 Mbps): the reset frames hid the congestion that deadline resets used to report.
 
 CI catches only structural queueing, through the `ruda-sim` assertions that no frame waits in a slot longer than one frame interval and no queue grows.
+
+## Large IDR on a slow link (`ruda-sim`, `tests/large_idr.rs`)
+
+A Balanced Share whose IDRs are 15 average frames' worth (316 KB at 5 Mbps, as single frames of 145 to 316 KB appeared in a VideoToolbox run), on a link carrying exactly 5 Mbps with 20 ms of delay. `Sim::set_keyframe_frames` sizes the fake IDRs. Before the size-aware deadline the IDR needed about 0.5 s on the wire, was reset at 250 ms and asked for again: four IDRs instead of one on seed 0. The scenarios check that the IDR arrives once, that a stall it answers causes no other, that a later loss is still recovered, and that a second Viewer on a fast link sees no frame delayed past 100 ms meanwhile.
