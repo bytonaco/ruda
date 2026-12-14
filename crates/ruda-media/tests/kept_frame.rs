@@ -1,12 +1,14 @@
 //! The kept frame: a still Share answers IDR and recovery requests by
 //! encoding its last captured frame again.
 
+use ruda_capture::GpuFrame;
 use ruda_capture::fake::FakeCapture;
-use ruda_codec::EncodedFrame;
 use ruda_codec::fake::FakeEncoder;
+use ruda_codec::{EncodedFrame, Encoder, Error as CodecError};
 use ruda_media::{Share, SourceStatus, ViewerSlot};
 use ruda_proto::{EndpointId, Preset, ShareId};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 const MS: Duration = Duration::from_millis(1);
@@ -247,4 +249,115 @@ fn a_moving_share_answers_requests_with_new_frames_only() {
     assert_eq!(h.repeats(), 0);
     // 30 fps for 3 s, every captured frame encoded once.
     assert_eq!(got.len(), 90);
+}
+
+/// Drops every encode from the `from`th on (counting from 1) up to
+/// `until`, and counts the encodes it was given.
+struct Refusing {
+    inner: FakeEncoder,
+    calls: Arc<AtomicU32>,
+    from: u32,
+    until: u32,
+}
+
+impl Encoder for Refusing {
+    fn encode(&mut self, frame: GpuFrame, keyframe: bool) -> Result<EncodedFrame, CodecError> {
+        let n = self.calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if (self.from..=self.until).contains(&n) {
+            return Err(CodecError::FrameDropped);
+        }
+        self.inner.encode(frame, keyframe)
+    }
+}
+
+/// A Share whose encoder drops the encodes `from..=until`; capture went
+/// still right after the 6th frame, the one at 170 ms.
+fn refusing_share(
+    from: u32,
+    until: u32,
+) -> (Share<FakeCapture, Refusing>, ViewerSlot, Arc<AtomicU32>) {
+    let calls = Arc::new(AtomicU32::new(0));
+    let mut s = Share::new(
+        SHARE,
+        Preset::Balanced,
+        FakeCapture::new(30),
+        Refusing {
+            inner: FakeEncoder::default(),
+            calls: calls.clone(),
+            from,
+            until,
+        },
+    );
+    let slot = s.handle().add_viewer(viewer(1));
+    for t in (0..175).step_by(5) {
+        s.step(MS * t).unwrap();
+        slot.take(MS * t);
+    }
+    s.capture_mut().set_still(true);
+    (s, slot, calls)
+}
+
+fn run_refusing(
+    s: &mut Share<FakeCapture, Refusing>,
+    slot: &ViewerSlot,
+    from: u32,
+    to: u32,
+) -> Vec<(u32, Arc<EncodedFrame>)> {
+    let mut got = Vec::new();
+    for t in (from..to).step_by(5) {
+        s.step(MS * t).unwrap();
+        if let Some(f) = slot.take(MS * t) {
+            got.push((t, f));
+        }
+    }
+    got
+}
+
+#[test]
+fn the_last_frame_before_stillness_is_encoded_again_when_the_encoder_drops_it() {
+    // The 6th encode is the last captured frame.
+    let (mut s, slot, calls) = refusing_share(6, 6);
+    assert_eq!(s.handle().dropped_frames(), 1);
+    // Before the idle repeat, which a still Share sends on its own.
+    let got = run_refusing(&mut s, &slot, 175, 500);
+    assert_eq!(calls.load(Ordering::SeqCst), 7);
+    assert_eq!(got.len(), 1, "once, and no stream");
+    let (t, frame) = &got[0];
+    // One frame interval (33 ms) after the drop, to the 5 ms step.
+    assert!(*t <= 170 + 33 + 5, "at most a frame interval late: {t}");
+    assert!(!frame.keyframe, "nothing else was owed");
+    assert_eq!(frame.frame_id, 6);
+}
+
+#[test]
+fn an_encoder_that_keeps_dropping_is_asked_a_bounded_number_of_times() {
+    let (mut s, slot, calls) = refusing_share(6, u32::MAX);
+    let mut attempts = vec![];
+    let mut seen = calls.load(Ordering::SeqCst);
+    for t in (175..600).step_by(5) {
+        s.step(MS * t).unwrap();
+        slot.take(MS * t);
+        let now = calls.load(Ordering::SeqCst);
+        if now > seen {
+            attempts.push(t);
+            seen = now;
+        }
+    }
+    assert!(!attempts.is_empty(), "it tried again");
+    assert!(attempts.len() <= 5, "{attempts:?}");
+    // Never faster than the preset's 30 fps.
+    assert!(
+        attempts.windows(2).all(|w| w[1] - w[0] >= 33),
+        "{attempts:?}"
+    );
+}
+
+#[test]
+fn a_dropped_frame_with_a_newer_capture_is_not_encoded_again() {
+    let (mut s, slot, calls) = refusing_share(6, 6);
+    s.capture_mut().set_still(false);
+    let got = run_refusing(&mut s, &slot, 175, 400);
+    assert!(got.iter().all(|(_, f)| f.frame_id >= 6));
+    assert_eq!(s.handle().repeats(), 0);
+    let _ = calls;
 }

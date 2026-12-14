@@ -620,6 +620,10 @@ impl<E: Encoder> EncodeStage<E> {
                 return Ok(None);
             }
             f.repeat_due(now).or_else(|| {
+                let live = f.state.state == ShareStatus::Live && f.reconfigure.is_none();
+                if live && self.kept.redo_due() {
+                    return Some(Repeat::Dropped);
+                }
                 let watched = f.state.state == ShareStatus::Live && !f.viewers.is_empty();
                 (watched && self.kept.idle_due(now)).then_some(Repeat::Idle)
             })
@@ -634,7 +638,7 @@ impl<E: Encoder> EncodeStage<E> {
             let mut f = self.handle.lock();
             match why {
                 Repeat::Idle => f.idle_repeats += 1,
-                Repeat::Keyframe | Repeat::Recovery => f.repeats += 1,
+                Repeat::Keyframe | Repeat::Recovery | Repeat::Dropped => f.repeats += 1,
             }
         }
         self.encode_frame(frame, now, why == Repeat::Idle)?;
@@ -707,6 +711,7 @@ impl<E: Encoder> EncodeStage<E> {
         let result = self.active().encode(frame, keyframe);
         let encoded = match result {
             Ok(mut encoded) => {
+                self.kept.accepted();
                 encoded.frame_id += self.id_base;
                 self.last_id = Some(encoded.frame_id);
                 encoded.idle_repeat = idle_repeat;
@@ -717,6 +722,7 @@ impl<E: Encoder> EncodeStage<E> {
                 Arc::new(encoded)
             }
             Err(CodecError::FrameDropped) => {
+                self.kept.dropped();
                 self.handle.lock().dropped += 1;
                 // The IDR is still owed.
                 if keyframe {
