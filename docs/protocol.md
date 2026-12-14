@@ -135,7 +135,16 @@ no enhancement frames at all. A path change asks for nothing.
   none. An IDR voids every LTR frame and ack before it.
 - A live Share on a link that is up, with the Viewer not `Paused`, that
   decodes nothing for 1 s sends one `KeyframeRequest { reason: Stall }`,
-  and no other until a frame decodes again.
+  and no other until a frame decodes again. The same 1 s without a
+  decoded frame dims its tile with "Reconnecting…".
+- A still screen is not a stall. While capture has nothing new, a Sharer
+  with a live, watched Share encodes its last captured frame again so that
+  a base-layer frame goes out at least every 500 ms (a repeat that lands
+  on the enhancement layer is followed by another a frame interval later).
+  Repeats are ordinary frames, so this needs no wire change and Viewers of
+  any version stay `Live`, and only a link that really drops reaches the
+  1 s rule. Repeats stop as soon as a new frame is captured; a `Paused` or
+  `Minimised` Share sends none.
 
 ## Hello kinds
 
