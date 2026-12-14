@@ -1,7 +1,7 @@
 //! The Sharer side: capture → encode → one `Arc<EncodedFrame>` per frame,
 //! handed to every Viewer's latest-wins slot.
 
-use crate::{Error, KeyframeGate, RecoveryBudget, ShareSettings, Slot};
+use crate::{Error, KeptFrame, KeyframeGate, RecoveryBudget, Repeat, ShareSettings, Slot};
 use ruda_capture::{Capture, GpuFrame, SourceStatus};
 use ruda_codec::{EncodeConfig, EncodedFrame, Encoder, Error as CodecError, Kind};
 use ruda_proto::{Codec, EndpointId, PauseReason, Preset, ShareId, ShareState, ShareStatus};
@@ -20,6 +20,10 @@ pub type ViewerSlot = Arc<Slot<Arc<EncodedFrame>>>;
 /// A resized Source must hold its new size this long before the encoder is
 /// reconfigured; frames are scaled into the old size meanwhile.
 pub const RESIZE_DEBOUNCE: Duration = Duration::from_millis(250);
+
+/// How often a waiting encode thread checks whether the kept frame is owed
+/// again: the most a still Share adds to answering a request.
+pub const REPEAT_POLL: Duration = Duration::from_millis(10);
 
 /// Frame rate of a Quality Preset.
 pub fn preset_fps(preset: Preset) -> u32 {
@@ -58,6 +62,8 @@ struct Fanout {
     state: ShareState,
     gate: KeyframeGate,
     keyframes: u64,
+    /// Kept frames encoded again so far.
+    repeats: u64,
     viewers: BTreeMap<EndpointId, ViewerSlot>,
     /// Longest slot wait of Viewers already removed.
     removed_wait: Duration,
@@ -82,6 +88,24 @@ struct Fanout {
     /// It gave up because capture permission was taken away.
     revoked: bool,
     ltr: LtrState,
+}
+
+impl Fanout {
+    /// Why the kept frame should be encoded again at `now`, if it should.
+    /// Only a Live Share repeats, and never with a resize pending: its
+    /// kept frame has the old size.
+    fn repeat_due(&self, now: Duration) -> Option<Repeat> {
+        if self.state.state != ShareStatus::Live || self.reconfigure.is_some() {
+            return None;
+        }
+        if self.force_idr || self.gate.due(now) {
+            Some(Repeat::Keyframe)
+        } else if self.ltr.recover {
+            Some(Repeat::Recovery)
+        } else {
+            None
+        }
+    }
 }
 
 /// LTR acks of the Share's Viewers since the last IDR, and a pending
@@ -297,6 +321,11 @@ impl ShareHandle {
         self.lock().keyframes
     }
 
+    /// Kept frames encoded again so far, because capture had nothing new.
+    pub fn repeats(&self) -> u64 {
+        self.lock().repeats
+    }
+
     /// Longest any frame waited in one of this Share's slots.
     pub fn max_slot_wait(&self) -> Duration {
         let f = self.lock();
@@ -461,6 +490,8 @@ struct EncodeStage<E> {
     /// Added to every id a recreated encoder gives, which restart at 0.
     id_base: u64,
     last_id: Option<u64>,
+    /// The last captured frame, encoded again when capture has nothing new.
+    kept: KeptFrame,
 }
 
 impl<E: Encoder> EncodeStage<E> {
@@ -509,7 +540,44 @@ impl<E: Encoder> EncodeStage<E> {
         }
     }
 
+    /// Encodes a newly captured frame, and keeps it.
     fn encode(&mut self, frame: GpuFrame, now: Duration) -> Result<(), Error> {
+        let frame = self.kept.keep(frame, now);
+        self.encode_frame(frame, now)
+    }
+
+    /// Encodes the kept frame again if the Share owes a frame that only a
+    /// new picture would otherwise answer, once capture has been quiet for
+    /// a frame interval: while the screen moves the next captured frame
+    /// answers instead. Returns why it repeated.
+    fn repeat(&mut self, now: Duration) -> Result<Option<Repeat>, Error> {
+        let due = {
+            let f = self.handle.lock();
+            if f.state.state == ShareStatus::Ended
+                || f.reconfigure.is_some()
+                || self.handle.device_epoch() > self.seen_epoch
+            {
+                // The kept frame no longer fits the Source or the device.
+                self.kept.clear();
+            }
+            let interval = Duration::from_secs(1) / f.state.fps.max(1);
+            if !self.kept.quiet(now, interval) {
+                return Ok(None);
+            }
+            f.repeat_due(now)
+        };
+        let Some(why) = due else {
+            return Ok(None);
+        };
+        let Some(frame) = self.kept.repeat(now) else {
+            return Ok(None);
+        };
+        self.handle.lock().repeats += 1;
+        self.encode_frame(frame, now)?;
+        Ok(Some(why))
+    }
+
+    fn encode_frame(&mut self, frame: GpuFrame, now: Duration) -> Result<(), Error> {
         let epoch = self.handle.device_epoch();
         if epoch > self.seen_epoch {
             // Capture lost the device: the encoder moves to the new one.
@@ -668,6 +736,7 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
                 state,
                 gate: KeyframeGate::new(),
                 keyframes: 0,
+                repeats: 0,
                 viewers: BTreeMap::new(),
                 removed_wait: Duration::ZERO,
                 on_encoded: None,
@@ -706,6 +775,7 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
                 seen_epoch: 0,
                 id_base: 0,
                 last_id: None,
+                kept: KeptFrame::new(),
             },
         }
     }
@@ -735,8 +805,11 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
     /// deterministic simulation drives a Share.
     pub fn step(&mut self, now: Duration) -> Result<(), Error> {
         self.capture.run(now)?;
-        if let Some(frame) = self.capture.out.take(now) {
-            self.encode.encode(frame, now)?;
+        match self.capture.out.take(now) {
+            Some(frame) => self.encode.encode(frame, now)?,
+            None => {
+                self.encode.repeat(now)?;
+            }
         }
         Ok(())
     }
@@ -767,10 +840,11 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
             thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     let clock = clock.clone();
-                    let Some(frame) = captured.wait_take(Duration::from_millis(50), &*clock) else {
-                        continue;
+                    let done = match captured.wait_take(REPEAT_POLL, &*clock) {
+                        Some(frame) => encode.encode(frame, clock()),
+                        None => encode.repeat(clock()).map(|_| ()),
                     };
-                    if encode.encode(frame, clock()).is_err() {
+                    if done.is_err() {
                         handle.end();
                         return;
                     }

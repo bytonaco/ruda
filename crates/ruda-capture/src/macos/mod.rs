@@ -368,7 +368,11 @@ impl ScreenCapture {
                 flags: CMTimeFlags(1),
                 epoch: 0,
             });
-            cfg.setQueueDepth(4);
+            // Apple asks for surfaces back within minimumFrameInterval x
+            // (queueDepth - 1). The Share keeps its last frame for repeats,
+            // which holds one surface for as long as the screen is still:
+            // one more than the 4 the pipeline needs.
+            cfg.setQueueDepth(5);
             cfg.setShowsCursor(cursor);
             let stream = SCStream::initWithFilter_configuration_delegate(
                 SCStream::alloc(),

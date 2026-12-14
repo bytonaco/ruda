@@ -116,6 +116,26 @@ impl GpuFrame {
         }
     }
 
+    /// The capture's count of this frame; the encoder passes it on.
+    pub fn frame_id(&self) -> u64 {
+        match self {
+            #[cfg(feature = "fake")]
+            GpuFrame::Fake { frame_id, .. } => *frame_id,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            GpuFrame::Native(frame) => frame.frame_id,
+        }
+    }
+
+    /// Renumbers the frame, e.g. a kept frame encoded again.
+    pub fn set_frame_id(&mut self, id: u64) {
+        match self {
+            #[cfg(feature = "fake")]
+            GpuFrame::Fake { frame_id, .. } => *frame_id = id,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            GpuFrame::Native(frame) => frame.frame_id = id,
+        }
+    }
+
     /// Stamps a decoded frame with its capture time.
     pub fn set_capture_ts_us(&mut self, ts: u64) {
         match self {

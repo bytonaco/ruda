@@ -9,6 +9,7 @@ mod audio_out;
 mod audio_play;
 mod audio_send;
 mod engine;
+mod kept;
 mod keyframe;
 mod layers;
 mod loss;
@@ -36,6 +37,7 @@ pub use engine::{
 };
 #[cfg(feature = "fake")]
 pub use engine::{FakeBackend, FlakyDecoder, ScriptedBackend};
+pub use kept::{KeptFrame, Repeat};
 pub use keyframe::{KEYFRAME_MERGE, KeyframeGate};
 pub use layers::{
     LayerSelector, PAUSE_AFTER, PAUSE_DELAY, PROBE_ON_TIME, PathSample, RECOVER_AFTER,
@@ -60,8 +62,8 @@ pub use settings::{
     audio_bitrate, clamp_bitrate,
 };
 pub use share::{
-    Clock, Factory, Notify, RESIZE_DEBOUNCE, Share, ShareHandle, ShareThreads, ViewerSlot,
-    encode_config, preset_bitrate, preset_fps,
+    Clock, Factory, Notify, REPEAT_POLL, RESIZE_DEBOUNCE, Share, ShareHandle, ShareThreads,
+    ViewerSlot, encode_config, preset_bitrate, preset_fps,
 };
 pub use slot::{Slot, SlotStats};
 pub use stall::{STALL_UI_AFTER, StallWatch, Tile};

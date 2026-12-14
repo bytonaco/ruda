@@ -562,6 +562,14 @@ impl Sim {
         }
     }
 
+    /// Scripts the screen of the Peer's Source going still, or moving
+    /// again: a still screen captures nothing.
+    pub fn set_source_still(&mut self, peer: PeerIx, still: bool) {
+        if let Some(capture) = self.peers[peer].media.capture_mut() {
+            capture.set_still(still);
+        }
+    }
+
     /// Scripts the Peer's Source being resized to `size`.
     pub fn resize_source(&mut self, peer: PeerIx, size: (u32, u32)) {
         if let Some(capture) = self.peers[peer].media.capture_mut() {
@@ -652,6 +660,12 @@ impl Sim {
             .media
             .share()
             .map_or(0, |h| h.ltr_recoveries())
+    }
+
+    /// Kept frames the Peer's Share encoded again, capture having nothing
+    /// new.
+    pub fn repeats(&self, sharer: PeerIx) -> u64 {
+        self.peers[sharer].media.share().map_or(0, |h| h.repeats())
     }
 
     pub fn request_keyframe(&mut self, viewer: PeerIx, share: ShareId, reason: KeyframeReason) {

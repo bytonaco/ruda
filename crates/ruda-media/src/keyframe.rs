@@ -45,10 +45,14 @@ impl KeyframeGate {
         self.last = None;
     }
 
+    /// Whether a frame encoded at `now` would be an IDR, without taking it.
+    pub fn due(&self, now: Duration) -> bool {
+        self.pending && self.last.is_none_or(|last| now >= last + KEYFRAME_MERGE)
+    }
+
     /// Whether the frame encoded at `now` must be an IDR.
     pub fn take(&mut self, now: Duration) -> bool {
-        let open = self.last.is_none_or(|last| now >= last + KEYFRAME_MERGE);
-        if self.pending && open {
+        if self.due(now) {
             self.pending = false;
             self.last = Some(now);
             return true;
