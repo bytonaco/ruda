@@ -7495,6 +7495,7 @@ dependencies = [
 name = "ruda-sim"
 version = "1.0.0"
 dependencies = [
+ "ruda-codec",
  "ruda-media",
  "ruda-proto",
  "ruda-room",

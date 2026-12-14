@@ -57,9 +57,13 @@ fn still_share() -> (Share<FakeCapture, FakeEncoder>, ViewerSlot) {
 fn a_new_viewer_of_a_still_share_gets_an_idr_from_the_kept_frame() {
     let (mut s, _) = still_share();
     let idrs = s.handle().keyframes();
+    let refines = s.handle().refines();
     let late = s.handle().add_viewer(viewer(2));
     let got = run(&mut s, &late, 1000, 1100);
-    assert_eq!(got.len(), 1, "one repeat, not a stream");
+    // The IDR's refinement follows it.
+    let refined = s.handle().refines() - refines;
+    assert_eq!(got.len() as u64, 1 + refined, "one repeat, then refinement");
+    assert_eq!(s.handle().repeats(), 1);
     let (t, frame) = &got[0];
     assert_eq!(*t, 1000, "at once");
     assert!(frame.keyframe);
@@ -77,6 +81,7 @@ fn keyframe_times(got: &[(u32, Arc<EncodedFrame>)]) -> Vec<u32> {
 fn keyframe_requests_on_a_still_share_are_answered_and_merged() {
     let (mut s, first) = still_share();
     let h = s.handle();
+    let refines = h.refines();
     h.request_keyframe();
     let mut got = run(&mut s, &first, 1000, 1100);
     h.request_keyframe();
@@ -84,7 +89,11 @@ fn keyframe_requests_on_a_still_share_are_answered_and_merged() {
     h.request_keyframe();
     got.extend(run(&mut s, &first, 2000, 2100));
     assert_eq!(keyframe_times(&got), [1000, 1500, 2000]);
-    assert_eq!(got.len(), 3, "nothing but the answers");
+    assert_eq!(
+        got.len() as u64,
+        3 + h.refines() - refines,
+        "nothing but the answers and their refinement"
+    );
     assert_eq!(h.repeats(), 3);
 }
 
@@ -119,9 +128,12 @@ fn repeats_get_new_frame_ids_and_the_time_they_were_sent() {
     assert!(before.is_empty());
     s.handle().request_keyframe();
     let repeat = run(&mut s, &first, 1000, 1001).remove(0).1;
-    // 30 fps for 200 ms: frames 0 to 5 were captured, then the idle
-    // repeats took the next ids.
-    assert_eq!(repeat.frame_id, 6 + s.handle().idle_repeats());
+    // 30 fps for 200 ms: frames 0 to 5 were captured, then refinement
+    // and the idle repeats took the next ids.
+    assert_eq!(
+        repeat.frame_id,
+        6 + s.handle().refines() + s.handle().idle_repeats()
+    );
     assert_eq!(repeat.capture_ts_us, 1_000_000);
     s.capture_mut().set_still(false);
     let moving = run(&mut s, &first, 1005, 1100);
@@ -183,7 +195,9 @@ fn a_resize_drops_the_kept_frame() {
     s.capture_mut().set_still(true);
     run(&mut s, &first, 2010, 2600);
     s.handle().request_keyframe();
-    assert_eq!(run(&mut s, &first, 2600, 2700).len(), 1);
+    let got = run(&mut s, &first, 2600, 2700);
+    assert!(got[0].1.keyframe, "{:?}", got[0]);
+    assert_eq!(s.handle().repeats(), 1);
 }
 
 #[test]
@@ -208,7 +222,9 @@ fn a_device_loss_drops_the_kept_frame() {
     s.capture_mut().set_still(true);
     run(&mut s, &first, 2010, 2600);
     s.handle().request_keyframe();
-    assert_eq!(run(&mut s, &first, 2600, 2700).len(), 1);
+    let got = run(&mut s, &first, 2600, 2700);
+    assert!(got[0].1.keyframe, "{:?}", got[0]);
+    assert_eq!(s.handle().repeats(), 1);
 }
 
 #[test]

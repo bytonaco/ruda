@@ -582,6 +582,12 @@ impl Sim {
         }
     }
 
+    /// Scripts the Peer's Source showing a picture too detailed for the
+    /// bitrate: refining it never makes its frames tiny.
+    pub fn set_source_dense(&mut self, peer: PeerIx, dense: bool) {
+        self.peers[peer].faults.set_dense(dense);
+    }
+
     /// Scripts the Peer's Source being resized to `size`.
     pub fn resize_source(&mut self, peer: PeerIx, size: (u32, u32)) {
         if let Some(capture) = self.peers[peer].media.capture_mut() {
@@ -687,6 +693,12 @@ impl Sim {
             .media
             .share()
             .map_or(0, |h| h.idle_repeats())
+    }
+
+    /// Kept frames the Peer's Share encoded again to sharpen a settled
+    /// picture.
+    pub fn refines(&self, sharer: PeerIx) -> u64 {
+        self.peers[sharer].media.share().map_or(0, |h| h.refines())
     }
 
     pub fn request_keyframe(&mut self, viewer: PeerIx, share: ShareId, reason: KeyframeReason) {
@@ -972,6 +984,7 @@ impl Sim {
             if let Some(ruda_media::GpuFrame::Fake {
                 frame_id,
                 capture_ts_us,
+                ..
             }) = peer.media.display(share).and_then(|d| d.take(now))
             {
                 peer.shown.entry(share).or_default().push(frame_id);

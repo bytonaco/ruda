@@ -237,6 +237,7 @@ impl ruda_codec::Decoder for Unstamped {
         Ok(GpuFrame::Fake {
             frame_id: 0,
             capture_ts_us: 0,
+            picture: 0,
         })
     }
 }

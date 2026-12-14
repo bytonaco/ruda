@@ -64,6 +64,8 @@ struct Fanout {
     keyframes: u64,
     /// Kept frames encoded again so far to answer a request.
     repeats: u64,
+    /// Kept frames encoded again so far to sharpen a settled picture.
+    refines: u64,
     /// Kept frames encoded again so far only because the screen was still.
     idle_repeats: u64,
     /// Frames the encoder skipped.
@@ -373,6 +375,11 @@ impl ShareHandle {
         self.lock().idle_repeats
     }
 
+    /// Kept frames encoded again so far to sharpen a settled picture.
+    pub fn refines(&self) -> u64 {
+        self.lock().refines
+    }
+
     /// Frames the encoder skipped (hardware encoders do under a rate
     /// limit); none of them reached a Viewer.
     pub fn dropped_frames(&self) -> u64 {
@@ -603,8 +610,10 @@ impl<E: Encoder> EncodeStage<E> {
     /// new picture would otherwise answer, once capture has been quiet for
     /// a frame interval: while the screen moves the next captured frame
     /// answers instead. With nothing owed, a still, watched, Live Share
-    /// repeats anyway every [`IDLE_REPEAT`](crate::IDLE_REPEAT) on the
-    /// base layer. Returns why it repeated.
+    /// repeats at the frame rate while the picture is refined (see
+    /// [`Repeat::Refine`]), and then every
+    /// [`IDLE_REPEAT`](crate::IDLE_REPEAT) on the base layer. Returns why
+    /// it repeated.
     fn repeat(&mut self, now: Duration) -> Result<Option<Repeat>, Error> {
         let due = {
             let f = self.handle.lock();
@@ -621,7 +630,13 @@ impl<E: Encoder> EncodeStage<E> {
             }
             f.repeat_due(now).or_else(|| {
                 let watched = f.state.state == ShareStatus::Live && !f.viewers.is_empty();
-                (watched && self.kept.idle_due(now)).then_some(Repeat::Idle)
+                if !watched {
+                    None
+                } else if self.kept.refine_due(now) {
+                    Some(Repeat::Refine)
+                } else {
+                    self.kept.idle_due(now).then_some(Repeat::Idle)
+                }
             })
         };
         let Some(why) = due else {
@@ -634,6 +649,7 @@ impl<E: Encoder> EncodeStage<E> {
             let mut f = self.handle.lock();
             match why {
                 Repeat::Idle => f.idle_repeats += 1,
+                Repeat::Refine => f.refines += 1,
                 Repeat::Keyframe | Repeat::Recovery => f.repeats += 1,
             }
         }
@@ -707,6 +723,7 @@ impl<E: Encoder> EncodeStage<E> {
                 if encoded.layer == 0 {
                     self.kept.base_encoded(now);
                 }
+                self.kept.encoded(now, encoded.keyframe, encoded.data.len());
                 self.handle.lock().ltr.encoded(&mut encoded);
                 Arc::new(encoded)
             }
@@ -806,6 +823,7 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
                 gate: KeyframeGate::new(),
                 keyframes: 0,
                 repeats: 0,
+                refines: 0,
                 idle_repeats: 0,
                 dropped: 0,
                 viewers: BTreeMap::new(),

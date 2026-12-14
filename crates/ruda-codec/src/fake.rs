@@ -28,9 +28,17 @@ const NO_LTR_REF: u64 = u64::MAX;
 /// every this many frames after either as a long-term reference.
 pub const LTR_EVERY: u64 = 8;
 
+/// A configured fake encoder has refined a picture it was given this many
+/// times in a row after the first, with no IDR between: from then on its
+/// frames of that picture are tiny, as a real encoder's are once quality
+/// stops improving. A [dense](FakeFaults::set_dense) picture never gets
+/// there.
+pub const CONVERGE_AFTER: u64 = 8;
+
 /// Two temporal layers: base on every other frame, counted from each IDR.
 /// Opened with a config, it pads frames so a bandwidth-capped link feels
-/// the bitrate: base frames carry 60% of it, enhancement frames 40%.
+/// the bitrate: base frames carry 60% of it, enhancement frames 40%. Only
+/// repeats of a converged picture (see [`CONVERGE_AFTER`]) go unpadded.
 #[derive(Default)]
 pub struct FakeEncoder {
     kind: Kind,
@@ -44,6 +52,9 @@ pub struct FakeEncoder {
     refresh: bool,
     faults: FakeFaults,
     device: u64,
+    /// The picture last encoded, and how many times in a row it was
+    /// encoded again since it was new or an IDR.
+    picture: Option<(u64, u64)>,
 }
 
 impl FakeEncoder {
@@ -62,6 +73,7 @@ impl FakeEncoder {
             ltr: false,
             acked: Vec::new(),
             refresh: false,
+            picture: None,
         }
     }
 
@@ -96,9 +108,17 @@ impl Encoder for FakeEncoder {
         if self.faults.take_encode_failure() {
             return Err(Error::Backend("fake encoder error".into()));
         }
-        let Some((frame_id, capture_ts_us)) = frame.as_fake() else {
+        let (Some((frame_id, capture_ts_us)), Some(picture)) =
+            (frame.as_fake(), frame.fake_picture())
+        else {
             return Err(Error::Backend("not a fake frame".into()));
         };
+        let again = match self.picture {
+            Some((last, n)) if last == picture && !keyframe => n + 1,
+            _ => 0,
+        };
+        self.picture = Some((picture, again));
+        let converged = again >= CONVERGE_AFTER && !self.faults.dense();
         if keyframe {
             self.since_keyframe = 0;
             self.acked.clear();
@@ -121,7 +141,9 @@ impl Encoder for FakeEncoder {
         data.push(u8::from(keyframe));
         data.push(u8::from(ltr_mark));
         data.extend(ltr_ref.unwrap_or(NO_LTR_REF).to_le_bytes());
-        if let Some((bps, fps)) = self.rate {
+        if let Some((bps, fps)) = self.rate
+            && !converged
+        {
             // Base frames carry 60% of the bitrate on half the frames.
             let share = if layer == 0 { 6 } else { 4 };
             let bytes = u64::from(bps) / 8 * share * 2 / 10 / u64::from(fps);
@@ -250,6 +272,7 @@ impl Decoder for FakeDecoder {
         Ok(GpuFrame::Fake {
             frame_id,
             capture_ts_us: u64_at(12),
+            picture: frame_id,
         })
     }
 }

@@ -4,7 +4,7 @@
 use ruda_capture::fake::FakeCapture;
 use ruda_codec::EncodedFrame;
 use ruda_codec::fake::FakeEncoder;
-use ruda_media::{IDLE_REPEAT, STALL_UI_AFTER, Share, SourceStatus, ViewerSlot};
+use ruda_media::{IDLE_REPEAT, STALL_UI_AFTER, Share, SourceStatus, TINY_RUN, ViewerSlot};
 use ruda_proto::{EndpointId, Preset, ShareId};
 use std::sync::Arc;
 use std::time::Duration;
@@ -78,7 +78,13 @@ fn a_still_share_repeats_its_kept_frame_every_half_second() {
     assert!(*base.last().unwrap() >= 10_200 - 600, "{base:?}");
     // A trickle, not a stream: at most two frames per half second.
     assert!(got.len() <= 2 * 20 + 2, "{}", got.len());
-    assert_eq!(s.handle().idle_repeats(), got.len() as u64);
+    // This encoder's frames are tiny from the start: refinement stops
+    // after its first tiny run.
+    assert_eq!(s.handle().refines(), u64::from(TINY_RUN));
+    assert_eq!(
+        s.handle().idle_repeats() + s.handle().refines(),
+        got.len() as u64
+    );
     assert_eq!(s.handle().repeats(), 0, "nobody asked for anything");
     assert_eq!(s.handle().keyframes(), 1);
 }

@@ -6,6 +6,7 @@ fn frame(frame_id: u64) -> GpuFrame {
     GpuFrame::Fake {
         frame_id,
         capture_ts_us: frame_id * 1_000,
+        picture: frame_id,
     }
 }
 
@@ -178,4 +179,62 @@ fn a_decoder_refuses_the_other_codecs_bitstream() {
             .unwrap(),
         frame(1)
     );
+}
+
+/// Frame `frame_id` showing `picture`, as a kept frame encoded again is.
+fn showing(frame_id: u64, picture: u64) -> GpuFrame {
+    GpuFrame::Fake {
+        frame_id,
+        capture_ts_us: frame_id * 1_000,
+        picture,
+    }
+}
+
+fn config() -> ruda_codec::EncodeConfig {
+    ruda_codec::EncodeConfig {
+        width: 1280,
+        height: 720,
+        fps: 30,
+        bitrate_bps: 2_400_000,
+        kind: ruda_codec::Kind::H264,
+    }
+}
+
+#[test]
+fn repeats_of_one_picture_become_tiny_and_an_idr_or_a_new_picture_restarts() {
+    use ruda_codec::fake::CONVERGE_AFTER;
+    let mut enc = FakeEncoder::new(config());
+    let sizes = |enc: &mut FakeEncoder, from: u64, key: bool| -> Vec<usize> {
+        (0..=CONVERGE_AFTER)
+            .map(|i| {
+                enc.encode(showing(from + i, 1), key && i == 0)
+                    .unwrap()
+                    .data
+                    .len()
+            })
+            .collect()
+    };
+    let first = sizes(&mut enc, 0, true);
+    assert!(
+        first[..CONVERGE_AFTER as usize].iter().all(|n| *n >= 4_000),
+        "{first:?}"
+    );
+    assert!(*first.last().unwrap() < 64, "{first:?}");
+    // An IDR of the same picture is big again, and so are its repeats.
+    let again = sizes(&mut enc, 100, true);
+    assert_eq!(again, first);
+    // So is a new picture.
+    let moved = enc.encode(showing(200, 2), false).unwrap();
+    assert!(moved.data.len() >= 4_000);
+}
+
+#[test]
+fn a_dense_picture_never_converges() {
+    let faults = ruda_capture::fake::FakeFaults::new();
+    faults.set_dense(true);
+    let mut enc = FakeEncoder::with_faults(Some(config()), faults);
+    let sizes: Vec<usize> = (0..60)
+        .map(|i| enc.encode(showing(i, 1), i == 0).unwrap().data.len())
+        .collect();
+    assert!(sizes.iter().all(|n| *n >= 4_000), "{sizes:?}");
 }
