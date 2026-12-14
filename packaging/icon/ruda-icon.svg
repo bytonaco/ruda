@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <!-- background squircle -->
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#262626"/>
+      <stop offset="1" stop-color="#181818"/>
+    </linearGradient>
+    <linearGradient id="bgRim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.22"/>
+      <stop offset="0.35" stop-color="#fff" stop-opacity="0.04"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0.10"/>
+    </linearGradient>
+
+    <!-- back screen -->
+    <linearGradient id="back" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#2a4cf0"/>
+      <stop offset="1" stop-color="#3f7bff"/>
+    </linearGradient>
+    <radialGradient id="backSoft" cx="0.15" cy="0.1" r="0.9">
+      <stop offset="0" stop-color="#6b88ff" stop-opacity="0.6"/>
+      <stop offset="1" stop-color="#6b88ff" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- front glass tint -->
+    <linearGradient id="frontTint" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5b9bff" stop-opacity="0.72"/>
+      <stop offset="0.55" stop-color="#3fb4fb" stop-opacity="0.80"/>
+      <stop offset="1" stop-color="#2ee0f2" stop-opacity="0.90"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.34"/>
+      <stop offset="0.4" stop-color="#fff" stop-opacity="0.08"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0"/>
+    </linearGradient>
+    <!-- specular rim: bright top-left and bottom-right, faint elsewhere -->
+    <linearGradient id="rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.95"/>
+      <stop offset="0.3" stop-color="#fff" stop-opacity="0.15"/>
+      <stop offset="0.7" stop-color="#fff" stop-opacity="0.10"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0.65"/>
+    </linearGradient>
+    <linearGradient id="rimBack" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fff" stop-opacity="0.55"/>
+      <stop offset="0.4" stop-color="#fff" stop-opacity="0.06"/>
+      <stop offset="1" stop-color="#fff" stop-opacity="0.18"/>
+    </linearGradient>
+
+    <filter id="shadow" x="-20%" y="-20%" width="140%" height="140%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#000" flood-opacity="0.45"/>
+    </filter>
+    <filter id="glassShadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="22"/>
+    </filter>
+    <filter id="frost" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="26"/>
+    </filter>
+    <clipPath id="frontClip"><rect x="398" y="466" width="384" height="284" rx="62"/></clipPath>
+    <clipPath id="squircle"><rect x="100" y="100" width="824" height="824" rx="185"/></clipPath>
+  </defs>
+
+  <!-- squircle -->
+  <g filter="url(#shadow)">
+    <rect x="100" y="100" width="824" height="824" rx="185" fill="#1e1e1e"/>
+  </g>
+  <rect x="102" y="102" width="820" height="820" rx="183" fill="none" stroke="url(#bgRim)" stroke-width="4"/>
+
+  <!-- back screen -->
+  <g id="backScreen">
+    <rect x="236" y="268" width="390" height="290" rx="64" fill="url(#back)"/>
+    <rect x="236" y="268" width="390" height="290" rx="64" fill="url(#backSoft)"/>
+  </g>
+  <rect x="238" y="270" width="386" height="286" rx="62" fill="none" stroke="url(#rimBack)" stroke-width="4"/>
+
+  <!-- soft shadow the glass casts -->
+  <g clip-path="url(#squircle)">
+    <rect x="410" y="490" width="370" height="270" rx="62" fill="#000" opacity="0.45" filter="url(#glassShadow)"/>
+  </g>
+
+  <!-- front glass pane -->
+  <g clip-path="url(#frontClip)">
+    <!-- what's behind, frosted -->
+    <rect x="398" y="466" width="384" height="284" fill="#1c1c1c"/>
+    <g filter="url(#frost)">
+      <rect x="236" y="268" width="390" height="290" rx="64" fill="url(#back)"/>
+    </g>
+    <!-- tint -->
+    <rect x="398" y="466" width="384" height="284" fill="url(#frontTint)"/>
+    <!-- top sheen -->
+    <rect x="398" y="466" width="384" height="284" fill="url(#sheen)"/>
+  </g>
+  <!-- specular rim -->
+  <rect x="400" y="468" width="380" height="280" rx="60" fill="none" stroke="url(#rim)" stroke-width="4"/>
+</svg>
