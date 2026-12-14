@@ -14,4 +14,5 @@ ruda-proto.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
 ruda-capture.workspace = true
+ruda-codec.workspace = true
 ruda-media.workspace = true

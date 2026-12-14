@@ -85,3 +85,18 @@ fn resize_changes_the_size_of_the_next_frames() {
         assert!(start.elapsed() < Duration::from_secs(3), "no resized frame");
     }
 }
+
+#[test]
+#[ignore = "hw: creates IOSurface buffers"]
+fn a_buffer_made_from_luma_reads_back_the_same_picture() {
+    use ruda_capture::macos::PixelBuffer;
+    // A width whose rows the system pads, to catch stride mistakes.
+    let (w, h) = (1366u32, 100u32);
+    let luma: Vec<u8> = (0..w * h).map(|i| (i % 251) as u8).collect();
+    let pb = PixelBuffer::from_luma(w, h, &luma).unwrap();
+    assert_eq!(pb.size(), (w, h));
+    assert_eq!(pb.pixel_format(), PIXEL_420F);
+    assert!(pb.is_io_surface());
+    assert_eq!(pb.luma().unwrap(), luma);
+    assert!(PixelBuffer::from_luma(w, h, &luma[1..]).is_err());
+}

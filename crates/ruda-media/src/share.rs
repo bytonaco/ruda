@@ -64,6 +64,8 @@ struct Fanout {
     keyframes: u64,
     /// Kept frames encoded again so far.
     repeats: u64,
+    /// Frames the encoder skipped.
+    dropped: u64,
     viewers: BTreeMap<EndpointId, ViewerSlot>,
     /// Longest slot wait of Viewers already removed.
     removed_wait: Duration,
@@ -324,6 +326,12 @@ impl ShareHandle {
     /// Kept frames encoded again so far, because capture had nothing new.
     pub fn repeats(&self) -> u64 {
         self.lock().repeats
+    }
+
+    /// Frames the encoder skipped (hardware encoders do under a rate
+    /// limit); none of them reached a Viewer.
+    pub fn dropped_frames(&self) -> u64 {
+        self.lock().dropped
     }
 
     /// Longest any frame waited in one of this Share's slots.
@@ -643,6 +651,7 @@ impl<E: Encoder> EncodeStage<E> {
                 Arc::new(encoded)
             }
             Err(CodecError::FrameDropped) => {
+                self.handle.lock().dropped += 1;
                 // The IDR is still owed.
                 if keyframe {
                     self.handle.lock().gate.request();
@@ -737,6 +746,7 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
                 gate: KeyframeGate::new(),
                 keyframes: 0,
                 repeats: 0,
+                dropped: 0,
                 viewers: BTreeMap::new(),
                 removed_wait: Duration::ZERO,
                 on_encoded: None,
