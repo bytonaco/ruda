@@ -68,7 +68,7 @@ impl<B: Backend> MediaEngine<B> {
 
     /// A Viewer of the local Share lost a base frame and asks for an
     /// LTR-P frame; an IDR if the encoder has no LTR frame every Viewer
-    /// acked.
+    /// receiving video acked.
     pub fn ltr_recovery(&mut self, share_id: ShareId) {
         if let Some(handle) = self.own(share_id) {
             handle.ltr_recovery();
@@ -207,9 +207,13 @@ impl<B: Backend> MediaEngine<B> {
             };
             sender.set_delivery(delivery);
             rate.set_paused(*viewer, delivery == Delivery::Paused);
-            if before == Some(Delivery::Paused) {
-                // Resubscribed: it needs an IDR to decode again.
-                handle.request_keyframe();
+            if delivery == Delivery::Paused {
+                // No video, no acks: LTR recovery no longer waits for it.
+                handle.pause_viewer(*viewer);
+            } else if before == Some(Delivery::Paused) {
+                // Resubscribed: it needs a fresh IDR to decode again, and
+                // its acks count from there.
+                sender.start_after(handle.resume_viewer(*viewer));
             }
             events.push(MediaEvent::Delivery {
                 share_id,

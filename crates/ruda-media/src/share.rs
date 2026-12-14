@@ -111,14 +111,19 @@ impl Fanout {
 }
 
 /// LTR acks of the Share's Viewers since the last IDR, and a pending
-/// recovery.
+/// recovery. Only Viewers receiving video count: a `Paused` one gets none
+/// and so acks nothing.
 #[derive(Default)]
 struct LtrState {
+    /// Acks of each Viewer receiving video.
     acks: BTreeMap<EndpointId, BTreeSet<u64>>,
-    /// Acked by every Viewer and passed to the encoder.
+    /// Viewers that left `Paused`: they count again from the next IDR,
+    /// the first frame they get.
+    rejoining: BTreeSet<EndpointId>,
+    /// Acked by every Viewer receiving video and passed to the encoder.
     told: BTreeSet<u64>,
     /// Frame id of the last IDR: older acks mean nothing.
-    since: u64,
+    since: Option<u64>,
     /// A Viewer asked for an LTR-P frame.
     recover: bool,
     /// LTR-P frames encoded so far.
@@ -128,7 +133,8 @@ struct LtrState {
 }
 
 impl LtrState {
-    /// LTR frames every Viewer acked that the encoder has not heard of.
+    /// LTR frames every Viewer receiving video acked that the encoder has
+    /// not heard of.
     fn newly_common(&mut self) -> Vec<u64> {
         let mut sets = self.acks.values();
         let Some(first) = sets.next() else {
@@ -144,10 +150,13 @@ impl LtrState {
     fn encoded(&mut self, frame: &mut EncodedFrame) {
         if frame.keyframe {
             self.base_seq = 0;
-            self.since = frame.frame_id;
+            self.since = Some(frame.frame_id);
             self.told.clear();
             for acks in self.acks.values_mut() {
                 acks.clear();
+            }
+            for viewer in std::mem::take(&mut self.rejoining) {
+                self.acks.insert(viewer, BTreeSet::new());
             }
         } else if frame.layer == 0 {
             self.base_seq = (self.base_seq + 1) & 0x0F;
@@ -203,6 +212,7 @@ impl ShareHandle {
     pub fn remove_viewer(&self, viewer: EndpointId) {
         let mut f = self.lock();
         f.ltr.acks.remove(&viewer);
+        f.ltr.rejoining.remove(&viewer);
         if let Some(slot) = f.viewers.remove(&viewer) {
             slot.close();
             f.removed_wait = f.removed_wait.max(slot.stats().max_wait);
@@ -296,19 +306,45 @@ impl ShareHandle {
         self.lock().gate.request();
     }
 
-    /// `viewer` decoded the LTR frame `frame_id`.
+    /// `viewer` decoded the LTR frame `frame_id`. A `Paused` Viewer's acks,
+    /// or one's still waiting for its IDR, mean nothing.
     pub fn ltr_ack(&self, viewer: EndpointId, frame_id: u64) {
         let mut f = self.lock();
         let since = f.ltr.since;
-        if frame_id >= since
+        if since.is_some_and(|since| frame_id >= since)
             && let Some(acks) = f.ltr.acks.get_mut(&viewer)
         {
             acks.insert(frame_id);
         }
     }
 
+    /// `viewer` is `Paused`: it gets no video, so the LTR frames the
+    /// encoder may refer to no longer wait for its acks.
+    pub fn pause_viewer(&self, viewer: EndpointId) {
+        let mut f = self.lock();
+        f.ltr.acks.remove(&viewer);
+        f.ltr.rejoining.remove(&viewer);
+    }
+
+    /// `viewer` left `Paused`: asks for an IDR, and the Viewer counts
+    /// towards LTR frames again from the first IDR encoded after this.
+    /// Returns the frame id of the last IDR before it: the Viewer must
+    /// start at a later one (see [`ViewerSender::start_after`]).
+    ///
+    /// [`ViewerSender::start_after`]: crate::ViewerSender::start_after
+    pub fn resume_viewer(&self, viewer: EndpointId) -> Option<u64> {
+        let mut f = self.lock();
+        if f.viewers.contains_key(&viewer) {
+            f.ltr.acks.remove(&viewer);
+            f.ltr.rejoining.insert(viewer);
+            f.gate.request();
+        }
+        f.ltr.since
+    }
+
     /// A Viewer lost a base frame: the next frame is an LTR-P frame if
-    /// the encoder has an LTR frame every Viewer acked, else an IDR.
+    /// the encoder has an LTR frame every Viewer receiving video acked,
+    /// else an IDR.
     pub fn ltr_recovery(&self) {
         self.lock().ltr.recover = true;
     }
@@ -637,7 +673,8 @@ impl<E: Encoder> EncodeStage<E> {
             self.active().ack_ltr(frame_id - id_base);
         }
         if recover && !keyframe && !self.active().refresh_ltr() {
-            // No LTR frame every Viewer has: an IDR, merged as usual.
+            // No LTR frame every Viewer receiving video has: an IDR,
+            // merged as usual.
             let mut f = self.handle.lock();
             f.gate.request();
             keyframe = f.gate.take(now);

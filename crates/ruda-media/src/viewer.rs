@@ -57,6 +57,8 @@ pub struct ViewerSender {
     share: ShareHandle,
     slot: ViewerSlot,
     awaiting_keyframe: bool,
+    /// The first IDR sent must be newer than this one.
+    after_keyframe: Option<u64>,
     delivery: Delivery,
     /// The generation of the last frame sent: a new one means a new
     /// encoder, which this Viewer joins at its IDR.
@@ -69,6 +71,7 @@ impl ViewerSender {
             share: share.clone(),
             slot,
             awaiting_keyframe: true,
+            after_keyframe: None,
             delivery: Delivery::Full,
             generation: share.state().generation,
         }
@@ -81,6 +84,14 @@ impl ViewerSender {
             self.awaiting_keyframe = true;
         }
         self.delivery = delivery;
+    }
+
+    /// Waits for an IDR newer than `keyframe`, the last one encoded when
+    /// this Viewer left `Paused` (from [`ShareHandle::resume_viewer`]):
+    /// from that IDR on its LTR acks count, so it must not start earlier.
+    pub fn start_after(&mut self, keyframe: Option<u64>) {
+        self.awaiting_keyframe = true;
+        self.after_keyframe = keyframe;
     }
 
     /// A probe of `bytes` padding, numbered `frame_id` outside the
@@ -110,10 +121,16 @@ impl ViewerSender {
             self.generation = generation;
             self.awaiting_keyframe = true;
         }
-        if !carries(self.delivery, frame.layer) || (self.awaiting_keyframe && !frame.keyframe) {
+        let too_old = self
+            .after_keyframe
+            .is_some_and(|after| frame.frame_id <= after);
+        if !carries(self.delivery, frame.layer)
+            || (self.awaiting_keyframe && (!frame.keyframe || too_old))
+        {
             return None;
         }
         self.awaiting_keyframe = false;
+        self.after_keyframe = None;
         let state = self.share.state();
         let header = VideoFrameHeader {
             share_id: state.share_id,

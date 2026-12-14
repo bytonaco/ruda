@@ -3,7 +3,7 @@
 //! frame-id gaps and path changes need nothing; a frozen Share asks for
 //! one `Stall` IDR. Each run over many seeds.
 
-use ruda_proto::{ControlMessage, KeyframeReason, ShareId};
+use ruda_proto::{ControlMessage, Delivery, KeyframeReason, ShareId};
 use ruda_room::{JoinState, MemberStatus};
 use ruda_sim::{Lose, PeerIx, Sim, check};
 use ruda_transport::{IDLE_TIMEOUT, Path};
@@ -69,6 +69,81 @@ fn lost_base_frame_recovers_with_an_ltr_p_frame() {
         assert_eq!(sim.keyframe_times(owner).len(), idrs, "no IDR");
         keeps_showing(sim, viewer, share);
     });
+}
+
+/// A Room Owner sharing with LTR, watched by two Members for 2 s.
+fn watched_by_two(sim: &mut Sim) -> (PeerIx, PeerIx, PeerIx, ShareId) {
+    let owner = sim.add_owner("Owner");
+    sim.set_ltr(owner, true);
+    let invite = sim.invite(owner);
+    let mut viewers = Vec::new();
+    for name in ["Fast", "Slow"] {
+        let viewer = sim.add_joiner(name, invite.clone());
+        assert!(sim.run_until(SECOND, |s| s.requests(owner) == [viewer]));
+        sim.admit(owner, viewer);
+        assert!(sim.run_until(SECOND, |s| matches!(
+            s.join_state(viewer),
+            JoinState::Admitted(_)
+        )));
+        viewers.push(viewer);
+    }
+    let share = sim.start_share(owner).unwrap();
+    assert!(sim.run_until(SECOND, |s| {
+        viewers.iter().all(|&v| s.shares_seen(v).len() == 1)
+    }));
+    for &viewer in &viewers {
+        sim.watch(viewer, share);
+    }
+    sim.run_for(2 * SECOND);
+    (owner, viewers[0], viewers[1], share)
+}
+
+/// Caps the link to `viewer` at `bps`, or lifts the cap.
+fn cap(sim: &mut Sim, owner: PeerIx, viewer: PeerIx, bps: Option<u64>) {
+    let mut link = sim.link(owner, viewer);
+    link.bandwidth = bps.map(|b| b / 8);
+    sim.set_link(owner, viewer, link);
+}
+
+#[test]
+fn a_paused_viewer_does_not_turn_another_viewers_ltr_recovery_into_an_idr() {
+    check(
+        "a_paused_viewer_does_not_turn_another_viewers_ltr_recovery_into_an_idr",
+        |sim| {
+            let (owner, fast, slow, share) = watched_by_two(sim);
+            cap(sim, owner, slow, Some(150_000));
+            assert!(sim.run_until(20 * SECOND, |s| s.delivery(slow, share) == Delivery::Paused));
+            // The fast Viewer acks LTR frames the paused one never gets.
+            sim.run_for(2 * SECOND);
+            let idrs = sim.keyframe_times(owner).len();
+            let recoveries = sim.ltr_recoveries(owner);
+
+            sim.lose_next(owner, fast, Lose::Base);
+            sim.run_for(SECOND);
+            assert_eq!(ltr_requests(sim, fast), 1);
+            assert_eq!(sim.ltr_recoveries(owner), recoveries + 1);
+            assert_eq!(sim.keyframe_times(owner).len(), idrs, "no IDR");
+            keeps_showing(sim, fast, share);
+
+            // Leaving Paused starts from a fresh IDR, and the Viewer counts
+            // again from there: both decode every frame after.
+            cap(sim, owner, slow, None);
+            assert!(sim.run_until(15 * SECOND, |s| s.delivery(slow, share) != Delivery::Paused));
+            let resumed = sim.shown(slow, share).len();
+            assert!(sim.run_until(3 * SECOND, |s| s.shown(slow, share).len() > resumed));
+            assert!(sim.keyframe_times(owner).len() > idrs);
+            assert!(sim.run_until(30 * SECOND, |s| s.delivery(slow, share) == Delivery::Full));
+            sim.run_for(SECOND);
+            let idrs = sim.keyframe_times(owner).len();
+            let recoveries = sim.ltr_recoveries(owner);
+            sim.lose_next(owner, slow, Lose::Base);
+            sim.run_for(SECOND);
+            assert_eq!(sim.ltr_recoveries(owner), recoveries + 1);
+            assert_eq!(sim.keyframe_times(owner).len(), idrs, "no IDR");
+            keeps_showing(sim, fast, share);
+            keeps_showing(sim, slow, share);
+        },
+    );
 }
 
 #[test]

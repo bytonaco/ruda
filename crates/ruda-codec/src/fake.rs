@@ -1,5 +1,7 @@
-//! Fake codec: the "bitstream" is the frame's id, capture time, layer and
-//! keyframe flag, so a decoder can read back exactly what was encoded.
+//! Fake codec: the "bitstream" is the frame's id, capture time, layer,
+//! keyframe flag, LTR mark and the LTR frame an LTR-P frame refers to, so a
+//! decoder can read back exactly what was encoded and refuse an LTR-P
+//! frame whose LTR frame it never decoded.
 
 use ruda_capture::fake::FakeFaults;
 
@@ -15,7 +17,12 @@ fn magic(kind: Kind) -> &'static [u8; 4] {
         Kind::Hevc => MAGIC_HEVC,
     }
 }
-const LEN: usize = 4 + 8 + 8 + 1 + 1;
+const LEN: usize = 4 + 8 + 8 + 1 + 1 + 1 + 8;
+const KEYFRAME_AT: usize = 21;
+const LTR_MARK_AT: usize = 22;
+const LTR_REF_AT: usize = 23;
+/// `LTR_REF_AT` of a frame that refers to no LTR frame.
+const NO_LTR_REF: u64 = u64::MAX;
 
 /// An LTR-capable fake encoder marks the IDR, every recovery frame and
 /// every this many frames after either as a long-term reference.
@@ -97,6 +104,8 @@ impl Encoder for FakeEncoder {
             self.acked.clear();
         }
         let refs_ltr = !keyframe && std::mem::take(&mut self.refresh);
+        // The newest acked LTR frame.
+        let ltr_ref = refs_ltr.then(|| self.acked.iter().max().copied()).flatten();
         if refs_ltr {
             // An LTR-P frame restarts the pattern on the base layer.
             self.since_keyframe = 0;
@@ -110,6 +119,8 @@ impl Encoder for FakeEncoder {
         data.extend(capture_ts_us.to_le_bytes());
         data.push(layer);
         data.push(u8::from(keyframe));
+        data.push(u8::from(ltr_mark));
+        data.extend(ltr_ref.unwrap_or(NO_LTR_REF).to_le_bytes());
         if let Some((bps, fps)) = self.rate {
             // Base frames carry 60% of the bitrate on half the frames.
             let share = if layer == 0 { 6 } else { 4 };
@@ -170,6 +181,8 @@ impl Encoder for FakeEncoder {
 pub struct FakeDecoder {
     kind: Kind,
     has_reference: bool,
+    /// LTR frames decoded since the last keyframe.
+    ltrs: Vec<u64>,
     faults: FakeFaults,
     device: u64,
 }
@@ -180,6 +193,7 @@ impl FakeDecoder {
         FakeDecoder {
             kind: Kind::H264,
             has_reference: false,
+            ltrs: Vec::new(),
             device: faults.device(),
             faults,
         }
@@ -214,14 +228,27 @@ impl Decoder for FakeDecoder {
             return Err(Error::Backend("not a fake access unit".into()));
         }
         let u64_at = |i: usize| u64::from_le_bytes(data[i..i + 8].try_into().expect("8 bytes"));
-        let keyframe = data[LEN - 1] == 1;
+        let keyframe = data[KEYFRAME_AT] == 1;
+        let frame_id = u64_at(4);
         // Bytes past LEN are padding.
         if !keyframe && !self.has_reference {
             return Err(Error::NeedKeyframe);
         }
+        let ltr_ref = u64_at(LTR_REF_AT);
+        if ltr_ref != NO_LTR_REF && !self.ltrs.contains(&ltr_ref) {
+            return Err(Error::Backend(format!(
+                "LTR-P frame {frame_id} refers to LTR frame {ltr_ref}, never decoded"
+            )));
+        }
+        if keyframe {
+            self.ltrs.clear();
+        }
+        if data[LTR_MARK_AT] == 1 {
+            self.ltrs.push(frame_id);
+        }
         self.has_reference = true;
         Ok(GpuFrame::Fake {
-            frame_id: u64_at(4),
+            frame_id,
             capture_ts_us: u64_at(12),
         })
     }
