@@ -55,6 +55,17 @@ pub struct Stats {
     pub path: Path,
 }
 
+/// A received frame and when its bytes arrived, as ages at the moment it
+/// was handed over, so they hold on any clock the caller keeps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceivedFrame {
+    pub bytes: Vec<u8>,
+    /// How long before the hand-over its first byte arrived.
+    pub first_byte_ago: Duration,
+    /// How long before the hand-over its last byte arrived.
+    pub last_byte_ago: Duration,
+}
+
 /// Handle to a frame passed to `send_frame`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct FrameId(pub u64);
@@ -87,7 +98,12 @@ pub trait Connection {
     /// Resets a frame not yet delivered because a newer one supersedes it;
     /// counted in [`Stats::superseded`]. Does nothing once it arrived.
     fn reset_frame(&mut self, id: FrameId);
-    fn recv_frame(&mut self) -> Option<Vec<u8>>;
+    /// The next whole frame, with when its first and last bytes arrived,
+    /// stamped as they arrived.
+    fn recv_frame_timed(&mut self) -> Option<ReceivedFrame>;
+    fn recv_frame(&mut self) -> Option<Vec<u8>> {
+        self.recv_frame_timed().map(|f| f.bytes)
+    }
     /// Unreliable, unordered.
     fn send_datagram(&mut self, bytes: Vec<u8>) -> Result<(), Error>;
     fn recv_datagram(&mut self) -> Option<Vec<u8>>;

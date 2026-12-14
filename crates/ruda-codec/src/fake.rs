@@ -127,7 +127,9 @@ impl Encoder for FakeEncoder {
         if let Some((bps, fps)) = self.rate {
             // Base frames carry 60% of the bitrate on half the frames.
             let share = if layer == 0 { 6 } else { 4 };
-            let bytes = u64::from(bps) / 8 * share * 2 / 10 / u64::from(fps);
+            let bytes = u64::from(bps) / 8 * share * 2 / 10 / u64::from(fps)
+                * self.faults.size_halves(frame_id)
+                / 2;
             data.resize((bytes as usize).max(LEN), 0);
         }
         Ok(EncodedFrame {

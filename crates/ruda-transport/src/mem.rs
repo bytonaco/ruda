@@ -9,7 +9,8 @@
 //! link are lost.
 
 use crate::{
-    CloseReason, Connection, Error, FrameId, IDLE_TIMEOUT, Path, PeerId, Priority, Stats, Transport,
+    CloseReason, Connection, Error, FrameId, IDLE_TIMEOUT, Path, PeerId, Priority, ReceivedFrame,
+    Stats, Transport,
 };
 use ruda_proto::{CloseCode, RecvLimits, Verdict};
 use std::cell::RefCell;
@@ -66,6 +67,8 @@ struct Queued {
     deadline: Duration,
     /// Wire time still needed, at the bandwidth it was sent with.
     left: Duration,
+    /// When its first byte went on the wire.
+    started: Option<Duration>,
 }
 
 impl Queued {
@@ -83,7 +86,8 @@ struct Outbound {
     clock: Duration,
     last_control: Duration,
     control: VecDeque<(Duration, Vec<u8>)>,
-    frames: Vec<(Duration, FrameId, Vec<u8>)>,
+    /// (last byte arrives, id, bytes, first byte arrives)
+    frames: Vec<(Duration, FrameId, Vec<u8>, Duration)>,
     datagrams: Vec<(Duration, Vec<u8>)>,
     close: Option<(Duration, CloseCode)>,
     delivered_bytes: u64,
@@ -95,7 +99,8 @@ struct Outbound {
 #[derive(Default)]
 struct Inbound {
     control: VecDeque<Vec<u8>>,
-    frames: VecDeque<Vec<u8>>,
+    /// (bytes, first byte arrived, last byte arrived)
+    frames: VecDeque<(Vec<u8>, Duration, Duration)>,
     datagrams: VecDeque<Vec<u8>>,
     closed: Option<CloseReason>,
     /// The same receive limits the iroh transport applies.
@@ -167,12 +172,16 @@ impl Net {
             let next = (out.clock + out.queue[i].left)
                 .min(first_expiry.expect("queue is not empty").max(out.clock))
                 .min(upto.max(out.clock));
+            if next > out.clock || out.queue[i].left.is_zero() {
+                out.queue[i].started.get_or_insert(out.clock);
+            }
             out.queue[i].left -= next - out.clock;
             out.clock = next;
             let mut changed = false;
             if out.queue[i].left.is_zero() && out.clock <= out.queue[i].expiry(delay) {
                 let q = out.queue.remove(i);
-                out.frames.push((out.clock + delay, q.id, q.bytes));
+                let first = q.started.unwrap_or(out.clock) + delay;
+                out.frames.push((out.clock + delay, q.id, q.bytes, first));
                 changed = true;
             }
             let before = out.queue.len();
@@ -199,12 +208,12 @@ impl Net {
                 inb.control.push_back(bytes);
             }
         }
-        out.frames.sort_by_key(|(at, id, _)| (*at, *id));
+        out.frames.sort_by_key(|(at, id, ..)| (*at, *id));
         let n = out.frames.partition_point(|(at, ..)| *at <= cutoff);
-        for (_, _, bytes) in out.frames.drain(..n) {
+        for (last, _, bytes, first) in out.frames.drain(..n) {
             out.delivered_bytes += bytes.len() as u64;
             if open {
-                inb.frames.push_back(bytes);
+                inb.frames.push_back((bytes, first, last));
             }
         }
         out.datagrams.sort_by_key(|(at, _)| *at);
@@ -462,6 +471,7 @@ impl Connection for MemConnection {
             enqueued: now,
             deadline: now + deadline,
             left,
+            started: None,
         });
         net.pump(self.key, self.side, now);
         Ok(id)
@@ -478,14 +488,21 @@ impl Connection for MemConnection {
         }
     }
 
-    fn recv_frame(&mut self) -> Option<Vec<u8>> {
+    fn recv_frame_timed(&mut self) -> Option<ReceivedFrame> {
         loop {
             let verdict = {
                 let mut net = self.net.0.borrow_mut();
+                let now = net.now;
                 let inb = &mut net.conns[self.key].inb[self.side];
-                let bytes = inb.frames.pop_front()?;
+                let (bytes, first, last) = inb.frames.pop_front()?;
                 match inb.limits.check_stream(&bytes) {
-                    Verdict::Accept => return Some(bytes),
+                    Verdict::Accept => {
+                        return Some(ReceivedFrame {
+                            bytes,
+                            first_byte_ago: now.saturating_sub(first),
+                            last_byte_ago: now.saturating_sub(last),
+                        });
+                    }
                     verdict => verdict,
                 }
             };

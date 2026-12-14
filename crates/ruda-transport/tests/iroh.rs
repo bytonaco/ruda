@@ -274,6 +274,26 @@ async fn close_arrives_after_the_control_bytes_before_it() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_frame_reports_when_its_first_and_last_bytes_arrived() {
+    let relay = relay().await;
+    let (mut a, mut b) = (transport(&relay).await, transport(&relay).await);
+    let (mut ca, mut cb) = pair(&mut a, &mut b).await;
+
+    // Big enough to take many packets, even on loopback.
+    let sent = Instant::now();
+    ca.send_frame(vec![7; 3_000_000], Priority::Base, Duration::from_secs(10))
+        .unwrap();
+    let got = wait("frame", || cb.recv_frame_timed()).await;
+    let now = Instant::now();
+    assert_eq!(got.bytes.len(), 3_000_000);
+    // Stamped as the bytes arrived, not when the frame was polled.
+    let ages = (got.first_byte_ago, got.last_byte_ago);
+    assert!(ages.0 > ages.1, "{ages:?}");
+    assert!(now - got.first_byte_ago >= sent);
+    assert!(got.last_byte_ago < Duration::from_secs(1));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn frames_and_datagrams_reach_the_peer() {
     let relay = relay().await;
     let (mut a, mut b) = (transport(&relay).await, transport(&relay).await);

@@ -757,6 +757,12 @@ impl Sim {
         self.peers[peer].faults.lose_captures(n);
     }
 
+    /// One frame in every `n` the Peer encodes is complex and big; the
+    /// others shrink so the bitrate holds.
+    pub fn complex_every(&mut self, peer: PeerIx, n: u32) {
+        self.peers[peer].faults.complex_every(n);
+    }
+
     /// The Peer's next `n` encodes drop their frame.
     pub fn drop_encodes(&mut self, peer: PeerIx, n: u32) {
         self.peers[peer].faults.drop_encodes(n);
@@ -1074,7 +1080,7 @@ impl Sim {
             while let Some(bytes) = link.conn.recv_control() {
                 link.decoder.push(&bytes);
             }
-            let frames: Vec<_> = std::iter::from_fn(|| link.conn.recv_frame()).collect();
+            let frames: Vec<_> = std::iter::from_fn(|| link.conn.recv_frame_timed()).collect();
             let datagrams: Vec<_> = std::iter::from_fn(|| link.conn.recv_datagram()).collect();
             let relay_url = link.conn.remote_relay_url();
             let mut msgs = Vec::new();
@@ -1093,9 +1099,9 @@ impl Sim {
                 self.deliver(ix, remote, &relay_url, now, msg);
             }
             let peer = &mut self.peers[ix];
-            for bytes in frames {
+            for frame in frames {
                 *peer.frames_from.entry(remote).or_default() += 1;
-                peer.media.receive(now, &bytes);
+                peer.media.receive_frame(now, &frame);
             }
             for bytes in datagrams {
                 peer.media.receive_datagram(now, remote, &bytes);

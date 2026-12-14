@@ -25,6 +25,7 @@ struct Script {
     rejected: AtomicU32,
     lost: AtomicU32,
     dropped: AtomicU32,
+    complex_every: AtomicU32,
 }
 
 impl FakeFaults {
@@ -100,6 +101,22 @@ impl FakeFaults {
     /// The next `n` encodes drop their frame, as a hardware encoder may.
     pub fn drop_encodes(&self, n: u32) {
         self.0.drops.store(n, Ordering::SeqCst);
+    }
+
+    /// One frame in every `n` is complex, and big: it carries as many
+    /// bytes as `(n + 1) / 2` ordinary frames, the other `n - 1` half as
+    /// many, so the bitrate holds. 0 or 1 turns it off.
+    pub fn complex_every(&self, n: u32) {
+        self.0.complex_every.store(n, Ordering::SeqCst);
+    }
+
+    /// How much bigger than nominal frame `frame_id` is, in halves.
+    pub fn size_halves(&self, frame_id: u64) -> u64 {
+        match u64::from(self.0.complex_every.load(Ordering::SeqCst)) {
+            0 | 1 => 2,
+            n if frame_id.is_multiple_of(n) => n + 1,
+            _ => 1,
+        }
     }
 
     /// Frames capture pacing has rejected so far.
