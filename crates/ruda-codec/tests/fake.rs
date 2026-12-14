@@ -57,6 +57,7 @@ fn a_configured_encoder_sizes_frames_to_its_bitrate() {
         fps: 30,
         bitrate_bps: 2_400_000,
         kind: ruda_codec::Kind::H264,
+        max_qp: None,
     };
     let mut enc = FakeEncoder::new(config);
     let mut dec = FakeDecoder::default();
@@ -76,6 +77,7 @@ fn the_base_layer_carries_sixty_percent_of_the_bitrate() {
         fps: 30,
         bitrate_bps: 2_400_000,
         kind: ruda_codec::Kind::H264,
+        max_qp: None,
     };
     let mut enc = FakeEncoder::new(config);
     assert_eq!(enc.temporal_layers(), 2);
@@ -167,6 +169,7 @@ fn a_decoder_refuses_the_other_codecs_bitstream() {
         fps: 30,
         bitrate_bps: 1_000_000,
         kind: Kind::Hevc,
+        max_qp: None,
     };
     let hevc = FakeEncoder::with_kind(config, Kind::Hevc)
         .encode(frame(1), true)

@@ -13,6 +13,8 @@ pub struct ScriptedBackend {
     faults: FakeFaults,
     /// Its encoders mark LTR frames and recover from acked ones.
     pub ltr: bool,
+    /// Its encoders run under this max QP (the preset's own is not used).
+    pub max_qp: Option<u8>,
     /// Every HEVC decode fails, as on a driver that advertised HEVC but
     /// breaks when used.
     pub broken_hevc_decode: bool,
@@ -24,6 +26,7 @@ impl ScriptedBackend {
         ScriptedBackend {
             faults,
             ltr: false,
+            max_qp: None,
             broken_hevc_decode: false,
         }
     }
@@ -83,10 +86,9 @@ impl Backend for ScriptedBackend {
         settings: &ShareSettings,
         size: (u32, u32),
     ) -> Result<Self::Encoder, Error> {
-        let encoder = ruda_codec::fake::FakeEncoder::with_faults(
-            Some(settings.encode_config(size)),
-            self.faults.clone(),
-        );
+        let mut config = settings.encode_config(size);
+        config.max_qp = self.max_qp;
+        let encoder = ruda_codec::fake::FakeEncoder::with_faults(Some(config), self.faults.clone());
         Ok(if self.ltr {
             encoder.with_ltr()
         } else {

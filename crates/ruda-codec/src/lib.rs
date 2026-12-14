@@ -62,6 +62,9 @@ pub struct EncodeConfig {
     pub bitrate_bps: u32,
     /// The codec the encoder makes, and keeps when it is reconfigured.
     pub kind: Kind,
+    /// Highest quantizer the rate control may use; `None` leaves it to the
+    /// encoder. Caps blur on a page of text, at the cost of bigger frames.
+    pub max_qp: Option<u8>,
 }
 
 /// One encoder output. Shared by every Viewer as an `Arc`.

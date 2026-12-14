@@ -132,7 +132,10 @@ impl MfEncoder {
                 .ProcessMessage(MFT_MESSAGE_SET_D3D_MANAGER, manager.as_raw() as usize)
                 .map_err(|_| Error::NoHardware)?;
             let api: ICodecAPI = transform.cast().map_err(fail("ICodecAPI"))?;
-            let mut rec = Recorder::new(format!("{} ({kind:?})", mft.name));
+            let cap = config
+                .max_qp
+                .map_or_else(String::new, |q| format!(", max QP {q}"));
+            let mut rec = Recorder::new(format!("{} ({kind:?}{cap})", mft.name));
             // Before the media types, as some MFTs read them only then.
             let ok = set(&api, &CODECAPI_AVLowLatencyMode, VARIANT::from(true));
             rec.set("low latency mode", ok);
@@ -183,6 +186,16 @@ impl MfEncoder {
             } else {
                 Ltr::default()
             };
+            // Optional, and before the media types: a driver that refuses
+            // it keeps encoding without a cap, and the refusal is logged.
+            if let Some(qp) = config.max_qp {
+                let ok = set(
+                    &api,
+                    &CODECAPI_AVEncVideoMaxQP,
+                    VARIANT::from(u32::from(qp)),
+                );
+                rec.set("max QP", ok);
+            }
             announce(rec.finish());
             let output = video_type(&subtype(kind), &config).map_err(fail("output type"))?;
             output

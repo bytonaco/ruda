@@ -15,6 +15,7 @@ const BALANCED: EncodeConfig = EncodeConfig {
     fps: 30,
     bitrate_bps: 5_000_000,
     kind: Kind::H264,
+    max_qp: None,
 };
 
 fn frame(frame_id: u64, luma: u8) -> GpuFrame {
@@ -259,6 +260,7 @@ fn a_reconfigured_hevc_encoder_gives_hevc_of_the_new_size_that_decodes() {
         width: 640,
         height: 360,
         kind: Kind::Hevc,
+        max_qp: None,
         ..BALANCED
     };
     enc.reconfigure(small).unwrap();

@@ -9,6 +9,56 @@ use ruda_proto::{Codec, Preset};
 pub const MIN_BITRATE: u32 = 500_000;
 pub const MAX_BITRATE: u32 = 20_000_000;
 
+/// An encoder platform, for settings that differ by what was measured on it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Platform {
+    Macos,
+    Windows,
+}
+
+impl Platform {
+    /// The platform this build runs on; Windows anywhere else (no hardware
+    /// encoder there, so nothing reads it).
+    pub const fn current() -> Self {
+        if cfg!(target_os = "macos") {
+            Platform::Macos
+        } else {
+            Platform::Windows
+        }
+    }
+}
+
+/// Maximum QP of the preset's encoder, so a page of text is readable on the
+/// first frame after a scene change instead of sharpening later. A knob per
+/// platform: it ships only where `ruda-bench --scenario text-pages` showed
+/// it helps without frame drops or latency over budget (docs/testing.md,
+/// "Maximum QP"). Light never has one.
+pub const fn text_max_qp(preset: Preset, platform: Platform) -> Option<u8> {
+    max_qp_of(preset, platform, MACOS_MAX_QP, WINDOWS_MAX_QP)
+}
+
+/// [`text_max_qp`] for the given per-platform knobs.
+pub const fn max_qp_of(
+    preset: Preset,
+    platform: Platform,
+    macos: Option<u8>,
+    windows: Option<u8>,
+) -> Option<u8> {
+    match (preset, platform) {
+        (Preset::Light, _) => None,
+        (_, Platform::Macos) => macos,
+        (_, Platform::Windows) => windows,
+    }
+}
+
+/// Smooth and Balanced on VideoToolbox: off. `ruda-bench --scenario
+/// text-pages` showed no gain (docs/testing.md, "Maximum QP"), and the
+/// larger first frame misses the send deadline in `ruda-sim`.
+const MACOS_MAX_QP: Option<u8> = None;
+/// Smooth and Balanced on Media Foundation: off, not measured (no Windows
+/// GPU in the run that added the knob).
+const WINDOWS_MAX_QP: Option<u8> = None;
+
 /// The frame rates the dialog offers.
 pub const FPS_CHOICES: [u32; 3] = [15, 30, 60];
 
@@ -177,6 +227,7 @@ impl ShareSettings {
             fps: self.fps,
             bitrate_bps: self.target_bitrate(),
             kind: Kind::H264,
+            max_qp: text_max_qp(self.base, Platform::current()),
         }
     }
 }
