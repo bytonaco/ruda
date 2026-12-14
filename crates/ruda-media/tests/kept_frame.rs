@@ -119,13 +119,17 @@ fn repeats_get_new_frame_ids_and_the_time_they_were_sent() {
     assert!(before.is_empty());
     s.handle().request_keyframe();
     let repeat = run(&mut s, &first, 1000, 1001).remove(0).1;
-    // 30 fps for 200 ms: frames 0 to 5 were captured.
-    assert_eq!(repeat.frame_id, 6);
+    // 30 fps for 200 ms: frames 0 to 5 were captured, then the idle
+    // repeats took the next ids.
+    assert_eq!(repeat.frame_id, 6 + s.handle().idle_repeats());
     assert_eq!(repeat.capture_ts_us, 1_000_000);
     s.capture_mut().set_still(false);
     let moving = run(&mut s, &first, 1005, 1100);
     let ids: Vec<u64> = moving.iter().map(|(_, f)| f.frame_id).collect();
-    assert!(ids.first().is_some_and(|id| *id > 6), "{ids:?}");
+    assert!(
+        ids.first().is_some_and(|id| *id > repeat.frame_id),
+        "{ids:?}"
+    );
     assert!(ids.windows(2).all(|w| w[1] > w[0]), "{ids:?}");
 }
 

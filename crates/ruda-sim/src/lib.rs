@@ -674,6 +674,15 @@ impl Sim {
         self.peers[sharer].media.share().map_or(0, |h| h.repeats())
     }
 
+    /// Kept frames the Peer's Share encoded again only because its screen
+    /// was still.
+    pub fn idle_repeats(&self, sharer: PeerIx) -> u64 {
+        self.peers[sharer]
+            .media
+            .share()
+            .map_or(0, |h| h.idle_repeats())
+    }
+
     pub fn request_keyframe(&mut self, viewer: PeerIx, share: ShareId, reason: KeyframeReason) {
         self.peers[viewer]
             .shares
