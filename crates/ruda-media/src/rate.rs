@@ -350,6 +350,16 @@ impl RateController {
         self.viewers.remove(&viewer);
     }
 
+    /// `frame_id` is not evidence about the path: the link shedding it
+    /// says nothing, as with an idle repeat a newer one replaces.
+    pub fn not_judged(&mut self, viewer: EndpointId, frame_id: u64) {
+        if let Some(v) = self.viewers.get_mut(&viewer)
+            && let Some(s) = v.sent.iter_mut().find(|s| s.frame_id == frame_id)
+        {
+            s.judged = true;
+        }
+    }
+
     /// A frame of `bytes` went to `viewer` at `now`.
     pub fn on_sent(&mut self, viewer: EndpointId, frame_id: u64, _bytes: usize, now: Duration) {
         if let Some(v) = self.viewers.get_mut(&viewer) {

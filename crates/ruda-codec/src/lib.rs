@@ -80,6 +80,9 @@ pub struct EncodedFrame {
     /// Base-layer frames since the last IDR, mod 16; set by the Share
     /// pipeline, not the encoder.
     pub base_seq: u8,
+    /// The Share pipeline encoded the kept frame again only to show the
+    /// Share is still live; set by the pipeline, not the encoder.
+    pub idle_repeat: bool,
     /// AVCC/HVCC access unit.
     pub data: Vec<u8>,
 }

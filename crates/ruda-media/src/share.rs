@@ -596,7 +596,7 @@ impl<E: Encoder> EncodeStage<E> {
     /// Encodes a newly captured frame, and keeps it.
     fn encode(&mut self, frame: GpuFrame, now: Duration) -> Result<(), Error> {
         let frame = self.kept.keep(frame, now);
-        self.encode_frame(frame, now)
+        self.encode_frame(frame, now, false)
     }
 
     /// Encodes the kept frame again if the Share owes a frame that only a
@@ -637,11 +637,16 @@ impl<E: Encoder> EncodeStage<E> {
                 Repeat::Keyframe | Repeat::Recovery => f.repeats += 1,
             }
         }
-        self.encode_frame(frame, now)?;
+        self.encode_frame(frame, now, why == Repeat::Idle)?;
         Ok(Some(why))
     }
 
-    fn encode_frame(&mut self, frame: GpuFrame, now: Duration) -> Result<(), Error> {
+    fn encode_frame(
+        &mut self,
+        frame: GpuFrame,
+        now: Duration,
+        idle_repeat: bool,
+    ) -> Result<(), Error> {
         let epoch = self.handle.device_epoch();
         if epoch > self.seen_epoch {
             // Capture lost the device: the encoder moves to the new one.
@@ -704,6 +709,7 @@ impl<E: Encoder> EncodeStage<E> {
             Ok(mut encoded) => {
                 encoded.frame_id += self.id_base;
                 self.last_id = Some(encoded.frame_id);
+                encoded.idle_repeat = idle_repeat;
                 if encoded.layer == 0 {
                     self.kept.base_encoded(now);
                 }

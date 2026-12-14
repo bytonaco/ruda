@@ -34,6 +34,7 @@ fn frame(frame_id: u64, kind: FrameKind) -> Outgoing {
     let mut bytes = vec![0; 1000];
     bytes[999] = frame_id as u8;
     Outgoing {
+        idle_repeat: false,
         frame_id,
         bytes,
         kind,
