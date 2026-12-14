@@ -126,10 +126,13 @@ no enhancement frames at all. A path change asks for nothing.
   `KeyframeRequest { reason: Loss }`.
 - A Viewer acks each decoded LTR-marked frame (flag 1) with
   `LtrAck { share_id, frame_id }`. The Sharer's encoder may refer to an LTR
-  frame only once every current Viewer acked it, since one encode serves all
-  of them. On `LtrRecovery` it sends an LTR-P frame (flag 2) that refers only
-  to the newest such frame, or an IDR if there is none. An IDR voids every
-  LTR frame and ack before it.
+  frame only once every Viewer currently receiving video acked it, since one
+  encode serves all of them. A `Paused` Viewer gets no video and acks
+  nothing, so it does not count. A Viewer leaving `Paused` gets nothing until
+  an IDR encoded after it left, and counts again from that IDR on: its acks
+  from before mean nothing. On `LtrRecovery` the Sharer sends an LTR-P frame
+  (flag 2) that refers only to the newest such frame, or an IDR if there is
+  none. An IDR voids every LTR frame and ack before it.
 - A live Share on a link that is up, with the Viewer not `Paused`, that
   decodes nothing for 1 s sends one `KeyframeRequest { reason: Stall }`,
   and no other until a frame decodes again.
