@@ -52,6 +52,9 @@ use windows::core::{BOOL, Interface};
 /// to encode, one being encoded, the one the Share keeps for repeats, and
 /// slack.
 const POOL: usize = 7;
+/// Buffers of the WGC frame pool: the frame held back for pacing takes
+/// one, so the capture still has two to draw into.
+const WGC_BUFFERS: i32 = 3;
 /// How often a running capture re-checks that every Rudá window is
 /// excluded, so windows opened mid-Share stay out too.
 const SWEEP: Duration = Duration::from_secs(1);
@@ -214,7 +217,7 @@ impl Arrival {
             pool.Recreate(
                 &self.winrt,
                 DirectXPixelFormat::B8G8R8A8UIntNormalized,
-                2,
+                WGC_BUFFERS,
                 SizeInt32 {
                     Width: new.0 as i32,
                     Height: new.1 as i32,
@@ -381,7 +384,7 @@ impl ScreenCapture {
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
             &winrt,
             DirectXPixelFormat::B8G8R8A8UIntNormalized,
-            2,
+            WGC_BUFFERS,
             item_size,
         )
         .map_err(fail("CreateFreeThreaded"))?;
