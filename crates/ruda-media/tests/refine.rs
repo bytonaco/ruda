@@ -6,7 +6,9 @@
 use ruda_capture::fake::{FakeCapture, FakeFaults};
 use ruda_codec::EncodedFrame;
 use ruda_codec::fake::{CONVERGE_AFTER, FakeEncoder};
-use ruda_media::{IDLE_REPEAT, REFINE_LIMIT, Share, TINY_RUN, ViewerSlot, encode_config};
+use ruda_media::{
+    IDLE_REPEAT, REFINE_LIMIT, SETTLE_INTERVALS, Share, TINY_RUN, ViewerSlot, encode_config,
+};
 use ruda_proto::{EndpointId, Preset, ShareId};
 use std::sync::Arc;
 use std::time::Duration;
@@ -85,9 +87,12 @@ fn a_settled_screen_is_refined_at_the_frame_rate_until_its_frames_become_tiny() 
         times(&got)
     );
     let refined = times(&got[..refines as usize]);
-    // It starts a frame interval after the last captured frame, and goes
-    // on at the frame rate.
-    assert!(refined[0] <= 200 + 40, "{refined:?}");
+    // It starts SETTLE_INTERVALS frame intervals after the last captured
+    // frame, and goes on at the frame rate.
+    assert!(
+        refined[0] <= 200 + SETTLE_INTERVALS * 34 + 10,
+        "{refined:?}"
+    );
     assert!(gaps(&refined).iter().all(|g| *g <= 40), "{refined:?}");
     assert!(got.iter().all(|(_, f)| !f.keyframe));
     assert_eq!(s.handle().repeats(), 0, "nobody asked for anything");

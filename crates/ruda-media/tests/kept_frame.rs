@@ -379,3 +379,19 @@ fn a_dropped_frame_with_a_newer_capture_is_not_encoded_again() {
     assert_eq!(s.handle().repeats(), 0);
     let _ = calls;
 }
+
+#[test]
+fn content_slower_than_the_preset_fps_is_not_refined_between_its_frames() {
+    // 12 frames a second on a 30 fps preset: capture is quiet for two
+    // frame intervals between frames, but the picture keeps changing.
+    let mut s = Share::new(
+        SHARE,
+        Preset::Balanced,
+        FakeCapture::new(12),
+        FakeEncoder::default(),
+    );
+    let slot = s.handle().add_viewer(viewer(1));
+    run(&mut s, &slot, 0, 2000);
+    assert_eq!(s.handle().refines(), 0);
+    assert_eq!(s.handle().idle_repeats(), 0);
+}
