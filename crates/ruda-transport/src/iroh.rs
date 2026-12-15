@@ -303,7 +303,8 @@ impl Drop for FrameStream {
 
 /// Opens one uni stream per request, in request order, so stream ids
 /// follow the order frames were sent in. A request whose frame was given
-/// up on is skipped.
+/// up on is skipped, also while it waits for the Peer to allow another
+/// stream: it takes none, and the next request goes on.
 async fn open_streams(
     mut conn: watch::Receiver<Option<::iroh::endpoint::Connection>>,
     mut requests: mpsc::UnboundedReceiver<oneshot::Sender<FrameStream>>,
@@ -312,11 +313,15 @@ async fn open_streams(
         return;
     };
     let conn = conn.expect("waited for Some");
-    while let Some(request) = requests.recv().await {
-        if request.is_closed() {
-            continue;
-        }
-        let Ok(send) = conn.open_uni().await else {
+    while let Some(mut request) = requests.recv().await {
+        // A pending open takes no stream id, so dropping it keeps ids in
+        // send order.
+        let opened = tokio::select! {
+            biased;
+            () = request.closed() => continue,
+            opened = conn.open_uni() => opened,
+        };
+        let Ok(send) = opened else {
             return;
         };
         // A frame given up on meanwhile drops, and so resets, its stream.
