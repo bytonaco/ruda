@@ -160,7 +160,6 @@ fn main() -> Result<()> {
                 ..Default::default()
             },
             move |window, cx| {
-                ruda::ui::video::exclude_from_capture(window);
                 let app = cx.new(|cx| RudaApp::new(store.clone(), name, profile_path, cx));
                 show_frames(app.read(cx).video(), store.clone(), frame_rx, origin, cx);
                 handle.set(Some(app.clone()));

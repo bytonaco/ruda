@@ -1286,10 +1286,7 @@ impl RudaApp {
                 titlebar: Some(titlebar::options(fl!("settings-title"))),
                 ..Default::default()
             },
-            move |window, cx| {
-                video::exclude_from_capture(window);
-                cx.new(|cx| SettingsView::new(app, name, avatar, cx))
-            },
+            move |_, cx| cx.new(|cx| SettingsView::new(app, name, avatar, cx)),
         );
         cx.spawn(async move |this, cx| {
             if let Ok(handle) = opened.await {
