@@ -1,15 +1,38 @@
 name: save-forge
-description: Save the Forge build store restored by setup-forge. Run last, only on main.
+description: Trim the Forge build store filled by the job to a size limit and save it for the next runs. Run last, only on main.
 inputs:
   version:
     default: v0.2.1
   store:
+    description: Name of the job's store, as given to setup-forge.
     required: true
+  max-size:
+    description: Size the store is trimmed to (forge store gc --max-size), least recently used units first.
+    default: 1GB
 runs:
   using: composite
   steps:
-    - uses: actions/cache/save@v4
-      if: always() && runner.os != 'Windows'
+    - name: Trim the build store to ${{ inputs.max-size }}
+      id: trim
+      shell: bash
+      env:
+        MAX_SIZE: ${{ inputs.max-size }}
+      run: |
+        set -euo pipefail
+        home="$RUNNER_TEMP/ci-forge"
+        store="$RUNNER_TEMP/ci-forge-store"
+        if [ ! -x "$home/bin/forge" ] || [ ! -d "$store" ]; then
+          echo "no build store to save"
+          exit 0
+        fi
+        export FORGE_HOME="$home" FORGE_STORE="$store"
+        "$home/bin/forge" store status
+        "$home/bin/forge" store gc --max-size "$MAX_SIZE"
+        "$home/bin/forge" store status
+        echo "save=true" >> "$GITHUB_OUTPUT"
+    - name: Save the build store
+      if: steps.trim.outputs.save == 'true'
+      uses: actions/cache/save@v4
       with:
         path: |
           ${{ runner.temp }}/ci-forge-store
