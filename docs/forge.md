@@ -9,7 +9,7 @@ depend on it. It is an opt-in way to speed up local builds.
 - Local development builds and tests only.
 - CI: the `transport` and `platform` jobs in `ci.yml` and the nightly `chaos` job use
   Forge on Linux and macOS through `.github/actions/setup-forge` (pinned release,
-  `~/.forge/store` cached). Windows jobs, clippy, `cargo llvm-cov`, fuzz and patchbay
+  store cached; CI compiles with `--llvm`, so Forge only supplies the store). Windows jobs, clippy, `cargo llvm-cov`, fuzz and patchbay
   stay on `cargo`.
 - Release builds and `release.yml` stay on plain `cargo` (LLVM). Forge
   is young; shipped binaries must come from the standard toolchain.

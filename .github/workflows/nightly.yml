@@ -24,9 +24,14 @@ jobs:
       - name: Pick the day's seeds
         run: echo "RUDA_SIM_SEED_START=$(( $(date +%s) / 86400 * 1000 ))" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-forge
+        with:
+          store: chaos
       - run: $CARGO_DRIVER test --release -p ruda-sim
         env:
           RUDA_SIM_SEEDS: "200"
+      - uses: ./.github/actions/save-forge
+        with:
+          store: chaos
   # Real iroh through ruda-transport on patchbay's network namespaces: NAT
   # traversal and link conditions. Linux only. If hosted runners stop
   # allowing user namespaces, move this to the manual Linux-VM run in

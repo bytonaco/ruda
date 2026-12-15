@@ -1,0 +1,17 @@
+name: save-forge
+description: Save the Forge build store restored by setup-forge. Run last, only on main.
+inputs:
+  version:
+    default: v0.2.1
+  store:
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache/save@v4
+      if: always() && runner.os != 'Windows'
+      with:
+        path: |
+          ${{ runner.temp }}/ci-forge-store
+          ${{ runner.temp }}/ci-forge/native-cache
+        key: forge-store-${{ inputs.version }}-${{ inputs.store }}-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
