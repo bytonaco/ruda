@@ -1,6 +1,7 @@
 use ruda_proto::{
-    CLOSE_AFTER_BREACHES, CloseCode, MAX_AVATAR, MAX_DATAGRAM, MAX_INCOMING_UNI_STREAMS,
-    MAX_VIDEO_FRAME, RecvLimits, STREAM_AVATAR, STREAM_VIDEO_FRAME, Verdict, varint,
+    CLOSE_AFTER_BREACHES, CloseCode, FORGIVE_BREACH_AFTER, MAX_AVATAR, MAX_DATAGRAM,
+    MAX_INCOMING_UNI_STREAMS, MAX_VIDEO_FRAME, RecvLimits, STREAM_AVATAR, STREAM_VIDEO_FRAME,
+    Verdict, varint,
 };
 
 fn stream(kind: u64, total: usize) -> Vec<u8> {
@@ -111,4 +112,34 @@ fn good_traffic_never_closes() {
         assert_eq!(l.stream_opened(), Verdict::Accept);
         l.stream_finished();
     }
+}
+
+#[test]
+fn good_traffic_forgives_breaches_so_a_long_share_is_not_closed() {
+    let mut l = RecvLimits::default();
+    let too_big = MAX_DATAGRAM + 1;
+    // One breach short of a close, then enough good traffic to forgive
+    // each, over and over: a connection that breaches now and then lives.
+    for _ in 0..CLOSE_AFTER_BREACHES * 4 {
+        assert_eq!(l.check_datagram(too_big), Verdict::Drop);
+        for _ in 0..FORGIVE_BREACH_AFTER {
+            assert_eq!(l.check_datagram(100), Verdict::Accept);
+        }
+    }
+}
+
+#[test]
+fn breaches_in_a_row_still_close_whatever_came_before() {
+    let mut l = RecvLimits::default();
+    for _ in 0..10_000 {
+        l.check_datagram(100);
+    }
+    let too_big = MAX_DATAGRAM + 1;
+    for _ in 1..CLOSE_AFTER_BREACHES {
+        assert_eq!(l.check_datagram(too_big), Verdict::Drop);
+    }
+    assert_eq!(
+        l.check_datagram(too_big),
+        Verdict::Close(CloseCode::InternalError)
+    );
 }

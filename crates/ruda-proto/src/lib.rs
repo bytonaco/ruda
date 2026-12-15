@@ -35,8 +35,8 @@ pub use frame::{FrameDecoder, FrameError, MAX_CONTROL_MESSAGE, encode_frame};
 pub use ids::{EndpointId, InviteToken, RoomId, ShareId};
 pub use invite::{INVITE_VERSION, Invite, InviteError};
 pub use limits::{
-    CLOSE_AFTER_BREACHES, MAX_AVATAR, MAX_DATAGRAM, MAX_INCOMING_UNI_STREAMS, MAX_VIDEO_FRAME,
-    RecvLimits, Verdict,
+    CLOSE_AFTER_BREACHES, FORGIVE_BREACH_AFTER, MAX_AVATAR, MAX_DATAGRAM, MAX_INCOMING_UNI_STREAMS,
+    MAX_VIDEO_FRAME, RecvLimits, Verdict,
 };
 pub use media::{
     FrameFlags, MediaError, STREAM_AVATAR, STREAM_VIDEO_FRAME, VIDEO_HEADER_LEN, VideoFrameHeader,
