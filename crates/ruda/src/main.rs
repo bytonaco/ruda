@@ -331,6 +331,14 @@ fn random() -> Option<[u8; 16]> {
 mod tests {
     #[test]
     fn banner_names_app_and_protocol_version() {
-        assert_eq!(super::banner(), "ruda 1.0.0 (protocol v1.0)");
+        assert_eq!(
+            super::banner(),
+            format!(
+                "ruda {} (protocol v{}.{})",
+                env!("CARGO_PKG_VERSION"),
+                ruda_proto::PROTO.major,
+                ruda_proto::PROTO.minor
+            )
+        );
     }
 }
