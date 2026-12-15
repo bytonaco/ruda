@@ -85,9 +85,9 @@ fn a_long_run_with_no_requests_gives_exactly_one_idr() {
         };
         // One minute at 30 fps; only the first frame asks for an IDR.
         let keys: Vec<u64> = (0..1800)
-            .filter_map(|i| {
+            .filter(|&i| {
                 let out = enc.encode(frame(i, (i % 200) as u8 + 20), i == 0).unwrap();
-                out.keyframe.then_some(i)
+                out.keyframe
             })
             .collect();
         eprintln!("{kind:?}: IDRs at {keys:?}");
