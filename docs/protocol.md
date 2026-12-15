@@ -115,7 +115,11 @@ link would otherwise always be reset and asked for again. A `VeryWeak`
 Viewer gets 250 ms for these too, so a path that cannot carry the base
 layer still pauses. A frame sent to a Viewer while such a longer IDR or
 LTR-P frame is in flight to it waits behind that frame, so its 250 ms
-count from that frame's deadline. Deadlines are
+count from that frame's deadline. This is the one exception to a delta's
+250 ms, and it is deliberate: the deltas after the IDR refer to it, and
+reset 250 ms after they were sent, while still behind it, they leave the
+Viewer a gap right after the IDR, which asks for another IDR, which is
+just as large: an IDR loop (`ruda-sim`, `tests/large_idr.rs`). Deadlines are
 per Viewer: one slow Viewer's IDR delays nothing sent to the others. Before sending a frame to a Viewer, the Sharer
 resets that Viewer's frames still in flight that it makes useless: any
 enhancement frame; base frames only when the new frame is an IDR or an
