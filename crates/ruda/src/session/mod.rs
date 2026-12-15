@@ -15,7 +15,7 @@ use crate::peers::{KnownPeers, system_today};
 use crate::state::{
     InviteOfferView, InviteState, JoinOutcome, JoinRequest, ShareProblem, UpdateNotice,
 };
-use ruda_media::{Backend, MediaEngine, NoMedia, ShareSettings, Source};
+use ruda_media::{Backend, MediaEngine, NoMedia, ShareSettings, Source, ViewerQueue};
 use ruda_proto::{Caps, Codec, EndpointId, FrameDecoder, Invite, ShareId};
 use ruda_room::{Joiner, Member, OwnerRoom, Shares};
 use ruda_transport::Transport;
@@ -80,6 +80,9 @@ struct Media<B: Backend> {
     now: Duration,
     /// Shares the engine decodes.
     watched: BTreeSet<ShareId>,
+    /// Video frames in flight to each Viewer of the local Share, on its
+    /// current link.
+    queues: BTreeMap<EndpointId, ViewerQueue>,
     error: Option<ShareProblem>,
     /// The local Share's audio stopped: the "Audio stopped" toast.
     audio_stopped: bool,
@@ -177,6 +180,7 @@ impl<T: Transport, B: Backend> RoomDriver<T, B> {
                 linked: Vec::new(),
                 now: Duration::ZERO,
                 watched: BTreeSet::new(),
+                queues: BTreeMap::new(),
                 error: None,
                 audio_stopped: false,
                 share_ended: false,

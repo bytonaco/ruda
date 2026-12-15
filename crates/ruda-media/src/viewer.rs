@@ -1,6 +1,7 @@
 //! Per-Viewer sending on the Sharer, and per-Share decoding on the Viewer.
 
 use crate::layers::carries;
+use crate::queue::FrameKind;
 use crate::share::{Factory, ShareHandle, ViewerSlot};
 use crate::{LossRecovery, Recovery, RecoveryBudget, Slot};
 use ruda_capture::GpuFrame;
@@ -9,23 +10,30 @@ use ruda_proto::{
     Delivery, FrameFlags, KeyframeReason, ShareId, VideoFrameHeader, decode_video_frame,
     encode_video_frame,
 };
-use ruda_transport::{Connection, Priority};
+use ruda_transport::Priority;
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-/// A frame not delivered within this is reset by the transport.
+/// A frame not delivered within this is reset by the transport. An IDR or
+/// LTR-P frame may get longer: see [`FrameKind::deadline`].
 pub const SEND_DEADLINE: Duration = Duration::from_millis(250);
+
+/// What an encoded frame is to the decoder.
+pub fn kind(frame: &EncodedFrame) -> FrameKind {
+    match (frame.keyframe, frame.refs_ltr, frame.layer) {
+        (true, _, _) => FrameKind::Keyframe,
+        (false, true, _) => FrameKind::LtrRecovery,
+        (false, false, 0) => FrameKind::Base,
+        (false, false, _) => FrameKind::Enhancement,
+    }
+}
 
 /// Send order on a congested link: keyframe > base > enhancement.
 pub fn priority(frame: &EncodedFrame) -> Priority {
-    match (frame.keyframe, frame.layer) {
-        (true, _) => Priority::Keyframe,
-        (false, 0) => Priority::Base,
-        (false, _) => Priority::Enhancement,
-    }
+    kind(frame).priority()
 }
 
 /// Header flags of an encoded frame: keyframe, LTR bits, base sequence.
@@ -46,7 +54,18 @@ fn frame_flags(frame: &EncodedFrame) -> FrameFlags {
 pub struct Outgoing {
     pub frame_id: u64,
     pub bytes: Vec<u8>,
-    pub priority: Priority,
+    pub kind: FrameKind,
+    /// An idle repeat of the kept frame: the next one replaces it on a slow
+    /// link without that saying the link is over-used.
+    pub idle_repeat: bool,
+    /// Reset by the transport if not delivered within this.
+    pub deadline: Duration,
+}
+
+impl Outgoing {
+    pub fn priority(&self) -> Priority {
+        self.kind.priority()
+    }
 }
 
 /// One Viewer's send task: takes the newest frame from its slot and
@@ -57,6 +76,8 @@ pub struct ViewerSender {
     share: ShareHandle,
     slot: ViewerSlot,
     awaiting_keyframe: bool,
+    /// The first IDR sent must be newer than this one.
+    after_keyframe: Option<u64>,
     delivery: Delivery,
     /// The generation of the last frame sent: a new one means a new
     /// encoder, which this Viewer joins at its IDR.
@@ -69,6 +90,7 @@ impl ViewerSender {
             share: share.clone(),
             slot,
             awaiting_keyframe: true,
+            after_keyframe: None,
             delivery: Delivery::Full,
             generation: share.state().generation,
         }
@@ -81,6 +103,14 @@ impl ViewerSender {
             self.awaiting_keyframe = true;
         }
         self.delivery = delivery;
+    }
+
+    /// Waits for an IDR newer than `keyframe`, the last one encoded when
+    /// this Viewer left `Paused` (from [`ShareHandle::resume_viewer`]):
+    /// from that IDR on its LTR acks count, so it must not start earlier.
+    pub fn start_after(&mut self, keyframe: Option<u64>) {
+        self.awaiting_keyframe = true;
+        self.after_keyframe = keyframe;
     }
 
     /// A probe of `bytes` padding, numbered `frame_id` outside the
@@ -99,7 +129,9 @@ impl ViewerSender {
         Outgoing {
             frame_id,
             bytes: encode_video_frame(&header, &vec![0; bytes]),
-            priority: Priority::Base,
+            kind: FrameKind::Probe,
+            idle_repeat: false,
+            deadline: SEND_DEADLINE,
         }
     }
 
@@ -110,10 +142,16 @@ impl ViewerSender {
             self.generation = generation;
             self.awaiting_keyframe = true;
         }
-        if !carries(self.delivery, frame.layer) || (self.awaiting_keyframe && !frame.keyframe) {
+        let too_old = self
+            .after_keyframe
+            .is_some_and(|after| frame.frame_id <= after);
+        if !carries(self.delivery, frame.layer)
+            || (self.awaiting_keyframe && (!frame.keyframe || too_old))
+        {
             return None;
         }
         self.awaiting_keyframe = false;
+        self.after_keyframe = None;
         let state = self.share.state();
         let header = VideoFrameHeader {
             share_id: state.share_id,
@@ -127,20 +165,10 @@ impl ViewerSender {
         Some(Outgoing {
             frame_id: frame.frame_id,
             bytes: encode_video_frame(&header, &frame.data),
-            priority: priority(&frame),
+            kind: kind(&frame),
+            idle_repeat: frame.idle_repeat,
+            deadline: SEND_DEADLINE,
         })
-    }
-
-    /// Sends what [`poll`](Self::poll) yields on `conn`.
-    pub fn send(
-        &mut self,
-        now: Duration,
-        conn: &mut impl Connection,
-    ) -> Result<(), ruda_transport::Error> {
-        if let Some(out) = self.poll(now) {
-            conn.send_frame(out.bytes, out.priority, SEND_DEADLINE)?;
-        }
-        Ok(())
     }
 }
 

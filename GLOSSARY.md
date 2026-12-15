@@ -66,6 +66,10 @@ _Avoid_: Host, broadcaster, presenter
 A Member watching one or more Shares. Viewers can only watch; they never control the Sharer's device.
 _Avoid_: Client, guest, spectator
 
+**Kept Frame**:
+The last frame a Sharer captured for a live Share. Capture delivers frames only when the screen changes, so the Sharer encodes the Kept Frame again to answer a new Viewer or a recovery while the screen is still, and every 500 ms anyway so its Viewers see a still Share as live, not stalled. Right after a change or an IDR it is first encoded again at the frame rate, for up to a second, so the still picture sharpens; this refinement stops early once three repeats in a row are tiny (512 bytes or less). It is dropped on Change Source, resize, device loss and when the Share ends.
+_Avoid_: Last frame, cached frame, still frame
+
 **Quality Preset**:
 A named level a Sharer picks for a Share (Smooth, Balanced or Light) that trades smoothness, sharpness and bandwidth. Changing any advanced setting makes the Share's preset Custom.
 _Avoid_: Profile, quality mode, quality level

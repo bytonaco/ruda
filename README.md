@@ -93,6 +93,8 @@ RUDA_SHOTS=/some/dir cargo test -p ruda --test visual
 
 Linux is not a supported target. CI builds and tests on macOS and Windows, and runs the platform-independent crates on Linux as well.
 
+Optional faster local builds with Forge: see [docs/forge.md](docs/forge.md).
+
 ### Project layout
 
 Rudá is a Cargo workspace layered along its seams. Logic that decides things does no IO, so it is tested deterministically without a network, clock or GPU.

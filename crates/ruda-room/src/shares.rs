@@ -30,8 +30,10 @@ pub enum MediaCommand {
         share_id: ShareId,
         viewer: EndpointId,
     },
+    /// `viewer` asks for an IDR.
     KeyframeRequest {
         share_id: ShareId,
+        viewer: EndpointId,
         reason: KeyframeReason,
     },
     /// The link to a watched Share's Sharer dropped: freeze its tile and
@@ -43,6 +45,9 @@ pub enum MediaCommand {
     /// an IDR where the encoder has no LTR frame every Viewer acked.
     LtrRecovery {
         share_id: ShareId,
+        viewer: EndpointId,
+        /// The newest frame the Viewer decoded.
+        last_good_frame_id: u64,
     },
     /// `viewer` decoded the local Share's LTR frame `frame_id`.
     LtrAck {
@@ -523,12 +528,21 @@ impl Shares {
             ControlMessage::KeyframeRequest { share_id, reason }
                 if self.my_share(share_id).is_some() && self.viewers().contains(&from) =>
             {
-                self.media(MediaCommand::KeyframeRequest { share_id, reason });
+                self.media(MediaCommand::KeyframeRequest {
+                    share_id,
+                    viewer: from,
+                    reason,
+                });
             }
-            ControlMessage::LtrRecovery { share_id, .. }
-                if self.my_share(share_id).is_some() && self.viewers().contains(&from) =>
-            {
-                self.media(MediaCommand::LtrRecovery { share_id });
+            ControlMessage::LtrRecovery {
+                share_id,
+                last_good_frame_id,
+            } if self.my_share(share_id).is_some() && self.viewers().contains(&from) => {
+                self.media(MediaCommand::LtrRecovery {
+                    share_id,
+                    viewer: from,
+                    last_good_frame_id,
+                });
             }
             ControlMessage::LtrAck { share_id, frame_id }
                 if self.my_share(share_id).is_some() && self.viewers().contains(&from) =>

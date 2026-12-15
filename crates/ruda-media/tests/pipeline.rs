@@ -123,7 +123,7 @@ fn frames_carry_the_share_header() {
     let mut sender = ViewerSender::new(&s.handle(), slot);
     s.step(10 * MS).unwrap();
     let sent = sender.poll(12 * MS).unwrap();
-    assert_eq!(sent.priority, Priority::Keyframe);
+    assert_eq!(sent.priority(), Priority::Keyframe);
     let (h, _) = decode_video_frame(&sent.bytes).unwrap();
     assert_eq!(h.share_id, SHARE);
     assert_eq!(h.frame_id, 0);
@@ -217,7 +217,7 @@ fn a_probe_is_reported_but_never_decoded() {
     s.step(Duration::ZERO).unwrap();
     let probe = sender.probe(5 * MS, 1 << 63, 6_000);
     assert_eq!(probe.frame_id, 1 << 63);
-    assert_eq!(probe.priority, Priority::Base);
+    assert_eq!(probe.priority(), Priority::Base);
     let (h, payload) = decode_video_frame(&probe.bytes).unwrap();
     assert!(h.is_probe() && !h.is_keyframe());
     assert_eq!(payload.len(), 6_000);
@@ -237,6 +237,7 @@ impl ruda_codec::Decoder for Unstamped {
         Ok(GpuFrame::Fake {
             frame_id: 0,
             capture_ts_us: 0,
+            picture: 0,
         })
     }
 }
@@ -361,4 +362,78 @@ fn recovery_refers_only_to_ltr_frames_every_viewer_acked() {
         s.step(MS * t).unwrap();
     }
     assert_eq!((h.ltr_recoveries(), h.keyframes()), (0, 2));
+}
+
+#[test]
+fn a_paused_viewer_does_not_count_towards_the_common_ltr_frame() {
+    let mut s = ltr_share();
+    let h = s.handle();
+    h.add_viewer(viewer(1));
+    h.add_viewer(viewer(2));
+    for t in (0..400).step_by(5) {
+        s.step(MS * t).unwrap();
+    }
+    h.pause_viewer(viewer(2));
+    h.ltr_ack(viewer(1), 0);
+    h.ltr_recovery();
+    for t in (400..1000).step_by(5) {
+        s.step(MS * t).unwrap();
+    }
+    assert_eq!((h.ltr_recoveries(), h.keyframes()), (1, 1));
+}
+
+#[test]
+fn a_viewer_leaving_paused_counts_again_from_its_fresh_idr() {
+    let mut s = ltr_share();
+    let h = s.handle();
+    h.add_viewer(viewer(1));
+    let slot = h.add_viewer(viewer(2));
+    for t in (0..400).step_by(5) {
+        s.step(MS * t).unwrap();
+    }
+    h.pause_viewer(viewer(2));
+    let after = h.resume_viewer(viewer(2));
+    assert_eq!(after, Some(0));
+    let mut idr = None;
+    for t in (400..1000).step_by(5) {
+        s.step(MS * t).unwrap();
+        if let Some(f) = slot.take(MS * t)
+            && f.keyframe
+        {
+            idr = Some(f.frame_id);
+        }
+    }
+    let idr = idr.expect("leaving Paused asks for an IDR");
+    assert_eq!(h.keyframes(), 2);
+    // Only viewer 1 acked the fresh IDR: viewer 2 counts again, so an IDR.
+    h.ltr_ack(viewer(1), idr);
+    h.ltr_recovery();
+    for t in (1000..1600).step_by(5) {
+        s.step(MS * t).unwrap();
+    }
+    assert_eq!((h.ltr_recoveries(), h.keyframes()), (0, 3));
+}
+
+#[test]
+fn a_viewer_leaving_paused_starts_at_an_idr_newer_than_its_resume() {
+    let mut s = ltr_share();
+    let h = s.handle();
+    let slot = h.add_viewer(viewer(1));
+    let mut sender = ViewerSender::new(&h, slot);
+    // The first IDR waits in the slot, unsent.
+    s.step(Duration::ZERO).unwrap();
+    sender.set_delivery(Delivery::Paused);
+    h.pause_viewer(viewer(1));
+    sender.set_delivery(Delivery::Full);
+    sender.start_after(h.resume_viewer(viewer(1)));
+    assert_eq!(sender.poll(MS), None, "the IDR before the resume");
+    let mut first = None;
+    for t in (5..1000).step_by(5) {
+        s.step(MS * t).unwrap();
+        if let Some(out) = sender.poll(MS * t) {
+            first.get_or_insert(decode_video_frame(&out.bytes).unwrap().0);
+        }
+    }
+    let first = first.expect("a fresh IDR");
+    assert!(first.is_keyframe() && first.frame_id > 0);
 }

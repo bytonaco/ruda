@@ -136,6 +136,8 @@ impl MfDecoder {
                 height: 1080,
                 fps: 60,
                 bitrate_bps: 0,
+                kind: Kind::H264,
+                max_qp: None,
             };
             let t = video_type(&subtype(self.kind), &config).map_err(fail("input type"))?;
             mft.SetInputType(0, &t, 0).map_err(fail("SetInputType"))?;

@@ -4,11 +4,16 @@
 //! work to tasks on the tokio runtime the transport was created on.
 //!
 //! Per connection: the dialer opens one bi stream for control; each frame
-//! goes on its own prioritised uni stream, reset when superseded or past its
-//! deadline; audio goes as datagrams.
+//! goes on its own prioritised, non-incremental uni stream, reset when
+//! superseded or past its deadline; audio goes as datagrams. Frame streams
+//! are opened in send order, so among frames of one priority QUIC sends the
+//! older one (the lower stream id) whole first.
 
 use crate::identity::DeviceIdentity;
-use crate::{CloseReason, Connection, Error, FrameId, Path, PeerId, Priority, Stats, Transport};
+use crate::{
+    CloseReason, Connection, Error, FrameId, Path, PeerId, Priority, ReceivedFrame, Stats,
+    Transport,
+};
 use ::iroh::address_lookup::AddrFilter;
 use ::iroh::endpoint::{
     ConnectionError, IdleTimeout, PortmapperConfig, QuicTransportConfig, ReadToEndError,
@@ -18,7 +23,7 @@ use ::iroh::{Endpoint, EndpointAddr, RelayMap, RelayMode, TransportAddr};
 use ruda_proto::{CloseCode, MAX_INCOMING_UNI_STREAMS, MAX_VIDEO_FRAME, RecvLimits, Verdict};
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -253,13 +258,15 @@ enum Control {
 #[derive(Default)]
 struct Shared {
     control: VecDeque<Vec<u8>>,
-    frames: VecDeque<Vec<u8>>,
+    /// (bytes, first byte arrived, last byte arrived)
+    frames: VecDeque<(Vec<u8>, Instant, Instant)>,
     datagrams: VecDeque<Vec<u8>>,
     closed: Option<CloseReason>,
     /// The control reader has stopped, so every control byte is queued.
     control_done: bool,
     delivered_bytes: u64,
     resets: u64,
+    superseded: u64,
     remote_relay_url: String,
     /// Cancels a frame still in flight.
     in_flight: HashMap<FrameId, oneshot::Sender<()>>,
@@ -279,6 +286,47 @@ pub struct IrohConnection {
     shared: Arc<Mutex<Shared>>,
     conn: watch::Receiver<Option<::iroh::endpoint::Connection>>,
     control: mpsc::UnboundedSender<Control>,
+    /// Asks for frame streams, served in the order asked.
+    streams: mpsc::UnboundedSender<oneshot::Sender<FrameStream>>,
+}
+
+/// A frame's send stream. Dropped before the Peer has all of it, it is
+/// reset rather than finished short.
+struct FrameStream(SendStream);
+
+impl Drop for FrameStream {
+    fn drop(&mut self) {
+        // Fails harmlessly once the stream was fully acknowledged.
+        let _ = self.0.reset(VarInt::from_u32(0));
+    }
+}
+
+/// Opens one uni stream per request, in request order, so stream ids
+/// follow the order frames were sent in. A request whose frame was given
+/// up on is skipped, also while it waits for the Peer to allow another
+/// stream: it takes none, and the next request goes on.
+async fn open_streams(
+    mut conn: watch::Receiver<Option<::iroh::endpoint::Connection>>,
+    mut requests: mpsc::UnboundedReceiver<oneshot::Sender<FrameStream>>,
+) {
+    let Ok(conn) = conn.wait_for(Option::is_some).await.map(|c| c.clone()) else {
+        return;
+    };
+    let conn = conn.expect("waited for Some");
+    while let Some(mut request) = requests.recv().await {
+        // A pending open takes no stream id, so dropping it keeps ids in
+        // send order.
+        let opened = tokio::select! {
+            biased;
+            () = request.closed() => continue,
+            opened = conn.open_uni() => opened,
+        };
+        let Ok(send) = opened else {
+            return;
+        };
+        // A frame given up on meanwhile drops, and so resets, its stream.
+        let _ = request.send(FrameStream(send));
+    }
 }
 
 impl IrohConnection {
@@ -289,13 +337,16 @@ impl IrohConnection {
         }));
         let (conn_tx, conn_rx) = watch::channel(None);
         let (control_tx, control_rx) = mpsc::unbounded_channel();
+        let (streams_tx, streams_rx) = mpsc::unbounded_channel();
         rt.spawn(drive(ep, dial, shared.clone(), conn_tx, control_rx));
+        rt.spawn(open_streams(conn_rx.clone(), streams_rx));
         IrohConnection {
             remote,
             rt: rt.clone(),
             shared,
             conn: conn_rx,
             control: control_tx,
+            streams: streams_tx,
         }
     }
 
@@ -445,12 +496,12 @@ async fn read_frames(conn: ::iroh::endpoint::Connection, shared: Arc<Mutex<Share
         let (conn, shared) = (conn.clone(), shared.clone());
         tokio::spawn(async move {
             // A reset frame fails here and is dropped.
-            let verdict = match recv.read_to_end(MAX_VIDEO_FRAME).await {
-                Ok(bytes) => {
+            let verdict = match read_timed(&mut recv).await {
+                Ok((bytes, first, last)) => {
                     let mut s = lock(&shared);
                     let verdict = s.limits.check_stream(&bytes);
                     if verdict == Verdict::Accept {
-                        s.frames.push_back(bytes);
+                        s.frames.push_back((bytes, first, last));
                     }
                     verdict
                 }
@@ -461,6 +512,23 @@ async fn read_frames(conn: ::iroh::endpoint::Connection, shared: Arc<Mutex<Share
             enforce(verdict, &conn, &shared);
         });
     }
+}
+
+/// Reads a frame stream to its end, at most [`MAX_VIDEO_FRAME`] bytes,
+/// stamping when its first and last bytes arrived.
+async fn read_timed(recv: &mut RecvStream) -> Result<(Vec<u8>, Instant, Instant), ReadToEndError> {
+    let mut bytes = Vec::new();
+    let mut first = None;
+    while let Some(chunk) = recv.read_chunk(usize::MAX).await? {
+        first.get_or_insert_with(Instant::now);
+        if bytes.len() + chunk.len() > MAX_VIDEO_FRAME {
+            let _ = recv.stop(VarInt::from_u32(0));
+            return Err(ReadToEndError::TooLong);
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let last = Instant::now();
+    Ok((bytes, first.unwrap_or(last), last))
 }
 
 async fn read_datagrams(conn: ::iroh::endpoint::Connection, shared: Arc<Mutex<Shared>>) {
@@ -488,26 +556,29 @@ async fn watch_close(conn: ::iroh::endpoint::Connection, shared: Arc<Mutex<Share
     lock(&shared).closed.get_or_insert(reason);
 }
 
-/// Opens a stream for one frame and waits until the Peer has all of it.
-async fn deliver(
-    conn: &::iroh::endpoint::Connection,
-    slot: &mut Option<SendStream>,
-    bytes: &[u8],
-    priority: Priority,
-) -> bool {
-    let Ok(send) = conn.open_uni().await else {
-        return false;
-    };
-    let send = slot.insert(send);
-    let _ = send.set_priority(match priority {
+/// Sends one frame on `stream` and waits until the Peer has all of it.
+async fn deliver(stream: &mut SendStream, bytes: &[u8], priority: Priority) -> bool {
+    let _ = stream.set_priority(match priority {
         Priority::Keyframe => 2,
         Priority::Base => 1,
         Priority::Enhancement => 0,
     });
-    if send.write_all(bytes).await.is_err() || send.finish().is_err() {
+    // Within one priority, send the older frame whole before the next.
+    let _ = stream.set_incremental(false);
+    if stream.write_all(bytes).await.is_err() || stream.finish().is_err() {
         return false;
     }
-    matches!(send.stopped().await, Ok(None))
+    matches!(stream.stopped().await, Ok(None))
+}
+
+/// How a frame's send ended.
+enum Outcome {
+    Delivered,
+    Failed,
+    /// Its deadline passed first.
+    Expired,
+    /// The caller reset it.
+    Superseded,
 }
 
 impl Connection for IrohConnection {
@@ -546,40 +617,37 @@ impl Connection for IrohConnection {
             id
         };
         let deadline = tokio::time::Instant::now() + deadline;
-        let mut conn_rx = self.conn.clone();
+        // Asked for now, so streams open in send order.
+        let (stream_tx, stream_rx) = oneshot::channel();
+        let _ = self.streams.send(stream_tx);
         let shared = self.shared.clone();
         self.rt.spawn(async move {
-            let mut slot = None;
+            let mut slot: Option<FrameStream> = None;
             let len = bytes.len() as u64;
-            // `Some(delivered)` if the stream ran its course, `None` if the
-            // caller or the deadline cut it short.
             let outcome = if tokio::time::Instant::now() >= deadline {
-                None
+                Outcome::Expired
             } else {
                 tokio::select! {
                 biased;
-                _ = &mut cancel_rx => None,
-                _ = tokio::time::sleep_until(deadline) => None,
+                _ = &mut cancel_rx => Outcome::Superseded,
+                _ = tokio::time::sleep_until(deadline) => Outcome::Expired,
                 ok = async {
-                    let Ok(conn) = conn_rx.wait_for(Option::is_some).await.map(|c| c.clone()) else {
+                    let Ok(stream) = stream_rx.await else {
                         return false;
                     };
-                    let conn = conn.expect("waited for Some");
-                    deliver(&conn, &mut slot, &bytes, priority).await
-                } => Some(ok),
+                    deliver(&mut slot.insert(stream).0, &bytes, priority).await
+                } => if ok { Outcome::Delivered } else { Outcome::Failed },
                 }
             };
+            // Resets the stream unless the Peer has all of it.
+            drop(slot);
             let mut s = lock(&shared);
             s.in_flight.remove(&id);
             match outcome {
-                Some(true) => s.delivered_bytes += len,
-                Some(false) => {}
-                None => {
-                    if let Some(mut send) = slot {
-                        let _ = send.reset(VarInt::from_u32(0));
-                    }
-                    s.resets += 1;
-                }
+                Outcome::Delivered => s.delivered_bytes += len,
+                Outcome::Failed => {}
+                Outcome::Expired => s.resets += 1,
+                Outcome::Superseded => s.superseded += 1,
             }
         });
         Ok(id)
@@ -591,8 +659,14 @@ impl Connection for IrohConnection {
         }
     }
 
-    fn recv_frame(&mut self) -> Option<Vec<u8>> {
-        self.shared().frames.pop_front()
+    fn recv_frame_timed(&mut self) -> Option<ReceivedFrame> {
+        let (bytes, first, last) = self.shared().frames.pop_front()?;
+        let now = Instant::now();
+        Some(ReceivedFrame {
+            bytes,
+            first_byte_ago: now.saturating_duration_since(first),
+            last_byte_ago: now.saturating_duration_since(last),
+        })
     }
 
     /// Dropped silently before the connection is up, as datagrams may be.
@@ -632,6 +706,7 @@ impl Connection for IrohConnection {
             rtt,
             delivered_bytes: s.delivered_bytes,
             resets: s.resets,
+            superseded: s.superseded,
             path,
         }
     }

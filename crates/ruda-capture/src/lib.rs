@@ -7,6 +7,7 @@ pub mod fake;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod pace;
+pub mod sizing;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
@@ -43,9 +44,15 @@ impl Error {
 /// pixel type; platform handles join as cfg-gated variants.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GpuFrame {
-    /// No pixels: just enough to trace a frame end to end.
+    /// No pixels: just enough to trace a frame end to end. `picture`
+    /// names what the frame shows: frames of one picture, such as a kept
+    /// frame encoded again, share it.
     #[cfg(feature = "fake")]
-    Fake { frame_id: u64, capture_ts_us: u64 },
+    Fake {
+        frame_id: u64,
+        capture_ts_us: u64,
+        picture: u64,
+    },
     /// An NV12 full-range `CVPixelBuffer` (macOS) or D3D11 texture
     /// (Windows).
     #[cfg(target_os = "macos")]
@@ -97,7 +104,17 @@ impl GpuFrame {
             GpuFrame::Fake {
                 frame_id,
                 capture_ts_us,
+                ..
             } => Some((*frame_id, *capture_ts_us)),
+            _ => None,
+        }
+    }
+
+    /// The picture a fake frame shows; `None` for a native one.
+    #[cfg(feature = "fake")]
+    pub fn fake_picture(&self) -> Option<u64> {
+        match self {
+            GpuFrame::Fake { picture, .. } => Some(*picture),
             _ => None,
         }
     }
@@ -112,6 +129,26 @@ impl GpuFrame {
             GpuFrame::Fake { capture_ts_us, .. } => *capture_ts_us,
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             GpuFrame::Native(frame) => frame.capture_ts_us,
+        }
+    }
+
+    /// The capture's count of this frame; the encoder passes it on.
+    pub fn frame_id(&self) -> u64 {
+        match self {
+            #[cfg(feature = "fake")]
+            GpuFrame::Fake { frame_id, .. } => *frame_id,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            GpuFrame::Native(frame) => frame.frame_id,
+        }
+    }
+
+    /// Renumbers the frame, e.g. a kept frame encoded again.
+    pub fn set_frame_id(&mut self, id: u64) {
+        match self {
+            #[cfg(feature = "fake")]
+            GpuFrame::Fake { frame_id, .. } => *frame_id = id,
+            #[cfg(any(target_os = "macos", target_os = "windows"))]
+            GpuFrame::Native(frame) => frame.frame_id = id,
         }
     }
 

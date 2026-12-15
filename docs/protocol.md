@@ -104,6 +104,30 @@ that Viewer `Delivery` on each change:
 | 2     | `VeryWeak` | base only, and base frames are reset on their deadline       |
 | 3     | `Paused`   | no video: queueing delay over 500 ms for 2 s on base only    |
 
+Each frame goes on its own uni stream with a send priority: IDR over
+base (LTR-P frames included) over enhancement. Frame streams are
+non-incremental and opened in send order, so among frames of one priority
+the older one is sent whole before the next. A delta (base or enhancement)
+is reset if it is not delivered within 250 ms. An IDR or LTR-P frame gets
+one and a half times its size at that Viewer's estimated bitrate plus the
+round trip, never less than 250 ms nor more than 1 s: a large IDR on a slow
+link would otherwise always be reset and asked for again. A `VeryWeak`
+Viewer gets 250 ms for these too, so a path that cannot carry the base
+layer still pauses. A frame sent to a Viewer while such a longer IDR or
+LTR-P frame is in flight to it waits behind that frame, so its 250 ms
+count from that frame's deadline. This is the one exception to a delta's
+250 ms, and it is deliberate: the deltas after the IDR refer to it, and
+reset 250 ms after they were sent, while still behind it, they leave the
+Viewer a gap right after the IDR, which asks for another IDR, which is
+just as large: an IDR loop (`ruda-sim`, `tests/large_idr.rs`). Deadlines are
+per Viewer: one slow Viewer's IDR delays nothing sent to the others. Before sending a frame to a Viewer, the Sharer
+resets that Viewer's frames still in flight that it makes useless: any
+enhancement frame; base frames only when the new frame is an IDR or an
+LTR-P frame; an IDR only when the new frame is an IDR. These resets are
+not deadline misses; rate control counts a frame that never arrived while
+a newer one did as shed by a congested link, unless the path's wire rate
+shows room to spare (see `Feedback`).
+
 `Weak` returns to `Full` after the estimate holds at 1.2 × floor for 5 s.
 A paused Viewer gets probe bursts and returns to base layer with a fresh IDR once probes arrive on time for 5 s.
 
@@ -126,13 +150,35 @@ no enhancement frames at all. A path change asks for nothing.
   `KeyframeRequest { reason: Loss }`.
 - A Viewer acks each decoded LTR-marked frame (flag 1) with
   `LtrAck { share_id, frame_id }`. The Sharer's encoder may refer to an LTR
-  frame only once every current Viewer acked it, since one encode serves all
-  of them. On `LtrRecovery` it sends an LTR-P frame (flag 2) that refers only
-  to the newest such frame, or an IDR if there is none. An IDR voids every
-  LTR frame and ack before it.
+  frame only once every Viewer currently receiving video acked it, since one
+  encode serves all of them. A `Paused` Viewer gets no video and acks
+  nothing, so it does not count. A Viewer leaving `Paused` gets nothing until
+  an IDR encoded after it left, and counts again from that IDR on: its acks
+  from before mean nothing. On `LtrRecovery` the Sharer sends an LTR-P frame
+  (flag 2) that refers only to the newest such frame, or an IDR if there is
+  none. An IDR voids every LTR frame and ack before it.
 - A live Share on a link that is up, with the Viewer not `Paused`, that
   decodes nothing for 1 s sends one `KeyframeRequest { reason: Stall }`,
-  and no other until a frame decodes again.
+  and no other until a frame decodes again. The same 1 s without a
+  decoded frame dims its tile with "Reconnecting…".
+- While an IDR or LTR-P frame is in flight to a Viewer (sent, not yet
+  acknowledged in `Feedback` and not past its deadline), the Sharer answers
+  that Viewer's `KeyframeRequest { reason: Stall }`, and its `LtrRecovery`
+  whose `last_good_frame_id` is older than that frame, with nothing new:
+  the frame on its way recovers it. A `KeyframeRequest { reason: Loss }`
+  can cross the `Feedback` that reports the frame arrived, so the Sharer
+  holds it: if a later `Feedback` shows a base frame sent after that frame
+  missing while a newer frame arrived, the frame cannot repair it and the
+  Sharer sends an IDR. Otherwise the request is dropped 500 ms after it
+  came, or when the frame misses its deadline.
+- A still screen is not a stall. While capture has nothing new, a Sharer
+  with a live, watched Share encodes its last captured frame again so that
+  a base-layer frame goes out at least every 500 ms (a repeat that lands
+  on the enhancement layer is followed by another a frame interval later).
+  Repeats are ordinary frames, so this needs no wire change and Viewers of
+  any version stay `Live`, and only a link that really drops reaches the
+  1 s rule. Repeats stop as soon as a new frame is captured; a `Paused` or
+  `Minimised` Share sends none.
 
 ## Hello kinds
 
@@ -202,10 +248,17 @@ subscribed. After the type comes a little-endian header led by
 `header_len: u8` (counting itself; `proto 1.0` writes 19): `share_id u64`,
 `generation u32`, `seq u32`, `stalls u16`. Then `count u8`, `entry_len u8`
 (`proto 1.0` writes 28) and `count` entries of `frame_id u64`, `bytes u32`,
-`first_recv_us u64`, `last_recv_us u64` on the Viewer's clock. Readers skip
-bytes past the fields they know in the header and in each entry. At most
-42 entries, so it fits one datagram. The Sharer's `RateController`
-(`ruda-media`) turns it into a delay-based estimate per Viewer.
+`first_recv_us u64`, `last_recv_us u64` on the Viewer's clock: when the
+frame's first and last bytes arrived, stamped by the transport as they
+arrive. Readers skip bytes past the fields they know in the header and in
+each entry. At most 42 entries, so it fits one datagram. The Sharer's
+`RateController` (`ruda-media`) turns it into a delay-based estimate per
+Viewer. Its delay trend uses the first byte, so a big frame's own transfer
+is not read as queueing; the two times give the path's wire rate, and a
+frame shed while that rate is at least 1.25 times the send rate was a
+burst, not a congested link, and cuts nothing. An older Peer writes the
+same time in both fields: the delay trend then uses it, and every shed
+frame cuts, as before.
 
 `Ping` and `Pong` carry little-endian `u64` microseconds on the sender's own
 clock after the type byte: `Ping` is `t0`; `Pong` is `t0` echoed, `t1`, `t2`.

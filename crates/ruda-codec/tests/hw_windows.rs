@@ -6,7 +6,7 @@
 use ruda_capture::windows::{Device, Frame};
 use ruda_codec::avcc::split_payload;
 use ruda_codec::windows::{MfDecoder, MfEncoder};
-use ruda_codec::{Decoder, EncodeConfig, Encoder, Error, GpuFrame};
+use ruda_codec::{Decoder, EncodeConfig, Encoder, Error, GpuFrame, Kind};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
 
 const BALANCED: EncodeConfig = EncodeConfig {
@@ -14,6 +14,8 @@ const BALANCED: EncodeConfig = EncodeConfig {
     height: 720,
     fps: 30,
     bitrate_bps: 5_000_000,
+    kind: Kind::H264,
+    max_qp: None,
 };
 
 fn frame(frame_id: u64, luma: u8) -> GpuFrame {
@@ -65,6 +67,32 @@ fn idr_only_when_asked_and_keyframes_carry_avcc() {
     }
     let expected: Vec<_> = (0..12).map(|i| i == 0 || i == 8).collect();
     assert_eq!(keys, expected);
+}
+
+#[test]
+#[ignore = "hw: needs a hardware H.264 or HEVC encoder"]
+fn a_long_run_with_no_requests_gives_exactly_one_idr() {
+    let device = Device::shared().unwrap();
+    eprintln!("GPU: {}", device.adapter);
+    for kind in [Kind::H264, Kind::Hevc] {
+        let mut enc = match MfEncoder::with_kind(BALANCED, kind) {
+            Ok(enc) => enc,
+            Err(Error::NoHardware) => {
+                eprintln!("skipped: no hardware {kind:?} encoder");
+                continue;
+            }
+            Err(e) => panic!("encoder: {e}"),
+        };
+        // One minute at 30 fps; only the first frame asks for an IDR.
+        let keys: Vec<u64> = (0..1800)
+            .filter(|&i| {
+                let out = enc.encode(frame(i, (i % 200) as u8 + 20), i == 0).unwrap();
+                out.keyframe
+            })
+            .collect();
+        eprintln!("{kind:?}: IDRs at {keys:?}");
+        assert_eq!(keys, [0], "{kind:?} on {}", device.adapter);
+    }
 }
 
 #[test]
@@ -213,4 +241,41 @@ fn hevc_probe_reports_what_a_session_can_do() {
     assert_eq!(MfDecoder::with_kind(Kind::Hevc).is_ok(), probe.eligible());
     let encode = hardware_encode_available_for(Kind::Hevc);
     assert_eq!(MfEncoder::with_kind(BALANCED, Kind::Hevc).is_ok(), encode);
+}
+
+#[test]
+#[ignore = "hw: needs a hardware HEVC encoder and decoder"]
+fn a_reconfigured_hevc_encoder_gives_hevc_of_the_new_size_that_decodes() {
+    use ruda_codec::hevc;
+    let Ok(mut enc) = MfEncoder::with_kind(BALANCED, Kind::Hevc) else {
+        eprintln!("skipped: no hardware HEVC encoder");
+        return;
+    };
+    let Ok(mut dec) = MfDecoder::with_kind(Kind::Hevc) else {
+        eprintln!("skipped: no hardware HEVC decoder");
+        return;
+    };
+    enc.encode(frame(0, 60), false).unwrap();
+    let small = EncodeConfig {
+        width: 640,
+        height: 360,
+        kind: Kind::Hevc,
+        max_qp: None,
+        ..BALANCED
+    };
+    enc.reconfigure(small).unwrap();
+    let grey = GpuFrame::Native(Frame {
+        texture: Device::shared().unwrap().grey((640, 360), 120).unwrap(),
+        frame_id: 1,
+        capture_ts_us: 33_333,
+        image: None,
+    });
+    let out = enc.encode(grey, false).unwrap();
+    assert!(out.keyframe, "a reconfigure opens with an IDR");
+    let (params, _) = hevc::split_payload(&out.data).unwrap();
+    assert!(params.is_some());
+    let GpuFrame::Native(img) = dec.decode(&out.data).unwrap() else {
+        panic!("not a native frame")
+    };
+    assert_eq!(img.texture.size, (small.width, small.height));
 }

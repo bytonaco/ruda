@@ -100,13 +100,64 @@ fn frames_take_bandwidth_and_delay() {
 }
 
 #[test]
+fn a_frame_reports_when_its_first_and_last_bytes_arrived() {
+    // 1000 bytes at 100 kB/s: the first byte lands after the 5 ms delay,
+    // the last 10 ms of wire time later.
+    let (net, mut ca, mut cb) = pair(LinkConfig {
+        delay: ms(5),
+        bandwidth: Some(100_000),
+        ..LinkConfig::default()
+    });
+    ca.send_frame(vec![0; 1000], Priority::Base, ms(100))
+        .unwrap();
+    net.advance_to(net.now() + ms(20));
+    let got = cb.recv_frame_timed().unwrap();
+    assert_eq!(got.bytes.len(), 1000);
+    assert_eq!((got.first_byte_ago, got.last_byte_ago), (ms(15), ms(5)));
+}
+
+#[test]
+fn a_frame_queued_behind_another_starts_arriving_when_its_turn_comes() {
+    // Both are sent at once; the second waits 10 ms for the first.
+    let (net, mut ca, mut cb) = pair(LinkConfig {
+        delay: ms(5),
+        bandwidth: Some(100_000),
+        ..LinkConfig::default()
+    });
+    ca.send_frame(vec![0; 1000], Priority::Base, ms(100))
+        .unwrap();
+    ca.send_frame(vec![1; 500], Priority::Base, ms(100))
+        .unwrap();
+    net.advance_to(net.now() + ms(30));
+    let first = cb.recv_frame_timed().unwrap();
+    let second = cb.recv_frame_timed().unwrap();
+    assert_eq!(
+        (first.first_byte_ago, first.last_byte_ago),
+        (ms(25), ms(15))
+    );
+    assert_eq!(
+        (second.first_byte_ago, second.last_byte_ago),
+        (ms(15), ms(10))
+    );
+}
+
+#[test]
+fn on_an_unlimited_link_first_and_last_bytes_arrive_together() {
+    let (net, mut ca, mut cb) = pair(link(3));
+    ca.send_frame(vec![0; 1000], Priority::Base, ms(100))
+        .unwrap();
+    net.advance_to(net.now() + ms(10));
+    let got = cb.recv_frame_timed().unwrap();
+    assert_eq!((got.first_byte_ago, got.last_byte_ago), (ms(7), ms(7)));
+}
+
+#[test]
 fn higher_priority_frames_go_first() {
     let (net, mut ca, mut cb) = pair(LinkConfig {
         delay: ms(1),
         bandwidth: Some(100_000),
         ..LinkConfig::default()
     });
-    // The first frame occupies the link; the next two queue behind it.
     ca.send_frame(vec![0; 100], Priority::Base, ms(500))
         .unwrap();
     ca.send_frame(vec![1; 100], Priority::Enhancement, ms(500))
@@ -117,7 +168,51 @@ fn higher_priority_frames_go_first() {
     let order: Vec<u8> = std::iter::from_fn(|| cb.recv_frame())
         .map(|f| f[0])
         .collect();
-    assert_eq!(order, [0, 2, 1]);
+    assert_eq!(order, [2, 0, 1]);
+}
+
+#[test]
+fn a_higher_priority_frame_overtakes_one_on_the_wire() {
+    // 1000 bytes at 100 kB/s take 10 ms; the keyframe's 100 take 1 ms.
+    let (net, mut ca, mut cb) = pair(LinkConfig {
+        delay: ms(1),
+        bandwidth: Some(100_000),
+        ..LinkConfig::default()
+    });
+    let start = net.now();
+    ca.send_frame(vec![0; 1000], Priority::Base, ms(500))
+        .unwrap();
+    net.advance_to(start + ms(2));
+    ca.send_frame(vec![1; 100], Priority::Keyframe, ms(500))
+        .unwrap();
+    net.advance_to(start + ms(4));
+    assert_eq!(cb.recv_frame().map(|f| f[0]), Some(1));
+    net.advance_to(start + ms(11));
+    assert_eq!(cb.recv_frame(), None);
+    net.advance_to(start + ms(12));
+    assert_eq!(cb.recv_frame().map(|f| f[0]), Some(0));
+}
+
+#[test]
+fn frames_of_one_priority_finish_oldest_first() {
+    // Round-robin would finish the small frame first; oldest-first sends
+    // the large one whole before it.
+    let (net, mut ca, mut cb) = pair(LinkConfig {
+        delay: ms(1),
+        bandwidth: Some(100_000),
+        ..LinkConfig::default()
+    });
+    let start = net.now();
+    ca.send_frame(vec![0; 1000], Priority::Base, ms(500))
+        .unwrap();
+    net.advance_to(start + ms(2));
+    ca.send_frame(vec![1; 100], Priority::Base, ms(500))
+        .unwrap();
+    net.advance_to(start + ms(11));
+    assert_eq!(cb.recv_frame().map(|f| f[0]), Some(0));
+    assert_eq!(cb.recv_frame(), None);
+    net.advance_to(start + ms(12));
+    assert_eq!(cb.recv_frame().map(|f| f[0]), Some(1));
 }
 
 #[test]
@@ -154,7 +249,40 @@ fn a_superseded_frame_can_be_reset() {
         .map(|f| f[0])
         .collect();
     assert_eq!(got, [0]);
-    assert_eq!(ca.stats().resets, 1);
+    // Not a deadline miss: rate control must not read it as congestion.
+    assert_eq!(ca.stats().resets, 0);
+    assert_eq!(ca.stats().superseded, 1);
+}
+
+#[test]
+fn a_frame_whose_bytes_all_left_still_arrives_when_reset() {
+    // Its last byte is on the wire after 1 ms; the link takes 40 ms.
+    let (net, mut ca, mut cb) = pair(LinkConfig {
+        delay: ms(40),
+        bandwidth: Some(100_000),
+        ..LinkConfig::default()
+    });
+    let id = ca
+        .send_frame(vec![0; 100], Priority::Enhancement, ms(500))
+        .unwrap();
+    net.advance_to(net.now() + ms(10));
+    ca.reset_frame(id);
+    net.advance_to(net.now() + ms(40));
+    assert!(cb.recv_frame().is_some());
+    assert_eq!(ca.stats().superseded, 0);
+}
+
+#[test]
+fn resetting_a_delivered_frame_counts_nothing() {
+    let (net, mut ca, mut cb) = pair(link(1));
+    let id = ca
+        .send_frame(vec![0; 100], Priority::Enhancement, ms(500))
+        .unwrap();
+    net.advance_to(net.now() + ms(5));
+    assert!(cb.recv_frame().is_some());
+    ca.reset_frame(id);
+    assert_eq!(ca.stats().superseded, 0);
+    assert_eq!(ca.stats().resets, 0);
 }
 
 #[test]

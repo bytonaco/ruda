@@ -12,6 +12,7 @@ pub mod hevc;
 #[cfg(target_os = "macos")]
 pub mod macos;
 pub mod present;
+pub mod settings;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
@@ -59,6 +60,11 @@ pub struct EncodeConfig {
     pub fps: u32,
     /// Average bitrate the rate control aims for.
     pub bitrate_bps: u32,
+    /// The codec the encoder makes, and keeps when it is reconfigured.
+    pub kind: Kind,
+    /// Highest quantizer the rate control may use; `None` leaves it to the
+    /// encoder. Caps blur on a page of text, at the cost of bigger frames.
+    pub max_qp: Option<u8>,
 }
 
 /// One encoder output. Shared by every Viewer as an `Arc`.
@@ -77,6 +83,9 @@ pub struct EncodedFrame {
     /// Base-layer frames since the last IDR, mod 16; set by the Share
     /// pipeline, not the encoder.
     pub base_seq: u8,
+    /// The Share pipeline encoded the kept frame again only to show the
+    /// Share is still live; set by the pipeline, not the encoder.
+    pub idle_repeat: bool,
     /// AVCC/HVCC access unit.
     pub data: Vec<u8>,
 }

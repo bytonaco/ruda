@@ -1,0 +1,65 @@
+name: setup-forge
+description: Unpack a pinned Forge release and expose it as $CARGO_DRIVER. CI compiles with LLVM (`--llvm`); Forge only supplies the shared build store. Falls back to plain cargo on Windows, or if the release cannot be downloaded.
+inputs:
+  version:
+    description: Release tag; its archives need a SHA-256 below.
+    default: v0.2.1
+  store:
+    description: Name of this job's store among the caches.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Install Forge ${{ inputs.version }}
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        driver="$RUNNER_TEMP/cargo-driver"
+        echo "CARGO_DRIVER=cargo" >> "$GITHUB_ENV"
+        case "$RUNNER_OS-$RUNNER_ARCH" in
+          Linux-X64) target=x86_64-unknown-linux-gnu ;;
+          Linux-ARM64) target=aarch64-unknown-linux-gnu ;;
+          macOS-ARM64) target=aarch64-apple-darwin ;;
+          *) echo "::notice::Forge is not used on $RUNNER_OS-$RUNNER_ARCH: plain cargo"; exit 0 ;;
+        esac
+        asset="forge-$VERSION-$target.tar.gz"
+        # Pinned here, not read from the release's SHA256SUMS.txt: whoever can
+        # replace an archive can replace that file too. A new version needs its
+        # lines (from its SHA256SUMS.txt) before it can be named.
+        case "$asset" in
+          forge-v0.2.1-x86_64-unknown-linux-gnu.tar.gz) expected=c0ef07cbb359d02af875eb5a8d3506b49740d61c0268fc78add5ac572efb0c6d ;;
+          forge-v0.2.1-aarch64-unknown-linux-gnu.tar.gz) expected=41705071d504c57228c2a0da7f0bfe19184d27ab6843bf226d203a027e2e4076 ;;
+          forge-v0.2.1-aarch64-apple-darwin.tar.gz) expected=cf33eab8d4299fc9529e4c20165ac5b6ed4c8d30de25bd7bf536dbe3be1e2938 ;;
+          *) echo "::error::no SHA-256 for $asset in .github/actions/setup-forge/action.yml"; exit 1 ;;
+        esac
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+        # An unreachable release is not a failed build: stay on plain cargo.
+        if ! curl --proto '=https' --tlsv1.2 -fsSL --retry 3 --connect-timeout 15 --max-time 300 -o "$tmp/$asset" "https://github.com/0xtlt/forge/releases/download/$VERSION/$asset"; then
+          echo "::warning::could not download Forge $VERSION for $target: plain cargo"
+          exit 0
+        fi
+        if command -v sha256sum >/dev/null 2>&1; then actual=$(sha256sum "$tmp/$asset" | cut -d' ' -f1); else actual=$(shasum -a 256 "$tmp/$asset" | cut -d' ' -f1); fi
+        if [ "$expected" != "$actual" ]; then
+          echo "::error::SHA-256 mismatch for $asset: expected $expected, got $actual"
+          exit 1
+        fi
+        # Not ~/.forge: nothing under test should find this release installed.
+        home="$RUNNER_TEMP/ci-forge"
+        mkdir -p "$home"
+        tar -xzf "$tmp/$asset" -C "$home"
+        "$home/bin/forge" --forge-version
+        # FORGE_SCHEDULER=0: a runner has one build and no CPU budget to share.
+        printf '#!/bin/sh\nFORGE_HOME=%s FORGE_STORE=%s FORGE_SCHEDULER=0 exec %s --llvm "$@"\n' "$home" "$RUNNER_TEMP/ci-forge-store" "$home/bin/forge" > "$driver"
+        chmod +x "$driver"
+        echo "CARGO_DRIVER=$driver" >> "$GITHUB_ENV"
+    - name: Restore the build store
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ${{ runner.temp }}/ci-forge-store
+          ${{ runner.temp }}/ci-forge/native-cache
+        key: forge-store-${{ inputs.version }}-${{ inputs.store }}-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: forge-store-${{ inputs.version }}-${{ inputs.store }}-${{ runner.os }}-${{ runner.arch }}-

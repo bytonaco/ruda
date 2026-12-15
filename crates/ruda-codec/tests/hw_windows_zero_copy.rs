@@ -6,7 +6,7 @@
 
 use ruda_capture::windows::{Device, Frame, set_render_device};
 use ruda_codec::windows::{MfDecoder, MfEncoder};
-use ruda_codec::{Decoder, EncodeConfig, Encoder, Error, GpuFrame};
+use ruda_codec::{Decoder, EncodeConfig, Encoder, Error, GpuFrame, Kind};
 use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
 
@@ -15,6 +15,8 @@ const CONFIG: EncodeConfig = EncodeConfig {
     height: 720,
     fps: 30,
     bitrate_bps: 5_000_000,
+    kind: Kind::H264,
+    max_qp: None,
 };
 
 /// Stands in for GPUI's device: a separate device on the same adapter.

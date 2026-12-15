@@ -24,6 +24,9 @@ struct Link {
     delay: Duration,
     path: Path,
     resets: u64,
+    /// Every odd frame is reset before it arrives, as an enhancement frame
+    /// a newer one replaced. Not counted in `resets`.
+    shed_odd: bool,
     /// When the bottleneck is next free.
     busy_until: Duration,
     /// Arrivals not yet reported.
@@ -32,6 +35,18 @@ struct Link {
     last_feedback: Duration,
     /// Longest time any frame spent queued at the bottleneck.
     max_queue: Duration,
+    /// Reports when a frame's first byte arrived, not only its last; an
+    /// older Peer reports the last for both.
+    first_byte: bool,
+    /// A frame sent while an odd (enhancement) one has not left the
+    /// bottleneck yet resets it, as the Sharer's queue does; not counted
+    /// in `resets`.
+    supersede: bool,
+    /// Frame ids in `pending` with when their wire time began and ended.
+    wire: Vec<(u64, Duration, Duration)>,
+    /// One frame in this many is complex and carries `(n + 1) / 2`
+    /// frames' worth of bytes, the others half; 0 is off.
+    complex_every: u64,
 }
 
 impl Link {
@@ -42,11 +57,16 @@ impl Link {
             delay: 20 * MS,
             path: Path::Direct,
             resets: 0,
+            shed_odd: false,
             busy_until: Duration::ZERO,
             pending: Vec::new(),
             seq: 0,
             last_feedback: Duration::ZERO,
             max_queue: Duration::ZERO,
+            first_byte: false,
+            supersede: false,
+            wire: Vec::new(),
+            complex_every: 0,
         }
     }
 
@@ -55,6 +75,7 @@ impl Link {
             rtt: self.delay * 2,
             delivered_bytes: 0,
             resets: self.resets,
+            superseded: 0,
             path: self.path,
         }
     }
@@ -67,20 +88,47 @@ fn run(rc: &mut RateController, links: &mut [Link], start: Duration, d: Duration
     let mut now = start;
     let mut frame_id = start.as_micros() as u64 / interval.as_micros() as u64;
     while now < start + d {
-        let bytes = (u64::from(rc.bitrate()) / 8 / FPS) as u32;
+        let nominal = (u64::from(rc.bitrate()) / 8 / FPS) as u32;
         for link in links.iter_mut() {
+            let bytes = match link.complex_every {
+                0 | 1 => nominal,
+                n if frame_id.is_multiple_of(n) => nominal * (n as u32 + 1) / 2,
+                _ => nominal / 2,
+            };
             rc.on_sent(link.id, frame_id, bytes as usize, now);
+            if link.shed_odd && frame_id % 2 == 1 {
+                continue;
+            }
+            if link.supersede
+                && let Some(&(id, begin, end)) = link.wire.last()
+                && id % 2 == 1
+                && end > now
+            {
+                link.pending.retain(|f| f.frame_id != id);
+                link.wire.pop();
+                // Bytes already on the wire are spent; the rest are not.
+                link.busy_until = begin.max(now);
+            }
             let wire = link.capacity.map_or(Duration::ZERO, |c| {
                 Duration::from_secs_f64(f64::from(bytes) * 8.0 / c as f64)
             });
             let begin = now.max(link.busy_until);
             link.max_queue = link.max_queue.max(begin - now);
             link.busy_until = begin + wire;
+            link.wire.push((frame_id, begin, link.busy_until));
+            if link.wire.len() > 8 {
+                link.wire.remove(0);
+            }
             let arrival = (link.busy_until + link.delay).as_micros() as u64;
+            let first = if link.first_byte {
+                (begin + link.delay).as_micros() as u64
+            } else {
+                arrival
+            };
             link.pending.push(FrameReport {
                 frame_id,
                 bytes,
-                first_recv_us: arrival,
+                first_recv_us: first,
                 last_recv_us: arrival,
             });
         }
@@ -158,6 +206,89 @@ fn a_capped_path_settles_below_its_capacity_without_a_standing_queue() {
 }
 
 #[test]
+fn complex_frames_on_a_path_with_headroom_keep_the_preset_target() {
+    // Twice the target; one frame in 8 takes about 75 ms on the wire.
+    let mut link = Link::new(1, Some(2 * u64::from(TARGET)));
+    link.first_byte = true;
+    link.complex_every = 8;
+    let mut links = [link];
+    let mut rc = controller(&links);
+    let mut now = Duration::ZERO;
+    for _ in 0..100 {
+        now = run(&mut rc, &mut links, now, 100 * MS);
+        assert_eq!(rc.bitrate(), TARGET, "cut at {now:?}");
+    }
+}
+
+/// Complex frames on a path of `capacity`, the Sharer resetting
+/// enhancement frames a newer one finds still queued. Returns the lowest
+/// encoder bitrate seen after the first second.
+fn superseded_behind_complex_frames(capacity: u64, first_byte: bool) -> u32 {
+    let mut link = Link::new(1, Some(capacity));
+    link.first_byte = first_byte;
+    link.supersede = true;
+    link.complex_every = 8;
+    let mut links = [link];
+    let mut rc = controller(&links);
+    let mut now = Duration::ZERO;
+    let mut lowest = TARGET;
+    for _ in 0..100 {
+        now = run(&mut rc, &mut links, now, 100 * MS);
+        lowest = lowest.min(rc.bitrate());
+    }
+    lowest
+}
+
+#[test]
+fn frames_shed_behind_a_complex_frame_on_a_path_with_headroom_cause_no_cut() {
+    // The complex frame's first and last bytes show the path carries
+    // twice what is sent: the frame shed behind it was a burst, not a
+    // path that cannot keep up.
+    assert_eq!(
+        superseded_behind_complex_frames(2 * u64::from(TARGET), true),
+        TARGET
+    );
+}
+
+#[test]
+fn an_older_peers_feedback_still_cuts_on_shed_frames() {
+    // Equal first and last byte times say nothing of the path's rate.
+    assert!(superseded_behind_complex_frames(2 * u64::from(TARGET), false) < TARGET);
+}
+
+#[test]
+fn frames_shed_on_a_path_that_cannot_keep_up_still_cut() {
+    let lowest = superseded_behind_complex_frames(3_000_000, true);
+    assert!(lowest < 3_000_000, "{lowest}");
+}
+
+#[test]
+fn a_capped_path_reporting_first_bytes_settles_below_its_capacity() {
+    for complex_every in [0, 8] {
+        let mut link = Link::new(1, Some(3_000_000));
+        link.first_byte = true;
+        link.complex_every = complex_every;
+        let mut links = [link];
+        let mut rc = controller(&links);
+        let now = run(&mut rc, &mut links, Duration::ZERO, 10 * SECOND);
+        links[0].max_queue = Duration::ZERO;
+        run(&mut rc, &mut links, now, 10 * SECOND);
+        let rate = rc.bitrate();
+        assert!(
+            (1_800_000..=3_000_000).contains(&rate),
+            "{complex_every}: {rate}"
+        );
+        // The estimate saws up past the capacity and back as before; a
+        // complex frame alone queues its followers about 100 ms here.
+        assert!(
+            links[0].max_queue < 250 * MS,
+            "{complex_every}: {:?}",
+            links[0].max_queue
+        );
+    }
+}
+
+#[test]
 fn the_slowest_viewer_sets_the_encoder_bitrate() {
     let mut links = [Link::new(1, None), Link::new(2, Some(2_500_000))];
     let mut rc = controller(&links);
@@ -210,6 +341,20 @@ fn frames_reset_on_deadline_cut_the_estimate() {
     links[0].resets += 3;
     rc.on_stats(links[0].id, now, &links[0].stats());
     assert!(rc.estimate(links[0].id).unwrap() < TARGET);
+}
+
+#[test]
+fn frames_that_never_arrive_while_newer_ones_do_cut_the_estimate() {
+    // No queue builds, so the delay trend sees nothing; half the frames
+    // are shed, so the Viewer receives about 2.5 of 5 Mbps.
+    let mut links = [Link::new(1, None)];
+    let mut rc = controller(&links);
+    let now = run(&mut rc, &mut links, Duration::ZERO, 2 * SECOND);
+    assert_eq!(rc.estimate(links[0].id), Some(TARGET));
+    links[0].shed_odd = true;
+    run(&mut rc, &mut links, now, SECOND);
+    let estimate = rc.estimate(links[0].id).unwrap();
+    assert!(estimate < 3_000_000, "{estimate}");
 }
 
 #[test]
@@ -412,6 +557,7 @@ proptest! {
                     rtt: Duration::from_millis(rtt_ms),
                     delivered_bytes: 0,
                     resets,
+                    superseded: 0,
                     path: if relayed { Path::Relayed } else { Path::Direct },
                 }),
                 Op::Add(v) => rc.add_viewer(viewer(v)),
@@ -422,4 +568,51 @@ proptest! {
             prop_assert!(rate >= floor && rate <= target, "{rate}");
         }
     }
+}
+
+/// Frames 20 ms on their way whose transfer grows from nothing to 60 ms
+/// and starts over every second, as a scroll's frames get more complex.
+/// Returns the lowest encoder bitrate seen.
+fn growing_frames(first_byte: bool) -> u32 {
+    let id = viewer(1);
+    let mut rc = RateController::new(TARGET, FLOOR);
+    rc.add_viewer(id);
+    let mut lowest = TARGET;
+    let mut frames = Vec::new();
+    for i in 0..300u64 {
+        let sent = i * 33_333;
+        rc.on_sent(id, i, 20_000, Duration::from_micros(sent));
+        let first = sent + 20_000;
+        let last = first + 60_000 * (i % 30) / 30;
+        frames.push(FrameReport {
+            frame_id: i,
+            bytes: 20_000,
+            first_recv_us: if first_byte { first } else { last },
+            last_recv_us: last,
+        });
+        if i % 3 == 2 {
+            let fb = Feedback {
+                share_id: ShareId(1),
+                generation: 0,
+                seq: (i / 3) as u32 + 1,
+                stalls: 0,
+                frames: std::mem::take(&mut frames),
+            };
+            rc.on_feedback(id, Duration::from_micros(sent + 110_000), &fb);
+            lowest = lowest.min(rc.bitrate());
+        }
+    }
+    lowest
+}
+
+#[test]
+fn a_frames_own_transfer_time_is_not_read_as_queueing() {
+    assert_eq!(growing_frames(true), TARGET);
+}
+
+#[test]
+fn an_older_peers_equal_times_still_feed_the_delay_trend() {
+    // Its last byte stands in for both, so the same frames read as a
+    // growing queue, as before.
+    assert!(growing_frames(false) < TARGET);
 }

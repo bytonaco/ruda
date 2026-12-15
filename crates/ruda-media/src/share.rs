@@ -1,9 +1,9 @@
 //! The Sharer side: capture → encode → one `Arc<EncodedFrame>` per frame,
 //! handed to every Viewer's latest-wins slot.
 
-use crate::{Error, KeyframeGate, RecoveryBudget, ShareSettings, Slot};
+use crate::{Error, KeptFrame, KeyframeGate, RecoveryBudget, Repeat, ShareSettings, Slot};
 use ruda_capture::{Capture, GpuFrame, SourceStatus};
-use ruda_codec::{EncodeConfig, EncodedFrame, Encoder, Error as CodecError};
+use ruda_codec::{EncodeConfig, EncodedFrame, Encoder, Error as CodecError, Kind};
 use ruda_proto::{Codec, EndpointId, PauseReason, Preset, ShareId, ShareState, ShareStatus};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -20,6 +20,10 @@ pub type ViewerSlot = Arc<Slot<Arc<EncodedFrame>>>;
 /// A resized Source must hold its new size this long before the encoder is
 /// reconfigured; frames are scaled into the old size meanwhile.
 pub const RESIZE_DEBOUNCE: Duration = Duration::from_millis(250);
+
+/// How often a waiting encode thread checks whether the kept frame is owed
+/// again: the most a still Share adds to answering a request.
+pub const REPEAT_POLL: Duration = Duration::from_millis(10);
 
 /// Frame rate of a Quality Preset.
 pub fn preset_fps(preset: Preset) -> u32 {
@@ -58,6 +62,14 @@ struct Fanout {
     state: ShareState,
     gate: KeyframeGate,
     keyframes: u64,
+    /// Kept frames encoded again so far to answer a request.
+    repeats: u64,
+    /// Kept frames encoded again so far to sharpen a settled picture.
+    refines: u64,
+    /// Kept frames encoded again so far only because the screen was still.
+    idle_repeats: u64,
+    /// Frames the encoder skipped.
+    dropped: u64,
     viewers: BTreeMap<EndpointId, ViewerSlot>,
     /// Longest slot wait of Viewers already removed.
     removed_wait: Duration,
@@ -84,15 +96,38 @@ struct Fanout {
     ltr: LtrState,
 }
 
+impl Fanout {
+    /// Why the kept frame should be encoded again at `now`, if it should.
+    /// Only a Live Share repeats, and never with a resize pending: its
+    /// kept frame has the old size.
+    fn repeat_due(&self, now: Duration) -> Option<Repeat> {
+        if self.state.state != ShareStatus::Live || self.reconfigure.is_some() {
+            return None;
+        }
+        if self.force_idr || self.gate.due(now) {
+            Some(Repeat::Keyframe)
+        } else if self.ltr.recover {
+            Some(Repeat::Recovery)
+        } else {
+            None
+        }
+    }
+}
+
 /// LTR acks of the Share's Viewers since the last IDR, and a pending
-/// recovery.
+/// recovery. Only Viewers receiving video count: a `Paused` one gets none
+/// and so acks nothing.
 #[derive(Default)]
 struct LtrState {
+    /// Acks of each Viewer receiving video.
     acks: BTreeMap<EndpointId, BTreeSet<u64>>,
-    /// Acked by every Viewer and passed to the encoder.
+    /// Viewers that left `Paused`: they count again from the next IDR,
+    /// the first frame they get.
+    rejoining: BTreeSet<EndpointId>,
+    /// Acked by every Viewer receiving video and passed to the encoder.
     told: BTreeSet<u64>,
     /// Frame id of the last IDR: older acks mean nothing.
-    since: u64,
+    since: Option<u64>,
     /// A Viewer asked for an LTR-P frame.
     recover: bool,
     /// LTR-P frames encoded so far.
@@ -102,7 +137,8 @@ struct LtrState {
 }
 
 impl LtrState {
-    /// LTR frames every Viewer acked that the encoder has not heard of.
+    /// LTR frames every Viewer receiving video acked that the encoder has
+    /// not heard of.
     fn newly_common(&mut self) -> Vec<u64> {
         let mut sets = self.acks.values();
         let Some(first) = sets.next() else {
@@ -118,10 +154,13 @@ impl LtrState {
     fn encoded(&mut self, frame: &mut EncodedFrame) {
         if frame.keyframe {
             self.base_seq = 0;
-            self.since = frame.frame_id;
+            self.since = Some(frame.frame_id);
             self.told.clear();
             for acks in self.acks.values_mut() {
                 acks.clear();
+            }
+            for viewer in std::mem::take(&mut self.rejoining) {
+                self.acks.insert(viewer, BTreeSet::new());
             }
         } else if frame.layer == 0 {
             self.base_seq = (self.base_seq + 1) & 0x0F;
@@ -177,6 +216,7 @@ impl ShareHandle {
     pub fn remove_viewer(&self, viewer: EndpointId) {
         let mut f = self.lock();
         f.ltr.acks.remove(&viewer);
+        f.ltr.rejoining.remove(&viewer);
         if let Some(slot) = f.viewers.remove(&viewer) {
             slot.close();
             f.removed_wait = f.removed_wait.max(slot.stats().max_wait);
@@ -253,8 +293,13 @@ impl ShareHandle {
 
     /// The Source settled at a new size: the encoder reopens for `config`
     /// with an IDR.
-    fn reconfigure(&self, config: EncodeConfig) {
+    fn reconfigure(&self, mut config: EncodeConfig) {
         let mut f = self.lock();
+        // The Share keeps its codec: Viewers decode what they were told.
+        config.kind = match f.state.codec {
+            Codec::Hevc => Kind::Hevc,
+            _ => Kind::H264,
+        };
         f.state.width = config.width;
         f.state.height = config.height;
         f.reconfigure = Some(config);
@@ -265,19 +310,45 @@ impl ShareHandle {
         self.lock().gate.request();
     }
 
-    /// `viewer` decoded the LTR frame `frame_id`.
+    /// `viewer` decoded the LTR frame `frame_id`. A `Paused` Viewer's acks,
+    /// or one's still waiting for its IDR, mean nothing.
     pub fn ltr_ack(&self, viewer: EndpointId, frame_id: u64) {
         let mut f = self.lock();
         let since = f.ltr.since;
-        if frame_id >= since
+        if since.is_some_and(|since| frame_id >= since)
             && let Some(acks) = f.ltr.acks.get_mut(&viewer)
         {
             acks.insert(frame_id);
         }
     }
 
+    /// `viewer` is `Paused`: it gets no video, so the LTR frames the
+    /// encoder may refer to no longer wait for its acks.
+    pub fn pause_viewer(&self, viewer: EndpointId) {
+        let mut f = self.lock();
+        f.ltr.acks.remove(&viewer);
+        f.ltr.rejoining.remove(&viewer);
+    }
+
+    /// `viewer` left `Paused`: asks for an IDR, and the Viewer counts
+    /// towards LTR frames again from the first IDR encoded after this.
+    /// Returns the frame id of the last IDR before it: the Viewer must
+    /// start at a later one (see [`ViewerSender::start_after`]).
+    ///
+    /// [`ViewerSender::start_after`]: crate::ViewerSender::start_after
+    pub fn resume_viewer(&self, viewer: EndpointId) -> Option<u64> {
+        let mut f = self.lock();
+        if f.viewers.contains_key(&viewer) {
+            f.ltr.acks.remove(&viewer);
+            f.ltr.rejoining.insert(viewer);
+            f.gate.request();
+        }
+        f.ltr.since
+    }
+
     /// A Viewer lost a base frame: the next frame is an LTR-P frame if
-    /// the encoder has an LTR frame every Viewer acked, else an IDR.
+    /// the encoder has an LTR frame every Viewer receiving video acked,
+    /// else an IDR.
     pub fn ltr_recovery(&self) {
         self.lock().ltr.recover = true;
     }
@@ -290,6 +361,29 @@ impl ShareHandle {
     /// IDRs encoded so far.
     pub fn keyframes(&self) -> u64 {
         self.lock().keyframes
+    }
+
+    /// Kept frames encoded again so far to answer a keyframe or recovery
+    /// request, because capture had nothing new.
+    pub fn repeats(&self) -> u64 {
+        self.lock().repeats
+    }
+
+    /// Kept frames encoded again so far only to show Viewers a still
+    /// screen is still live (see [`IDLE_REPEAT`](crate::IDLE_REPEAT)).
+    pub fn idle_repeats(&self) -> u64 {
+        self.lock().idle_repeats
+    }
+
+    /// Kept frames encoded again so far to sharpen a settled picture.
+    pub fn refines(&self) -> u64 {
+        self.lock().refines
+    }
+
+    /// Frames the encoder skipped (hardware encoders do under a rate
+    /// limit); none of them reached a Viewer.
+    pub fn dropped_frames(&self) -> u64 {
+        self.lock().dropped
     }
 
     /// Longest any frame waited in one of this Share's slots.
@@ -456,6 +550,8 @@ struct EncodeStage<E> {
     /// Added to every id a recreated encoder gives, which restart at 0.
     id_base: u64,
     last_id: Option<u64>,
+    /// The last captured frame, encoded again when capture has nothing new.
+    kept: KeptFrame,
 }
 
 impl<E: Encoder> EncodeStage<E> {
@@ -504,7 +600,73 @@ impl<E: Encoder> EncodeStage<E> {
         }
     }
 
+    /// Encodes a newly captured frame, and keeps it.
     fn encode(&mut self, frame: GpuFrame, now: Duration) -> Result<(), Error> {
+        let frame = self.kept.keep(frame, now);
+        self.encode_frame(frame, now, false)
+    }
+
+    /// Encodes the kept frame again if the Share owes a frame that only a
+    /// new picture would otherwise answer, once capture has been quiet for
+    /// a frame interval: while the screen moves the next captured frame
+    /// answers instead. With nothing owed, a still, watched, Live Share
+    /// repeats at the frame rate while the picture is refined (see
+    /// [`Repeat::Refine`]), and then every
+    /// [`IDLE_REPEAT`](crate::IDLE_REPEAT) on the base layer. Returns why
+    /// it repeated.
+    fn repeat(&mut self, now: Duration) -> Result<Option<Repeat>, Error> {
+        let due = {
+            let f = self.handle.lock();
+            if f.state.state == ShareStatus::Ended
+                || f.reconfigure.is_some()
+                || self.handle.device_epoch() > self.seen_epoch
+            {
+                // The kept frame no longer fits the Source or the device.
+                self.kept.clear();
+            }
+            let interval = Duration::from_secs(1) / f.state.fps.max(1);
+            if !self.kept.quiet(now, interval) {
+                return Ok(None);
+            }
+            f.repeat_due(now).or_else(|| {
+                let live = f.state.state == ShareStatus::Live && f.reconfigure.is_none();
+                if live && self.kept.redo_due() {
+                    return Some(Repeat::Dropped);
+                }
+                let watched = f.state.state == ShareStatus::Live && !f.viewers.is_empty();
+                if !watched || !self.kept.settled(now, interval) {
+                    None
+                } else if self.kept.refine_due(now) {
+                    Some(Repeat::Refine)
+                } else {
+                    self.kept.idle_due(now).then_some(Repeat::Idle)
+                }
+            })
+        };
+        let Some(why) = due else {
+            return Ok(None);
+        };
+        let Some(frame) = self.kept.repeat(now) else {
+            return Ok(None);
+        };
+        {
+            let mut f = self.handle.lock();
+            match why {
+                Repeat::Idle => f.idle_repeats += 1,
+                Repeat::Refine => f.refines += 1,
+                Repeat::Keyframe | Repeat::Recovery | Repeat::Dropped => f.repeats += 1,
+            }
+        }
+        self.encode_frame(frame, now, why == Repeat::Idle)?;
+        Ok(Some(why))
+    }
+
+    fn encode_frame(
+        &mut self,
+        frame: GpuFrame,
+        now: Duration,
+        idle_repeat: bool,
+    ) -> Result<(), Error> {
         let epoch = self.handle.device_epoch();
         if epoch > self.seen_epoch {
             // Capture lost the device: the encoder moves to the new one.
@@ -537,8 +699,13 @@ impl<E: Encoder> EncodeStage<E> {
                 f.reconfigure.take(),
             )
         };
-        if let Some(config) = reconfigure {
-            self.active().reconfigure(config)?;
+        if let Some(config) = reconfigure
+            && let Err(e) = self.active().reconfigure(config)
+        {
+            // The recovery budget decides; a new encoder owes an IDR and
+            // gets the new size on the next frame.
+            self.handle.lock().reconfigure = Some(config);
+            return self.recreate(now, e.into());
         }
         if let Some(bps) = bitrate {
             // A refused change keeps the old bitrate; the Share goes on.
@@ -551,7 +718,8 @@ impl<E: Encoder> EncodeStage<E> {
             self.active().ack_ltr(frame_id - id_base);
         }
         if recover && !keyframe && !self.active().refresh_ltr() {
-            // No LTR frame every Viewer has: an IDR, merged as usual.
+            // No LTR frame every Viewer receiving video has: an IDR,
+            // merged as usual.
             let mut f = self.handle.lock();
             f.gate.request();
             keyframe = f.gate.take(now);
@@ -559,12 +727,20 @@ impl<E: Encoder> EncodeStage<E> {
         let result = self.active().encode(frame, keyframe);
         let encoded = match result {
             Ok(mut encoded) => {
+                self.kept.accepted();
                 encoded.frame_id += self.id_base;
                 self.last_id = Some(encoded.frame_id);
+                encoded.idle_repeat = idle_repeat;
+                if encoded.layer == 0 {
+                    self.kept.base_encoded(now);
+                }
+                self.kept.encoded(now, encoded.keyframe, encoded.data.len());
                 self.handle.lock().ltr.encoded(&mut encoded);
                 Arc::new(encoded)
             }
             Err(CodecError::FrameDropped) => {
+                self.kept.dropped();
+                self.handle.lock().dropped += 1;
                 // The IDR is still owed.
                 if keyframe {
                     self.handle.lock().gate.request();
@@ -658,6 +834,10 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
                 state,
                 gate: KeyframeGate::new(),
                 keyframes: 0,
+                repeats: 0,
+                refines: 0,
+                idle_repeats: 0,
+                dropped: 0,
                 viewers: BTreeMap::new(),
                 removed_wait: Duration::ZERO,
                 on_encoded: None,
@@ -696,6 +876,7 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
                 seen_epoch: 0,
                 id_base: 0,
                 last_id: None,
+                kept: KeptFrame::new(),
             },
         }
     }
@@ -725,8 +906,11 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
     /// deterministic simulation drives a Share.
     pub fn step(&mut self, now: Duration) -> Result<(), Error> {
         self.capture.run(now)?;
-        if let Some(frame) = self.capture.out.take(now) {
-            self.encode.encode(frame, now)?;
+        match self.capture.out.take(now) {
+            Some(frame) => self.encode.encode(frame, now)?,
+            None => {
+                self.encode.repeat(now)?;
+            }
         }
         Ok(())
     }
@@ -757,10 +941,11 @@ impl<C: Capture + 'static, E: Encoder + 'static> Share<C, E> {
             thread::spawn(move || {
                 while !stop.load(Ordering::Relaxed) {
                     let clock = clock.clone();
-                    let Some(frame) = captured.wait_take(Duration::from_millis(50), &*clock) else {
-                        continue;
+                    let done = match captured.wait_take(REPEAT_POLL, &*clock) {
+                        Some(frame) => encode.encode(frame, clock()),
+                        None => encode.repeat(clock()).map(|_| ()),
                     };
-                    if encode.encode(frame, clock()).is_err() {
+                    if done.is_err() {
                         handle.end();
                         return;
                     }

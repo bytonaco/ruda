@@ -1,5 +1,6 @@
 //! Fake capture: a frame every interval of the pipeline clock, no pixels.
 
+use crate::pace::Pacer;
 use crate::{Capture, Error, GpuFrame, Source, SourceStatus};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -13,10 +14,20 @@ pub struct FakeFaults(Arc<Script>);
 #[derive(Debug, Default)]
 struct Script {
     encodes: AtomicU32,
+    reconfigures: AtomicU32,
     decodes: AtomicU32,
     device: AtomicU64,
     audio: AtomicBool,
     revoked: AtomicBool,
+    dense: AtomicBool,
+    rejects: AtomicU32,
+    losses: AtomicU32,
+    drops: AtomicU32,
+    rejected: AtomicU32,
+    lost: AtomicU32,
+    dropped: AtomicU32,
+    keyframe_frames: AtomicU32,
+    complex_every: AtomicU32,
 }
 
 impl FakeFaults {
@@ -27,6 +38,11 @@ impl FakeFaults {
     /// The next `n` encodes fail with a backend error.
     pub fn fail_encodes(&self, n: u32) {
         self.0.encodes.store(n, Ordering::SeqCst);
+    }
+
+    /// The next `n` encoder reconfigures fail with a backend error.
+    pub fn fail_reconfigures(&self, n: u32) {
+        self.0.reconfigures.store(n, Ordering::SeqCst);
     }
 
     /// The next `n` decodes fail with a backend error.
@@ -51,6 +67,17 @@ impl FakeFaults {
         self.0.revoked.load(Ordering::SeqCst)
     }
 
+    /// The Source shows a picture too detailed for the bitrate: encoding
+    /// it again never makes it sharp, so its repeats never become tiny.
+    pub fn set_dense(&self, dense: bool) {
+        self.0.dense.store(dense, Ordering::SeqCst);
+    }
+
+    /// Whether the Source is scripted to show a dense picture.
+    pub fn dense(&self) -> bool {
+        self.0.dense.load(Ordering::SeqCst)
+    }
+
     /// Whether audio capture is scripted to fail.
     pub fn audio_fails(&self) -> bool {
         self.0.audio.load(Ordering::SeqCst)
@@ -72,9 +99,100 @@ impl FakeFaults {
         self.device() > generation
     }
 
+    /// The next `n` captured frames reach capture pacing just after a frame
+    /// it passed, so it rejects them, as Windows capture does on a display
+    /// faster than the Share.
+    pub fn reject_captures(&self, n: u32) {
+        self.0.rejects.store(n, Ordering::SeqCst);
+    }
+
+    /// The next `n` captured frames are lost for want of a free texture.
+    pub fn lose_captures(&self, n: u32) {
+        self.0.losses.store(n, Ordering::SeqCst);
+    }
+
+    /// The next `n` encodes drop their frame, as a hardware encoder may.
+    pub fn drop_encodes(&self, n: u32) {
+        self.0.drops.store(n, Ordering::SeqCst);
+    }
+
+    /// Fake IDRs from now on are `n` average frames' worth at the bitrate,
+    /// as a complex picture makes them; 0 sizes them as a base frame.
+    pub fn set_keyframe_frames(&self, n: u32) {
+        self.0.keyframe_frames.store(n, Ordering::SeqCst);
+    }
+
+    /// Average frames' worth of a fake IDR; 0 means a base frame's.
+    pub fn keyframe_frames(&self) -> u32 {
+        self.0.keyframe_frames.load(Ordering::SeqCst)
+    }
+
+    /// One frame in every `n` is complex, and big: it carries as many
+    /// bytes as `(n + 1) / 2` ordinary frames, the other `n - 1` half as
+    /// many, so the bitrate holds. 0 or 1 turns it off.
+    pub fn complex_every(&self, n: u32) {
+        self.0.complex_every.store(n, Ordering::SeqCst);
+    }
+
+    /// How much bigger than nominal frame `frame_id` is, in halves.
+    pub fn size_halves(&self, frame_id: u64) -> u64 {
+        match u64::from(self.0.complex_every.load(Ordering::SeqCst)) {
+            0 | 1 => 2,
+            n if frame_id.is_multiple_of(n) => n + 1,
+            _ => 1,
+        }
+    }
+
+    /// Frames capture pacing has rejected so far.
+    pub fn captures_rejected(&self) -> u32 {
+        self.0.rejected.load(Ordering::SeqCst)
+    }
+
+    /// Frames lost for want of a free texture so far.
+    pub fn captures_lost(&self) -> u32 {
+        self.0.lost.load(Ordering::SeqCst)
+    }
+
+    /// Encodes dropped so far.
+    pub fn encodes_dropped(&self) -> u32 {
+        self.0.dropped.load(Ordering::SeqCst)
+    }
+
+    /// Takes one scripted capture rejection, if any is left.
+    fn take_capture_reject(&self) -> bool {
+        let taken = take(&self.0.rejects);
+        if taken {
+            self.0.rejected.fetch_add(1, Ordering::SeqCst);
+        }
+        taken
+    }
+
+    /// Takes one scripted capture loss, if any is left.
+    fn take_capture_loss(&self) -> bool {
+        let taken = take(&self.0.losses);
+        if taken {
+            self.0.lost.fetch_add(1, Ordering::SeqCst);
+        }
+        taken
+    }
+
+    /// Takes one scripted encode drop, if any is left.
+    pub fn take_encode_drop(&self) -> bool {
+        let taken = take(&self.0.drops);
+        if taken {
+            self.0.dropped.fetch_add(1, Ordering::SeqCst);
+        }
+        taken
+    }
+
     /// Takes one scripted encode failure, if any is left.
     pub fn take_encode_failure(&self) -> bool {
         take(&self.0.encodes)
+    }
+
+    /// Takes one scripted reconfigure failure, if any is left.
+    pub fn take_reconfigure_failure(&self) -> bool {
+        take(&self.0.reconfigures)
     }
 
     /// Takes one scripted decode failure, if any is left.
@@ -97,6 +215,13 @@ pub struct FakeCapture {
     status: SourceStatus,
     faults: FakeFaults,
     device: u64,
+    /// The screen does not change: capture delivers nothing.
+    still: bool,
+    /// Capture pacing, as the Windows capture has it.
+    pacer: Pacer,
+    /// A frame pacing rejected or the texture pool lost; it goes once the
+    /// pacer says it is due, unless a newer one comes first.
+    held: Option<GpuFrame>,
 }
 
 impl FakeCapture {
@@ -114,7 +239,16 @@ impl FakeCapture {
             size: (2560, 1440),
             native: (2560, 1440),
             status: SourceStatus::Live,
+            still: false,
+            pacer: Pacer::new(fps),
+            held: None,
         }
+    }
+
+    /// Scripts the screen going still, or moving again: a still screen
+    /// delivers no frames, as ScreenCaptureKit and WGC do.
+    pub fn set_still(&mut self, still: bool) {
+        self.still = still;
     }
 
     /// Scripts the Source: closed, minimised or live again. A closed
@@ -170,7 +304,14 @@ impl Capture for FakeCapture {
         if self.faults.is_lost(self.device) {
             return Err(Error::DeviceLost("fake device lost".into()));
         }
+        if self.held.is_some() && self.pacer.release(now) {
+            return Ok(self.held.take());
+        }
         if now < self.next_due {
+            return Ok(None);
+        }
+        if self.still {
+            // Frames stay due: moving again delivers one at once.
             return Ok(None);
         }
         let missed = ((now - self.next_due).as_nanos() / self.interval.as_nanos()) as u32;
@@ -178,10 +319,26 @@ impl Capture for FakeCapture {
         self.next_due = due + self.interval;
         let frame_id = self.next_id;
         self.next_id += 1;
-        Ok(Some(GpuFrame::Fake {
+        let frame = GpuFrame::Fake {
             frame_id,
             capture_ts_us: due.as_micros() as u64,
-        }))
+            picture: frame_id,
+        };
+        if self.faults.take_capture_reject() {
+            // The display delivered one frame just before this one.
+            self.pacer.admit(due.saturating_sub(self.interval / 8));
+        }
+        if !self.pacer.admit(due) {
+            self.held = Some(frame);
+            return Ok(None);
+        }
+        if self.faults.take_capture_loss() {
+            self.pacer.lost();
+            self.held = Some(frame);
+            return Ok(None);
+        }
+        self.held = None;
+        Ok(Some(frame))
     }
 }
 

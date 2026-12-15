@@ -58,7 +58,7 @@ jobs:
           lipo -create -output "$APP/Contents/MacOS/ruda" \
             target/aarch64-apple-darwin/release/ruda target/x86_64-apple-darwin/release/ruda
           python3 scripts/release.py plist "$GITHUB_REF_NAME" packaging/macos/Info.plist.in "$APP/Contents/Info.plist"
-          cp packaging/THIRD-PARTY-NOTICES.txt "$APP/Contents/Resources/"
+          cp packaging/THIRD-PARTY-NOTICES.txt packaging/macos/AppIcon.icns "$APP/Contents/Resources/"
           for loc in en es pt-BR; do
             mkdir -p "$APP/Contents/Resources/$loc.lproj"
             cp "packaging/macos/$loc.lproj/InfoPlist.strings" "$APP/Contents/Resources/$loc.lproj/"
@@ -83,7 +83,7 @@ jobs:
       - name: Sign and pack
         run: |
           vpk pack --packId "$PACK_ID" --packVersion "$VERSION" --packDir build/Ruda.app \
-            --mainExe ruda --packTitle "Rudá" --keychain "$KEYCHAIN" \
+            --mainExe ruda --packTitle "Rudá" --icon packaging/macos/AppIcon.icns --keychain "$KEYCHAIN" \
             --signAppIdentity "Ruda Release" --signEntitlements packaging/macos/ruda.entitlements \
             --instWelcome packaging/macos/welcome.html --channel osx
       - uses: actions/upload-artifact@v4
@@ -121,7 +121,7 @@ jobs:
       - shell: bash
         run: |
           vpk pack --packId "$PACK_ID" --packVersion "$VERSION" --packDir build \
-            --mainExe ruda.exe --packTitle "Rudá" --runtime win-x64 --channel win
+            --mainExe ruda.exe --packTitle "Rudá" --icon packaging/icon/ruda.ico --runtime win-x64 --channel win
       - uses: actions/upload-artifact@v4
         with:
           name: releases-win

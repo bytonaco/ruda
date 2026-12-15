@@ -46,9 +46,24 @@ pub struct Stats {
     pub rtt: Duration,
     /// Frame bytes that reached the Peer.
     pub delivered_bytes: u64,
-    /// Frames reset before delivery, by deadline or by the caller.
+    /// Frames reset because they missed their deadline: a sign of
+    /// congestion.
     pub resets: u64,
+    /// Frames the caller reset with [`Connection::reset_frame`] because a
+    /// newer one replaced them. Not a deadline miss.
+    pub superseded: u64,
     pub path: Path,
+}
+
+/// A received frame and when its bytes arrived, as ages at the moment it
+/// was handed over, so they hold on any clock the caller keeps.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceivedFrame {
+    pub bytes: Vec<u8>,
+    /// How long before the hand-over its first byte arrived.
+    pub first_byte_ago: Duration,
+    /// How long before the hand-over its last byte arrived.
+    pub last_byte_ago: Duration,
 }
 
 /// Handle to a frame passed to `send_frame`.
@@ -72,16 +87,23 @@ pub trait Connection {
     /// The next chunk of control bytes, in order.
     fn recv_control(&mut self) -> Option<Vec<u8>>;
     /// Sends one frame on its own stream. It is reset if it cannot be
-    /// delivered within `deadline` of now.
+    /// delivered within `deadline` of now. Among frames of one priority
+    /// the older one is sent whole first; a higher priority goes ahead.
     fn send_frame(
         &mut self,
         bytes: Vec<u8>,
         priority: Priority,
         deadline: Duration,
     ) -> Result<FrameId, Error>;
-    /// Resets a frame not yet delivered, e.g. when a newer one supersedes it.
+    /// Resets a frame not yet delivered because a newer one supersedes it;
+    /// counted in [`Stats::superseded`]. Does nothing once it arrived.
     fn reset_frame(&mut self, id: FrameId);
-    fn recv_frame(&mut self) -> Option<Vec<u8>>;
+    /// The next whole frame, with when its first and last bytes arrived,
+    /// stamped as they arrived.
+    fn recv_frame_timed(&mut self) -> Option<ReceivedFrame>;
+    fn recv_frame(&mut self) -> Option<Vec<u8>> {
+        self.recv_frame_timed().map(|f| f.bytes)
+    }
     /// Unreliable, unordered.
     fn send_datagram(&mut self, bytes: Vec<u8>) -> Result<(), Error>;
     fn recv_datagram(&mut self) -> Option<Vec<u8>>;

@@ -103,6 +103,11 @@ pub struct MediaEngine<B: Backend> {
     announced: Option<ShareState>,
     /// Frames reset on deadline so far, by Peer.
     resets: BTreeMap<EndpointId, u64>,
+    /// Round trip of the link to each Peer, as last measured.
+    rtts: BTreeMap<EndpointId, Duration>,
+    /// The newest IDR or LTR-P frame sent to each Viewer, while it may
+    /// still answer that Viewer's loss.
+    recovering: BTreeMap<EndpointId, send::InFlightRecovery>,
     hint: SharerHint,
     probes_sent: u64,
     /// Feedback owed to the Sharer of each watched Share.
@@ -143,6 +148,8 @@ impl<B: Backend> MediaEngine<B> {
             layers: None,
             announced: None,
             resets: BTreeMap::new(),
+            rtts: BTreeMap::new(),
+            recovering: BTreeMap::new(),
             hint: SharerHint::default(),
             probes_sent: 0,
             reports: BTreeMap::new(),

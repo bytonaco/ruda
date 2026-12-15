@@ -4,6 +4,6 @@ Rudá connects Peers with iroh (QUIC with built-in hole punching) instead of a W
 
 ## Consequences
 
-- Video goes as one prioritised QUIC uni stream per frame, reset when superseded or past deadline. Audio goes as datagrams, and control messages on one bi stream.
+- Video goes as one prioritised, non-incremental QUIC uni stream per frame, so the older of two frames of one priority finishes first; it is reset when superseded or past deadline. Audio goes as datagrams, and control messages on one bi stream.
 - The default fallback is n0's free public relays, which are best-effort with no SLA. An advanced setting replaces them with the user's own `iroh-relay`.
 - n0's public address lookup is on, publishing only `EndpointId → relay URL`, so Known Peers can be dialled by key alone.
