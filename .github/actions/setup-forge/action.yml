@@ -1,0 +1,29 @@
+name: setup-forge
+description: Install Forge and make later steps use it as the cargo driver. Falls back to plain cargo on Windows, where Forge is experimental.
+inputs:
+  version:
+    description: Forge release tag
+    default: v0.2.1
+runs:
+  using: composite
+  steps:
+    - name: Install Forge
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        FORGE_VERSION: ${{ inputs.version }}
+      run: |
+        curl --proto '=https' --tlsv1.2 -fsSL "https://raw.githubusercontent.com/0xtlt/forge/${FORGE_VERSION}/install.sh" -o "$RUNNER_TEMP/install-forge.sh"
+        sh "$RUNNER_TEMP/install-forge.sh" --version "$FORGE_VERSION"
+        echo "$HOME/.forge/bin" >> "$GITHUB_PATH"
+    - name: Cache Forge store
+      if: runner.os != 'Windows'
+      uses: actions/cache@v4
+      with:
+        path: ~/.forge/store
+        key: forge-store-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+        restore-keys: forge-store-${{ runner.os }}-${{ runner.arch }}-
+    - name: Pick cargo driver
+      shell: bash
+      run: |
+        if [ "$RUNNER_OS" = Windows ]; then echo "CARGO_DRIVER=cargo" >> "$GITHUB_ENV"; else echo "CARGO_DRIVER=forge" >> "$GITHUB_ENV"; fi

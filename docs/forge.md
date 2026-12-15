@@ -7,7 +7,11 @@ depend on it. It is an opt-in way to speed up local builds.
 ## Scope
 
 - Local development builds and tests only.
-- Release builds, `release.yml` and `nightly.yml` stay on plain `cargo` (LLVM). Forge
+- CI: the `transport` and `platform` jobs in `ci.yml` and the nightly `chaos` job use
+  Forge on Linux and macOS through `.github/actions/setup-forge` (pinned release,
+  `~/.forge/store` cached). Windows jobs, clippy, `cargo llvm-cov`, fuzz and patchbay
+  stay on `cargo`.
+- Release builds and `release.yml` stay on plain `cargo` (LLVM). Forge
   is young; shipped binaries must come from the standard toolchain.
 - `rust-toolchain.toml` pins `1.100.1`, which Forge ships a backend for. Keep the
   pin and Forge's stable backend version in step.

@@ -23,7 +23,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Pick the day's seeds
         run: echo "RUDA_SIM_SEED_START=$(( $(date +%s) / 86400 * 1000 ))" >> "$GITHUB_ENV"
-      - run: cargo test --release -p ruda-sim
+      - uses: ./.github/actions/setup-forge
+      - run: $CARGO_DRIVER test --release -p ruda-sim
         env:
           RUDA_SIM_SEEDS: "200"
   # Real iroh through ruda-transport on patchbay's network namespaces: NAT
