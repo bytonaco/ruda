@@ -7380,7 +7380,7 @@ dependencies = [
 
 [[package]]
 name = "ruda"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "anyhow",
  "fluent-bundle",
@@ -7415,7 +7415,7 @@ dependencies = [
 
 [[package]]
 name = "ruda-bench"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ruda-capture",
  "ruda-codec",
@@ -7425,7 +7425,7 @@ dependencies = [
 
 [[package]]
 name = "ruda-capture"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "block2 0.6.2",
  "dispatch2",
@@ -7446,7 +7446,7 @@ dependencies = [
 
 [[package]]
 name = "ruda-codec"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "opus",
  "ruda-capture",
@@ -7458,7 +7458,7 @@ dependencies = [
 
 [[package]]
 name = "ruda-media"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "cpal",
  "proptest",
@@ -7473,7 +7473,7 @@ dependencies = [
 
 [[package]]
 name = "ruda-proto"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "minicbor",
  "proptest",
@@ -7484,7 +7484,7 @@ dependencies = [
 
 [[package]]
 name = "ruda-room"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "proptest",
  "ruda-proto",
@@ -7493,7 +7493,7 @@ dependencies = [
 
 [[package]]
 name = "ruda-sim"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "ruda-codec",
  "ruda-media",
@@ -7504,7 +7504,7 @@ dependencies = [
 
 [[package]]
 name = "ruda-transport"
-version = "1.0.0"
+version = "1.1.0"
 dependencies = [
  "iroh",
  "keyring",
