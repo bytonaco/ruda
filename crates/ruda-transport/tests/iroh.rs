@@ -409,6 +409,44 @@ async fn a_peer_gets_at_most_32_uni_streams_open_at_once() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_frame_given_up_on_while_streams_run_out_takes_no_stream() {
+    let relay = relay().await;
+    let mut a = transport(&relay).await;
+    let b = builder(&relay)
+        .alpns(vec![ALPN.to_vec()])
+        .bind()
+        .await
+        .unwrap();
+    b.online().await;
+    let to = EndpointId(*b.id().as_bytes());
+    let mut ca = a.connect(to, relay.url.as_str()).unwrap();
+    let conn = b.accept().await.unwrap().await.unwrap();
+
+    // The Peer accepts no stream yet, so these use up its 32.
+    let full = ruda_proto::MAX_INCOMING_UNI_STREAMS;
+    for _ in 0..full {
+        ca.send_frame(vec![1; 10], Priority::Base, Duration::from_secs(10))
+            .unwrap();
+    }
+    // Waits for a stream until its deadline passes.
+    ca.send_frame(vec![2; 10], Priority::Base, Duration::from_millis(100))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    ca.send_frame(vec![3; 10], Priority::Keyframe, Duration::from_secs(10))
+        .unwrap();
+
+    for _ in 0..full {
+        let mut recv = conn.accept_uni().await.unwrap();
+        assert_eq!(recv.read_to_end(1 << 10).await.unwrap(), vec![1; 10]);
+    }
+    let mut next = tokio::time::timeout(LIMIT, conn.accept_uni())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(next.read_to_end(1 << 10).await.unwrap(), vec![3; 10]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn connections_use_bbrv3_congestion_control() {
     let relay = relay().await;
     let mut b = transport(&relay).await;

@@ -3,7 +3,7 @@
 //! become tiny or about a second passes. Each run over many seeds.
 
 use ruda_codec::fake::CONVERGE_AFTER;
-use ruda_media::{REFINE_LIMIT, TINY_RUN, Tile};
+use ruda_media::{REFINE_LIMIT, SETTLE_INTERVALS, TINY_RUN, Tile};
 use ruda_proto::{Delivery, KeyframeReason, ShareId};
 use ruda_room::JoinState;
 use ruda_sim::{PeerIx, Sim, check};
@@ -84,7 +84,11 @@ fn refinement_ends_early_once_frames_become_tiny() {
         // end it: well before the limit.
         assert_eq!(refines, CONVERGE_AFTER - 1 + u64::from(TINY_RUN));
         let frame = SECOND / fps(sim, viewer) as u32;
-        assert!(took <= frame * (refines as u32 + 2), "{took:?}");
+        // Capture settles for SETTLE_INTERVALS frames first.
+        assert!(
+            took <= frame * (refines as u32 + SETTLE_INTERVALS + 1),
+            "{took:?}"
+        );
         assert!(took < REFINE_LIMIT / 2, "{took:?}");
         // Then only the idle repeat.
         assert!(sim.idle_repeats(owner) > idle);

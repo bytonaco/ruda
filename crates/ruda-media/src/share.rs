@@ -634,7 +634,7 @@ impl<E: Encoder> EncodeStage<E> {
                     return Some(Repeat::Dropped);
                 }
                 let watched = f.state.state == ShareStatus::Live && !f.viewers.is_empty();
-                if !watched {
+                if !watched || !self.kept.settled(now, interval) {
                     None
                 } else if self.kept.refine_due(now) {
                     Some(Repeat::Refine)

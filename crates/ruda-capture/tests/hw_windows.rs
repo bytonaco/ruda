@@ -152,7 +152,7 @@ fn a_window_that_grows_is_captured_to_its_far_edge() {
             ..Default::default()
         };
         RegisterClassW(&class);
-        let hwnd = CreateWindowExW(
+        CreateWindowExW(
             WINDOW_EX_STYLE(0),
             w!("ruda_hw_grow"),
             w!("ruda hw grow"),
@@ -166,8 +166,7 @@ fn a_window_that_grows_is_captured_to_its_far_edge() {
             Some(inst.into()),
             None,
         )
-        .unwrap();
-        hwnd
+        .unwrap()
     };
     let pump = || unsafe {
         let mut msg = MSG::default();

@@ -16,6 +16,11 @@ pub const IDLE_REPEAT: Duration = Duration::from_millis(500);
 /// since the last captured frame, or the last IDR.
 pub const REFINE_LIMIT: Duration = Duration::from_secs(1);
 
+/// Frame intervals of the preset's fps capture must be quiet before a
+/// refine or idle repeat: content slower than the fps (a scroll at 12
+/// fps on a 30 fps preset) is not refined between its own frames.
+pub const SETTLE_INTERVALS: u32 = 3;
+
 /// An encoded frame of at most this many bytes is tiny: encoding the
 /// picture again changes next to nothing. Repeats of a converged picture
 /// were 84 to 150 bytes on VideoToolbox at 1080p.
@@ -61,6 +66,8 @@ pub struct KeptFrame {
     last_id: Option<u64>,
     /// When the encoder was last given a frame, captured or repeated.
     last_at: Option<Duration>,
+    /// When the encoder was last given a captured frame.
+    last_captured: Option<Duration>,
     /// Frames in a row the encoder dropped since it last took one or a
     /// new frame was captured.
     dropped: u32,
@@ -92,6 +99,7 @@ impl KeptFrame {
     /// and returns it ready to encode.
     pub fn keep(&mut self, mut frame: GpuFrame, now: Duration) -> GpuFrame {
         self.last_at = Some(now);
+        self.last_captured = Some(now);
         self.dropped = 0;
         let id = match self.last_id {
             Some(last) => frame.frame_id().max(last + 1),
@@ -211,5 +219,13 @@ impl KeptFrame {
     pub fn quiet(&self, now: Duration, interval: Duration) -> bool {
         self.last_at
             .is_none_or(|at| now.saturating_sub(at) >= interval)
+    }
+
+    /// Whether capture has had nothing new for [`SETTLE_INTERVALS`] frame
+    /// intervals of `interval` by `now`: the picture has settled, and a
+    /// refine or idle repeat is no longer just a gap between frames.
+    pub fn settled(&self, now: Duration, interval: Duration) -> bool {
+        self.last_captured
+            .is_none_or(|at| now.saturating_sub(at) >= interval * SETTLE_INTERVALS)
     }
 }

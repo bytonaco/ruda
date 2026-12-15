@@ -459,7 +459,8 @@ fn ltr_messages_from_viewers_reach_media() {
             }),
             media(MediaCommand::LtrRecovery {
                 share_id: MINE,
-                viewer: peer(1)
+                viewer: peer(1),
+                last_good_frame_id: 19
             }),
         ]
     );

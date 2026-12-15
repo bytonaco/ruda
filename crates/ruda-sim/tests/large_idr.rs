@@ -133,3 +133,41 @@ fn a_loss_after_the_large_idr_arrived_is_still_recovered() {
         },
     );
 }
+
+#[test]
+fn a_loss_behind_the_large_idr_on_its_way_is_still_recovered() {
+    check(
+        "a_loss_behind_the_large_idr_on_its_way_is_still_recovered",
+        |sim| {
+            let (owner, m) = room(sim, 1);
+            sim.set_keyframe_frames(owner, LARGE_IDR_FRAMES);
+            let share = sim.start_share(owner).unwrap();
+            assert!(sim.run_until(SECOND, |s| s.shares_seen(m[0]).len() == 1));
+            limit(sim, owner, m[0], preset_bitrate(Preset::Balanced));
+            let idrs = sim.keyframe_times(owner).len();
+            sim.watch(m[0], share);
+            assert!(sim.run_until(SECOND, |s| s.keyframe_times(owner).len() > idrs));
+            // The base frame after the IDR is lost while the IDR is still
+            // on its way: the IDR cannot repair it.
+            sim.lose_next(owner, m[0], Lose::Base);
+            assert!(sim.run_until(3 * SECOND, |s| !s.recoveries_sent(m[0]).is_empty()));
+            let (asked, _) = sim.recoveries_sent(m[0])[0];
+            assert!(
+                sim.run_until(SECOND, |s| s.keyframe_times(owner).len() > idrs + 1),
+                "the loss was never answered"
+            );
+            let answered = sim.keyframe_times(owner)[idrs + 1];
+            assert!(
+                answered < asked + 300 * MS,
+                "answered {:?} after the request",
+                answered - asked
+            );
+            let shown = sim.shown(m[0], share).len();
+            assert!(
+                sim.run_until(2 * SECOND, |s| s.shown(m[0], share).len() > shown + 10),
+                "the loss was never recovered"
+            );
+            assert_eq!(sim.decode_errors(m[0]), 0);
+        },
+    );
+}

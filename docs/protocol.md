@@ -115,7 +115,11 @@ link would otherwise always be reset and asked for again. A `VeryWeak`
 Viewer gets 250 ms for these too, so a path that cannot carry the base
 layer still pauses. A frame sent to a Viewer while such a longer IDR or
 LTR-P frame is in flight to it waits behind that frame, so its 250 ms
-count from that frame's deadline. Deadlines are
+count from that frame's deadline. This is the one exception to a delta's
+250 ms, and it is deliberate: the deltas after the IDR refer to it, and
+reset 250 ms after they were sent, while still behind it, they leave the
+Viewer a gap right after the IDR, which asks for another IDR, which is
+just as large: an IDR loop (`ruda-sim`, `tests/large_idr.rs`). Deadlines are
 per Viewer: one slow Viewer's IDR delays nothing sent to the others. Before sending a frame to a Viewer, the Sharer
 resets that Viewer's frames still in flight that it makes useless: any
 enhancement frame; base frames only when the new frame is an IDR or an
@@ -159,8 +163,14 @@ no enhancement frames at all. A path change asks for nothing.
   decoded frame dims its tile with "Reconnecting…".
 - While an IDR or LTR-P frame is in flight to a Viewer (sent, not yet
   acknowledged in `Feedback` and not past its deadline), the Sharer answers
-  that Viewer's `LtrRecovery` and `KeyframeRequest { reason: Loss | Stall }`
-  with nothing new: the frame on its way recovers it.
+  that Viewer's `KeyframeRequest { reason: Stall }`, and its `LtrRecovery`
+  whose `last_good_frame_id` is older than that frame, with nothing new:
+  the frame on its way recovers it. A `KeyframeRequest { reason: Loss }`
+  can cross the `Feedback` that reports the frame arrived, so the Sharer
+  holds it: if a later `Feedback` shows a base frame sent after that frame
+  missing while a newer frame arrived, the frame cannot repair it and the
+  Sharer sends an IDR. Otherwise the request is dropped 500 ms after it
+  came, or when the frame misses its deadline.
 - A still screen is not a stall. While capture has nothing new, a Sharer
   with a live, watched Share encodes its last captured frame again so that
   a base-layer frame goes out at least every 500 ms (a repeat that lands

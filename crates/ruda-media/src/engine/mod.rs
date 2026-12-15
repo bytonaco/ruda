@@ -105,9 +105,9 @@ pub struct MediaEngine<B: Backend> {
     resets: BTreeMap<EndpointId, u64>,
     /// Round trip of the link to each Peer, as last measured.
     rtts: BTreeMap<EndpointId, Duration>,
-    /// The IDR or LTR-P frame on its way to each Viewer: its frame id and
-    /// when its deadline passes.
-    recovering: BTreeMap<EndpointId, (u64, Duration)>,
+    /// The newest IDR or LTR-P frame sent to each Viewer, while it may
+    /// still answer that Viewer's loss.
+    recovering: BTreeMap<EndpointId, send::InFlightRecovery>,
     hint: SharerHint,
     probes_sent: u64,
     /// Feedback owed to the Sharer of each watched Share.
