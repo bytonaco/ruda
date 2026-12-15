@@ -8,7 +8,7 @@ inputs:
     required: true
   max-size:
     description: Size the store is trimmed to (forge store gc --max-size), least recently used units first.
-    default: 1GB
+    default: 1G
 runs:
   using: composite
   steps:
