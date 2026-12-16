@@ -14,9 +14,9 @@ env:
   REPO_URL: https://github.com/${{ github.repository }}
 jobs:
   check:
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/checkout@v4
       - name: Install native build dependencies
         run: |
           sudo apt-get update
@@ -33,9 +33,9 @@ jobs:
 
   macos:
     needs: check
-    runs-on: blacksmith-6vcpu-macos-26
+    runs-on: macos-latest
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/checkout@v4
       # The runner context is not available in a job-level env.
       - run: echo "KEYCHAIN=$RUNNER_TEMP/ruda-release.keychain-db" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@master
@@ -95,9 +95,9 @@ jobs:
 
   windows:
     needs: check
-    runs-on: blacksmith-2vcpu-windows-2025
+    runs-on: windows-latest
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
@@ -131,9 +131,9 @@ jobs:
   # race to create the Release.
   publish:
     needs: [macos, windows]
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: 8.0.x

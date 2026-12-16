@@ -10,9 +10,9 @@ jobs:
   # loss) against the Room and media invariants. The first seed changes
   # daily; a failing seed is printed with its replay command.
   chaos:
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/checkout@v4
       - name: Install native build dependencies
         run: |
           sudo apt-get update
@@ -37,10 +37,10 @@ jobs:
   # allowing user namespaces, move this to the manual Linux-VM run in
   # docs/testing.md and delete the job.
   patchbay:
-    runs-on: blacksmith-2vcpu-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: 1.100.1
