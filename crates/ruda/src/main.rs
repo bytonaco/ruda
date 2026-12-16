@@ -33,7 +33,12 @@ const MEDIA_POLL: Duration = Duration::from_millis(2);
 /// How long the endpoint may take to reach its home Relay at startup.
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long quitting waits for the Room's connections to close.
-const QUIT_GRACE: Duration = Duration::from_millis(300);
+const QUIT_GRACE: Duration = Duration::from_millis(700);
+/// After the Room's `Leave`, how long the driver lets its control bytes
+/// reach the Peers before the endpoint closes under them.
+const LEAVE_FLUSH: Duration = Duration::from_millis(250);
+/// How long closing the endpoint may take.
+const ENDPOINT_CLOSE: Duration = Duration::from_millis(300);
 
 fn banner() -> String {
     format!(
@@ -84,7 +89,14 @@ fn main() -> Result<()> {
     let sleep_tx = intent_tx.clone();
     let (snapshot_tx, snapshot_rx) = unbounded_channel();
     let (frame_tx, frame_rx) = unbounded_channel::<Decoded>();
-    rt.spawn(drive(origin, intent_rx, snapshot_tx, frame_tx));
+    let quit = Arc::new(tokio::sync::Notify::new());
+    rt.spawn(drive(
+        origin,
+        intent_rx,
+        snapshot_tx,
+        frame_tx,
+        quit.clone(),
+    ));
 
     let name = profile_path.as_deref().and_then(profile::load);
     // `ruda://` links: launch args now, open-URL events (macOS) and later
@@ -122,10 +134,14 @@ fn main() -> Result<()> {
         let updater = Updater::start(update::settings_path(), origin);
         cx.set_global(updater.clone());
         let quit_store = store.clone();
+        let quit_signal = quit.clone();
         cx.on_app_quit(move |cx| {
             // A downloaded update applies once the app has exited.
             updater.apply(Trigger::Quit);
             quit_store.read(cx).send(Intent::Leave);
+            // The driver closes the endpoint, so Peers see the close at
+            // once and not after the idle timeout.
+            quit_signal.notify_one();
             cx.background_executor().timer(QUIT_GRACE)
         })
         .detach();
@@ -144,7 +160,6 @@ fn main() -> Result<()> {
                 ..Default::default()
             },
             move |window, cx| {
-                ruda::ui::video::exclude_from_capture(window);
                 let app = cx.new(|cx| RudaApp::new(store.clone(), name, profile_path, cx));
                 show_frames(app.read(cx).video(), store.clone(), frame_rx, origin, cx);
                 handle.set(Some(app.clone()));
@@ -241,6 +256,7 @@ async fn drive(
     mut intents: UnboundedReceiver<Intent>,
     snapshots: UnboundedSender<Snapshot>,
     frames: UnboundedSender<Decoded>,
+    quit: Arc<tokio::sync::Notify>,
 ) {
     let settings = profile::default_path()
         .as_deref()
@@ -257,6 +273,7 @@ async fn drive(
             return;
         }
     };
+    let endpoint = transport.endpoint().clone();
     let clock = Arc::new(move || origin.elapsed());
     let wake = Arc::new(move |share_id, slot: &Arc<Slot<GpuFrame>>| {
         let _ = frames.send((share_id, slot.clone()));
@@ -293,6 +310,15 @@ async fn drive(
                 Some(intent) => session.handle(origin.elapsed(), intent),
                 None => break,
             },
+            () = quit.notified() => {
+                session.handle(origin.elapsed(), Intent::Leave);
+                session.poll(origin.elapsed());
+                // Let the Leave reach the Peers, then close the endpoint:
+                // dropped open, it aborts and they wait out the idle timeout.
+                tokio::time::sleep(LEAVE_FLUSH).await;
+                let _ = tokio::time::timeout(ENDPOINT_CLOSE, endpoint.close()).await;
+                return;
+            }
             _ = encoded.notified() => {}
             _ = tokio::time::sleep(poll) => {}
         }

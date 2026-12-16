@@ -101,6 +101,9 @@ struct Media<B: Backend> {
     decoding: BTreeMap<ShareId, Codec>,
     /// The Source the Sharer picked for the next Share, or the live one.
     source: Option<Source>,
+    /// Each link's path when last logged, and when its stats were last
+    /// logged: the log shows whether a connection went direct.
+    link_log: BTreeMap<EndpointId, (ruda_transport::Path, Duration)>,
 }
 
 pub struct RoomDriver<T: Transport, B: Backend = NoMedia> {
@@ -188,6 +191,7 @@ impl<T: Transport, B: Backend> RoomDriver<T, B> {
                 started: None,
                 lost_hevc_decode: false,
                 peer_caps: BTreeMap::new(),
+                link_log: BTreeMap::new(),
                 decoding: BTreeMap::new(),
                 source: None,
             },

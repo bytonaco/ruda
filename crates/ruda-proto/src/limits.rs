@@ -13,6 +13,9 @@ pub const MAX_INCOMING_UNI_STREAMS: usize = 32;
 pub const MAX_DATAGRAM: usize = 1200;
 /// Breaches on one connection before it is closed.
 pub const CLOSE_AFTER_BREACHES: u32 = 8;
+/// Items accepted in good order that forgive one breach: a long Share
+/// on a bad link may overrun a limit now and then without being closed.
+pub const FORGIVE_BREACH_AFTER: u32 = 512;
 
 /// What to do with the item just checked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,10 +33,22 @@ pub enum Verdict {
 pub struct RecvLimits {
     open_streams: usize,
     breaches: u32,
+    /// Items accepted since the last breach was forgiven or made.
+    good: u32,
 }
 
 impl RecvLimits {
+    /// An item within every limit: enough of them forgive a breach.
+    fn good(&mut self) {
+        self.good += 1;
+        if self.good >= FORGIVE_BREACH_AFTER {
+            self.good = 0;
+            self.breaches = self.breaches.saturating_sub(1);
+        }
+    }
+
     fn breach(&mut self) -> Verdict {
+        self.good = 0;
         self.breaches = self.breaches.saturating_add(1);
         if self.breaches >= CLOSE_AFTER_BREACHES {
             Verdict::Close(CloseCode::InternalError)
@@ -76,6 +91,7 @@ impl RecvLimits {
         if bytes.len() > cap {
             return self.breach();
         }
+        self.good();
         Verdict::Accept
     }
 
@@ -83,6 +99,7 @@ impl RecvLimits {
         if len > MAX_DATAGRAM {
             return self.breach();
         }
+        self.good();
         Verdict::Accept
     }
 }

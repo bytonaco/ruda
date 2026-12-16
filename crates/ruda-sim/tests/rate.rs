@@ -82,9 +82,9 @@ fn a_bandwidth_capped_viewer_sets_the_share_bitrate_and_keeps_its_fps() {
 }
 
 #[test]
-fn a_path_change_restarts_at_the_floor_ramps_up_and_sends_no_idr() {
+fn a_worse_path_restarts_at_the_floor_ramps_up_and_sends_no_idr() {
     check(
-        "a_path_change_restarts_at_the_floor_ramps_up_and_sends_no_idr",
+        "a_worse_path_restarts_at_the_floor_ramps_up_and_sends_no_idr",
         |sim| {
             let (owner, m) = room(sim, 1);
             let share = sim.start_share(owner).unwrap();
@@ -96,6 +96,9 @@ fn a_path_change_restarts_at_the_floor_ramps_up_and_sends_no_idr() {
             let idrs = sim.keyframe_times(owner).len();
 
             let mut moved = sim.link(owner, m[0]);
+            // A path that got better (relayed to direct) keeps the
+            // estimate; any other change starts at the floor.
+            let better = moved.path == Path::Relayed;
             moved.path = match moved.path {
                 Path::Direct => Path::Relayed,
                 Path::Relayed => Path::Direct,
@@ -104,7 +107,11 @@ fn a_path_change_restarts_at_the_floor_ramps_up_and_sends_no_idr() {
             sim.run_for(10 * MS);
             let floor = preset_floor(Preset::Balanced);
             let rate = sim.bitrate(owner).unwrap();
-            assert!(rate < floor + floor / 20, "{rate}");
+            if better {
+                assert!(rate >= target * 8 / 10, "{rate}");
+            } else {
+                assert!(rate < floor + floor / 20, "{rate}");
+            }
             assert!(sim.run_until(10 * SECOND, |s| s.bitrate(owner) == Some(target)));
             assert_eq!(sim.keyframe_times(owner).len(), idrs);
             assert_eq!(sim.decode_errors(m[0]), 0);
