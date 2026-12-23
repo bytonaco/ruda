@@ -404,9 +404,11 @@ impl ScreenCapture {
             cfg.setScalesToFit(true);
             cfg.setPixelFormat(PIXEL_420F);
             cfg.setColorMatrix(objc2_core_graphics::kCGDisplayStreamYCbCrMatrix_ITU_R_601_4);
+            // 0.95/fps: at exactly 1/fps delivery falls short of fps
+            // (57 of 60, measured on a 120 Hz Display).
             cfg.setMinimumFrameInterval(CMTime {
-                value: 1,
-                timescale: fps.max(1) as i32,
+                value: 95,
+                timescale: fps.max(1) as i32 * 100,
                 flags: CMTimeFlags(1),
                 epoch: 0,
             });
