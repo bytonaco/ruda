@@ -161,6 +161,7 @@ fn main() -> Result<()> {
             },
             move |window, cx| {
                 let app = cx.new(|cx| RudaApp::new(store.clone(), name, profile_path, cx));
+                app.update(cx, |app, _| app.play_sounds_with(ruda::sounds::play));
                 show_frames(app.read(cx).video(), store.clone(), frame_rx, origin, cx);
                 handle.set(Some(app.clone()));
                 // gpui-component's overlays, focus and tooltips live in the Root.

@@ -15,6 +15,7 @@ pub mod power;
 pub mod profile;
 pub mod session;
 pub mod share_dialog;
+pub mod sounds;
 pub mod source_picker;
 pub mod state;
 pub mod theme;

@@ -28,6 +28,7 @@ mod slot;
 mod stall;
 mod viewer;
 
+pub use audio_out::play_clip;
 pub use audio_play::{
     AudioMixer, JitterBuffer, JitterStats, MAX_LAG, MAX_TARGET, MIN_TARGET, Playout,
 };
@@ -96,6 +97,8 @@ pub enum Error {
     Codec(#[from] ruda_codec::Error),
     #[error("could not start a media thread: {0}")]
     Thread(String),
+    #[error("could not play: {0}")]
+    Output(&'static str),
 }
 
 impl Error {

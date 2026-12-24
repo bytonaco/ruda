@@ -4,8 +4,8 @@ use super::field::TextField;
 use super::language;
 use super::profile_form::ProfileForm;
 use super::{
-    Icon, Kind, RudaApp, button_compact as button, button_icon_compact as button_icon, card, muted,
-    tab_navigation, title,
+    Button, Icon, Kind, RudaApp, button_compact as button, button_icon_compact as button_icon,
+    card, muted, tab_navigation, title,
 };
 
 use crate::fl;
@@ -151,6 +151,15 @@ impl SettingsView {
         cx.notify();
     }
 
+    /// Turns the sounds for Room and Share events on or off.
+    pub fn toggle_sounds(&mut self, cx: &mut Context<Self>) {
+        self.app.update(cx, |app, cx| {
+            let on = !app.sounds_on();
+            app.set_sounds(on, cx);
+        });
+        cx.notify();
+    }
+
     pub fn form(&self) -> &Entity<ProfileForm> {
         &self.form
     }
@@ -236,6 +245,7 @@ impl Render for SettingsView {
         }
         let selected = self.app.read(cx).language();
         let auto_update = self.auto_update(cx);
+        let sounds_on = self.app.read(cx).sounds_on();
         let level = self.app.read(cx).log_level();
         let readout = self.app.read(cx).glass_to_glass(cx);
         let portmapper = self.app.read(cx).connection().portmapper;
@@ -327,6 +337,24 @@ impl Render for SettingsView {
             .child(
                 card()
                     .mt_4()
+                    .child(title(fl!("settings-sounds")))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(muted(fl!("settings-sounds-events")))
+                            .child(
+                                on_off_button("toggle-sounds", sounds_on)
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sounds(cx))),
+                            ),
+                    )
+                    .w(px(CARD_WIDTH)),
+            )
+            .child(
+                card()
+                    .mt_4()
                     .child(title(fl!("settings-updates")))
                     .child(
                         div()
@@ -335,25 +363,9 @@ impl Render for SettingsView {
                             .justify_between()
                             .gap_2()
                             .child(muted(fl!("settings-auto-update")))
-                            .child(
-                                button(
-                                    "toggle-auto-update",
-                                    if auto_update {
-                                        fl!("settings-on")
-                                    } else {
-                                        fl!("settings-off")
-                                    },
-                                    if auto_update {
-                                        Kind::Primary
-                                    } else {
-                                        Kind::Ghost
-                                    },
-                                )
-                                .debug_selector(|| "toggle-auto-update".into())
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.toggle_auto_update(cx)),
-                                ),
-                            ),
+                            .child(on_off_button("toggle-auto-update", auto_update).on_click(
+                                cx.listener(|this, _, _, cx| this.toggle_auto_update(cx)),
+                            )),
                     )
                     .w(px(CARD_WIDTH)),
             )
@@ -398,23 +410,9 @@ impl Render for SettingsView {
                             .justify_between()
                             .gap_2()
                             .child(muted(fl!("settings-portmapper")))
-                            .child(
-                                button(
-                                    "toggle-portmapper",
-                                    if portmapper {
-                                        fl!("settings-on")
-                                    } else {
-                                        fl!("settings-off")
-                                    },
-                                    if portmapper {
-                                        Kind::Primary
-                                    } else {
-                                        Kind::Ghost
-                                    },
-                                )
-                                .debug_selector(|| "toggle-portmapper".into())
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_portmapper(cx))),
-                            ),
+                            .child(on_off_button("toggle-portmapper", portmapper).on_click(
+                                cx.listener(|this, _, _, cx| this.toggle_portmapper(cx)),
+                            )),
                     )
                     .child(muted(fl!("settings-log-level")))
                     .child(div().flex().gap_1().children(levels))
@@ -458,4 +456,14 @@ impl Render for SettingsView {
                 .children(scrollbar),
         )
     }
+}
+
+/// A setting's switch, showing whether it is on.
+fn on_off_button(id: &'static str, on: bool) -> Button {
+    let (label, kind) = if on {
+        (fl!("settings-on"), Kind::Primary)
+    } else {
+        (fl!("settings-off"), Kind::Ghost)
+    };
+    button(id, label, kind).debug_selector(move || id.into())
 }

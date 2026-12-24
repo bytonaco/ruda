@@ -40,6 +40,7 @@ Machines: a Mac (Apple Silicon, current macOS), a Windows 11 PC with a GPU, and 
 - [ ] Windows HEVC with the Store HEVC extension installed: a Share between two Members uses HEVC.
 - [ ] Windows HEVC without the extension: the Room falls back to H.264 and the Share works.
 - [ ] Per-app audio with Chrome, Edge and Discord on both OSes: the Share carries only the chosen app's audio.
+- [ ] Sounds, on both OSes: with a Share of all audio live and watched, another Member joining is heard once on each device and is not in the Share's audio.
 - [ ] Multi-monitor: change the Source to another Display during a Share; the Viewer follows without a restart.
 
 ## Locales

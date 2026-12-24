@@ -35,6 +35,7 @@ use crate::peers::{display_name, format_date};
 use crate::permissions;
 use crate::profile;
 use crate::share_dialog::{ShareDialog, share_timer};
+use crate::sounds::{self, RoomSounds, Sound};
 use crate::state::{
     Intent, InviteState, JoinOutcome, MemberLink, Phase, RoomStore, RoomView, ShareProblem,
 };
@@ -210,6 +211,11 @@ pub struct RudaApp {
     log_level: LogLevel,
     /// Own Relays and the portmapper toggle; they apply at the next start.
     connection: Connection,
+    /// Sounds for Room and Share events are on.
+    sounds_on: bool,
+    sounds: RoomSounds,
+    /// Plays a sound; nothing until [`Self::play_sounds_with`].
+    play_sound: Box<dyn Fn(Sound)>,
     invite_field: Entity<TextField>,
     invite_invalid: bool,
     /// The Known Peer being renamed, and its field.
@@ -274,6 +280,13 @@ impl RudaApp {
             this.video
                 .update(cx, |v, cx| v.retain(|id| watched.contains(&id), cx));
             this.retain_layout(&watched, cx);
+            let store = store.read(cx);
+            // Followed while off too, so turning them on is silent.
+            if let Some(sound) = this.sounds.next(store.now(), store.snapshot())
+                && this.sounds_on
+            {
+                (this.play_sound)(sound);
+            }
             cx.notify();
         })
         .detach();
@@ -293,6 +306,7 @@ impl RudaApp {
             .as_deref()
             .map(Connection::load)
             .unwrap_or_default();
+        let sounds_on = profile_path.as_deref().is_none_or(sounds::load);
         let first_avatar = avatar.clone();
         let form = cx.new(|cx| ProfileForm::new(prefill, first_avatar, cx));
         let invite_field =
@@ -316,6 +330,9 @@ impl RudaApp {
             settings: None,
             log_level,
             connection,
+            sounds_on,
+            sounds: RoomSounds::default(),
+            play_sound: Box::new(|_| {}),
             invite_field,
             invite_invalid: false,
             renaming: None,
@@ -1175,6 +1192,27 @@ impl RudaApp {
             .copied()
             .unwrap_or(false)
             .then(|| fl!("tile-relay-hint"))
+    }
+
+    /// Hands every sound to `play` from now on.
+    pub fn play_sounds_with(&mut self, play: impl Fn(Sound) + 'static) {
+        self.play_sound = Box::new(play);
+    }
+
+    /// Whether sounds for Room and Share events are on.
+    pub fn sounds_on(&self) -> bool {
+        self.sounds_on
+    }
+
+    /// Turns every sound on or off and keeps the choice for next time.
+    pub fn set_sounds(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.sounds_on = on;
+        if let Some(path) = &self.profile_path
+            && let Err(e) = sounds::save(path, on)
+        {
+            tracing::warn!("could not save the sounds choice: {e}");
+        }
+        cx.notify();
     }
 
     /// The level of the log file.
