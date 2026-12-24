@@ -75,7 +75,9 @@ fn activate(pid: u32, mode: PROCESS_LOOPBACK_MODE) -> Result<IAudioClient, Error
             },
         },
     };
-    let variant = PROPVARIANT {
+    // Never dropped: `PropVariantClear` would free the blob, which is `params`
+    // on this stack, and corrupt the heap.
+    let variant = std::mem::ManuallyDrop::new(PROPVARIANT {
         Anonymous: PROPVARIANT_0 {
             Anonymous: std::mem::ManuallyDrop::new(PROPVARIANT_0_0 {
                 vt: VT_BLOB,
@@ -90,7 +92,7 @@ fn activate(pid: u32, mode: PROCESS_LOOPBACK_MODE) -> Result<IAudioClient, Error
                 },
             }),
         },
-    };
+    });
     let (tx, rx) = channel();
     let handler: IActivateAudioInterfaceCompletionHandler = Completion(tx).into();
     // SAFETY: `variant` and the params it points at outlive the call, and
@@ -99,7 +101,7 @@ fn activate(pid: u32, mode: PROCESS_LOOPBACK_MODE) -> Result<IAudioClient, Error
         ActivateAudioInterfaceAsync(
             VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
             &IAudioClient::IID,
-            Some(&raw const variant),
+            Some(&raw const *variant),
             &handler,
         )
     }
