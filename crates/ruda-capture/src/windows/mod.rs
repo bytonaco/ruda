@@ -2,8 +2,8 @@
 //! D3D11 textures, converted on the GPU to NV12 full range with the BT.601
 //! matrix (the colour contract of ADR 0002) at the Share's size.
 //!
-//! Every window of this process is kept out of the capture with
-//! `WDA_EXCLUDEFROMCAPTURE`. Capture is borderless where Windows allows it
+//! Rudá's own windows are captured like any other: a Share of the primary
+//! monitor shows them. Capture is borderless where Windows allows it
 //! (Windows 11); elsewhere Windows draws its yellow border.
 
 pub mod audio;
@@ -32,7 +32,7 @@ use windows::Graphics::Capture::{
 use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
-use windows::Win32::Foundation::{HWND, LPARAM, POINT};
+use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_NV12;
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
@@ -42,11 +42,8 @@ use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
 };
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
-use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowThreadProcessId, IsIconic, IsWindow, SetWindowDisplayAffinity,
-    WDA_EXCLUDEFROMCAPTURE,
-};
-use windows::core::{BOOL, Interface};
+use windows::Win32::UI::WindowsAndMessaging::{IsIconic, IsWindow};
+use windows::core::Interface;
 
 /// Frames the capture may hold at once: one being converted, one waiting
 /// to encode, one being encoded, the one the Share keeps for repeats, and
@@ -55,9 +52,6 @@ const POOL: usize = 7;
 /// Buffers of the WGC frame pool: the frame held back for pacing takes
 /// one, so the capture still has two to draw into.
 const WGC_BUFFERS: i32 = 3;
-/// How often a running capture re-checks that every Rudá window is
-/// excluded, so windows opened mid-Share stay out too.
-const SWEEP: Duration = Duration::from_secs(1);
 
 /// Runs an FFI callback body. A panic must not unwind into the caller's
 /// frames (ADR 0003): it is caught and returned as an error.
@@ -79,30 +73,6 @@ pub fn com_init() -> Result<(), Error> {
     })
     .clone()
     .map_err(Error::Backend)
-}
-
-/// Keeps `hwnd` out of every screen capture, Rudá's own included.
-pub fn exclude_window(hwnd: isize) -> Result<(), Error> {
-    // SAFETY: a plain call; an invalid handle is an error, not UB.
-    unsafe { SetWindowDisplayAffinity(HWND(hwnd as *mut _), WDA_EXCLUDEFROMCAPTURE) }
-        .map_err(|e| backend("SetWindowDisplayAffinity", e))
-}
-
-/// Excludes every top-level window of this process from capture.
-pub fn exclude_own_windows() {
-    unsafe extern "system" fn each(hwnd: HWND, _: LPARAM) -> BOOL {
-        let mut pid = 0;
-        // SAFETY: `hwnd` comes from `EnumWindows`.
-        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
-        if pid == std::process::id() {
-            // SAFETY: as above. Fails for windows that cannot take it
-            // (e.g. child-less message windows); nothing to do then.
-            let _ = unsafe { SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) };
-        }
-        true.into()
-    }
-    // SAFETY: the callback only reads its arguments.
-    let _ = unsafe { EnumWindows(Some(each), LPARAM(0)) };
 }
 
 /// One captured or decoded frame.
@@ -308,7 +278,6 @@ pub struct ScreenCapture {
     latest: Shared,
     size: (u32, u32),
     next_id: u64,
-    swept: Instant,
     device: &'static Device,
 }
 
@@ -370,7 +339,6 @@ impl ScreenCapture {
         cursor: bool,
     ) -> Result<Self, Error> {
         Self::probe_source(source)?;
-        exclude_own_windows();
         request_borderless();
         let device = Device::shared()?;
         let item = item_for(source)?;
@@ -447,7 +415,6 @@ impl ScreenCapture {
             latest,
             size: (width, height),
             next_id: 0,
-            swept: Instant::now(),
             device,
         })
     }
@@ -508,10 +475,6 @@ impl Capture for ScreenCapture {
     }
 
     fn poll(&mut self, now: Duration) -> Result<Option<GpuFrame>, Error> {
-        if self.swept.elapsed() >= SWEEP {
-            exclude_own_windows();
-            self.swept = Instant::now();
-        }
         // A frame held back goes now if it is due.
         let released = self
             .arrival

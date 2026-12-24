@@ -9,7 +9,7 @@ use ruda_proto::{
     encode_pong, is_avatar_clear,
 };
 use ruda_room::{MediaCommand, ShareEvent, Shares};
-use ruda_transport::{Connection, Transport};
+use ruda_transport::{Connection, Path, Stats, Transport};
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -275,7 +275,9 @@ impl<T: Transport, B: Backend> RoomDriver<T, B> {
                     None => self.media.engine.receive_datagram(now, *id, &bytes),
                 }
             }
-            self.media.engine.link_stats(now, *id, conn.stats());
+            let stats = conn.stats();
+            log_link(&mut self.media.link_log, now, *id, &stats);
+            self.media.engine.link_stats(now, *id, stats);
         }
         let sharers: BTreeMap<ShareId, EndpointId> = self
             .media
@@ -319,5 +321,51 @@ impl<T: Transport, B: Backend> RoomDriver<T, B> {
                 let _ = queue.send(now, out, conn);
             }
         }
+    }
+}
+
+/// How often a link's stats are logged while it is up.
+const LINK_LOG_EVERY: Duration = Duration::from_secs(10);
+
+/// Logs a link's path whenever it changes, and its round trip and traffic
+/// every [`LINK_LOG_EVERY`]: the log is where a user finds out whether a
+/// connection went direct or stayed on a Relay.
+fn log_link(
+    log: &mut BTreeMap<EndpointId, (Path, Duration)>,
+    now: Duration,
+    id: EndpointId,
+    stats: &Stats,
+) {
+    let name = |p: Path| match p {
+        Path::Direct => "direct",
+        Path::Relayed => "relayed",
+    };
+    let short: String = id.0.iter().take(4).map(|b| format!("{b:02x}")).collect();
+    let rtt = stats.rtt.as_millis();
+    match log.get_mut(&id) {
+        None => {
+            tracing::info!("link {short}: {}, rtt {rtt} ms", name(stats.path));
+            log.insert(id, (stats.path, now));
+        }
+        Some((path, at)) if *path != stats.path => {
+            tracing::info!(
+                "link {short}: {} -> {}, rtt {rtt} ms",
+                name(*path),
+                name(stats.path)
+            );
+            *path = stats.path;
+            *at = now;
+        }
+        Some((path, at)) if now.saturating_sub(*at) >= LINK_LOG_EVERY => {
+            tracing::info!(
+                "link {short}: {}, rtt {rtt} ms, {} KB delivered, {} deadline resets, {} superseded",
+                name(*path),
+                stats.delivered_bytes / 1024,
+                stats.resets,
+                stats.superseded
+            );
+            *at = now;
+        }
+        Some(_) => {}
     }
 }

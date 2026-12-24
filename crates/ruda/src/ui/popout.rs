@@ -47,7 +47,6 @@ pub(super) fn open(
         ..Default::default()
     };
     cx.open_window(options, move |window, cx| {
-        super::video::exclude_from_capture(window);
         let window_handle = window.window_handle();
         let weak = app.clone();
         let opened = app.clone();

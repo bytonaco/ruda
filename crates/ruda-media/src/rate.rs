@@ -250,10 +250,17 @@ impl ViewerRate {
         }
     }
 
-    /// Restarts at `floor` on a new path: nothing measured on the old one
-    /// says anything about it.
-    fn restart(&mut self, floor: f64, now: Duration) {
-        self.estimate = floor;
+    /// Restarts on a new path: nothing measured on the old one says
+    /// anything about it. A path that got better (relayed to direct, as
+    /// when hole-punching succeeds) keeps the estimate, held at `floor`
+    /// at least: the detector cuts it if the new path carries less. Any
+    /// other change starts at `floor`.
+    fn restart(&mut self, floor: f64, better: bool, now: Duration) {
+        self.estimate = if better {
+            self.estimate.max(floor)
+        } else {
+            floor
+        };
         self.detector = Detector::new();
         self.arrivals.clear();
         self.wire.clear();
@@ -497,11 +504,15 @@ impl RateController {
             return;
         };
         v.rtt = stats.rtt;
-        if v.path.is_some_and(|p| p != stats.path) {
-            v.restart(floor, now);
+        if let Some(old) = v.path.filter(|p| *p != stats.path) {
+            let better = old == Path::Relayed && stats.path == Path::Direct;
+            v.restart(floor, better, now);
         }
         v.path = Some(stats.path);
-        if v.resets.is_some_and(|r| stats.resets > r) && now >= v.hold_until {
+        // A frame reset on its deadline behind a burst the path had room
+        // for says nothing against the path, as with a shed frame.
+        if v.resets.is_some_and(|r| stats.resets > r) && now >= v.hold_until && !v.has_headroom(now)
+        {
             v.cut(now);
         }
         v.resets = Some(stats.resets);
