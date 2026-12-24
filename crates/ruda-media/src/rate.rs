@@ -384,6 +384,28 @@ impl RateController {
         Self::new(settings.target_bitrate(), settings.floor_bitrate())
     }
 
+    /// New settings mid-Share. A Viewer at the old target had headroom and
+    /// takes the new one; a slower path keeps its estimate.
+    pub fn retarget(&mut self, target: u32, floor: u32) {
+        let (old, new) = (f64::from(self.target), f64::from(target));
+        self.target = target;
+        self.floor = floor.min(target);
+        for v in self.viewers.values_mut() {
+            if v.estimate >= old {
+                v.estimate = new;
+            }
+            v.estimate = v.estimate.min(new);
+        }
+    }
+
+    /// Drops what was sent, when frame ids start over.
+    pub fn forget_sent(&mut self) {
+        for v in self.viewers.values_mut() {
+            v.sent.clear();
+            v.acked = None;
+        }
+    }
+
     pub fn target(&self) -> u32 {
         self.target
     }

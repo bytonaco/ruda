@@ -132,6 +132,13 @@ impl LayerSelector {
         }
     }
 
+    /// New settings mid-Share: each Viewer keeps its delivery.
+    pub fn retarget(&mut self, settings: &ShareSettings) {
+        self.preset = settings.preset();
+        self.floor = settings.floor_bitrate();
+        self.fps = settings.fps.max(1);
+    }
+
     pub fn preset(&self) -> Preset {
         self.preset
     }

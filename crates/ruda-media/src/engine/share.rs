@@ -91,7 +91,7 @@ impl<B: Backend> MediaEngine<B> {
             generation: state.generation,
             source: known.clone(),
         });
-        self.live = Some((*settings, known));
+        self.live = Some((*settings, known, source.cloned()));
         self.share = Some(self.run(share));
         Ok(())
     }
@@ -116,15 +116,59 @@ impl<B: Backend> MediaEngine<B> {
         let Some(old) = self.own(share_id) else {
             return Ok(());
         };
-        let Some((settings, _)) = self.live.clone() else {
+        let Some((settings, ..)) = self.live.clone() else {
             return Ok(());
         };
-        let capture = self.backend.capture_source(&settings, Some(source))?;
         let codec = old.state().codec;
+        self.restart(old, settings, source.clone(), Some(source.clone()), codec)
+    }
+
+    /// New settings for the live Share: like [`change_source`](Self::change_source),
+    /// the same Share goes on with a new generation. On failure the old
+    /// settings keep running and the unchanged `ShareState` is told again.
+    pub fn apply_settings(
+        &mut self,
+        share_id: ShareId,
+        settings: &ShareSettings,
+        codec: Codec,
+    ) -> Result<(), Error> {
+        let Some(old) = self.own(share_id) else {
+            return Ok(());
+        };
+        let Some((_, known, picked)) = self.live.clone() else {
+            return Ok(());
+        };
+        let done = self.restart(old.clone(), *settings, known, picked, codec);
+        if done.is_err() {
+            self.events.push_back(MediaEvent::ShareState(old.state()));
+        }
+        done
+    }
+
+    /// The local Share's settings, if it is sharing.
+    pub fn settings(&self) -> Option<&ShareSettings> {
+        self.live.as_ref().map(|(settings, ..)| settings)
+    }
+
+    /// Moves the local Share to a new capture and encoder.
+    fn restart(
+        &mut self,
+        old: ShareHandle,
+        settings: ShareSettings,
+        known: Source,
+        picked: Option<Source>,
+        codec: Codec,
+    ) -> Result<(), Error> {
+        let Some((old_settings, ..)) = self.live.clone() else {
+            return Ok(());
+        };
+        let before = old.state();
+        let share_id = before.share_id;
+        let capture = self.backend.capture_source(&settings, picked.as_ref())?;
         let encoder = self.backend.encoder_for(&settings, capture.size(), codec)?;
-        let generation = old.state().generation + 1;
+        let generation = before.generation + 1;
         let (capture_factory, encoder_factory) = (
-            self.backend.capture_factory(&settings, Some(source)),
+            self.backend.capture_factory(&settings, picked.as_ref()),
             self.backend
                 .encoder_factory_for(&settings, capture.size(), codec),
         );
@@ -134,16 +178,50 @@ impl<B: Backend> MediaEngine<B> {
         }
         let handle = share.handle();
         handle.set_generation(generation);
-        handle.set_bitrate(old.bitrate());
-        handle.set_has_audio(old.state().has_audio);
-        if let Some(g) = &self.audio_generation {
-            g.store(generation, Ordering::Relaxed);
+        if settings == old_settings {
+            handle.set_bitrate(old.bitrate());
+        } else {
+            if let Some(rate) = &mut self.rate {
+                rate.retarget(settings.target_bitrate(), settings.floor_bitrate());
+                handle.set_bitrate(rate.bitrate());
+            }
+            if let Some(layers) = &mut self.layers {
+                layers.retarget(&settings);
+                let hint = layers.hint();
+                self.set_hint(hint);
+            }
+        }
+        // Frame ids start over: what was sent before says nothing now.
+        if let Some(rate) = &mut self.rate {
+            rate.forget_sent();
+        }
+        self.recovering.clear();
+        let same_audio = settings.audio == old_settings.audio
+            && (!settings.audio
+                || audio_bitrate(settings.base()) == audio_bitrate(old_settings.base()));
+        if same_audio {
+            handle.set_has_audio(before.has_audio);
+            if let Some(g) = &self.audio_generation {
+                g.store(generation, Ordering::Relaxed);
+            }
+        } else {
+            self.stop_audio();
+            self.audio_error = None;
+            if settings.audio {
+                self.start_audio(share_id, &settings, &handle);
+            }
         }
         // The Viewers move to the new pipeline; each gets an IDR first.
         for viewer in old.viewer_ids() {
             let slot = handle.add_viewer(viewer);
-            self.senders
-                .insert(viewer, ViewerSender::new(&handle, slot));
+            let mut sender = ViewerSender::new(&handle, slot);
+            if let Some(delivery) = self.layers.as_ref().and_then(|l| l.delivery(viewer)) {
+                sender.set_delivery(delivery);
+                if delivery == Delivery::Paused {
+                    handle.pause_viewer(viewer);
+                }
+            }
+            self.senders.insert(viewer, sender);
         }
         self.past_wait = self.past_wait.max(old.max_slot_wait());
         let own = self.run(share);
@@ -152,19 +230,19 @@ impl<B: Backend> MediaEngine<B> {
         }
         let state = handle.state();
         self.announced = Some(state);
-        self.live = Some((settings, source.clone()));
+        self.live = Some((settings, known.clone(), picked));
         self.events.push_back(MediaEvent::ShareState(state));
         self.events.push_back(MediaEvent::ShareSource {
             share_id,
             generation,
-            source: source.clone(),
+            source: known,
         });
         Ok(())
     }
 
     /// What the local Share captures, if it is sharing.
     pub fn source(&self) -> Option<&Source> {
-        self.live.as_ref().map(|(_, source)| source)
+        self.live.as_ref().map(|(_, source, _)| source)
     }
 
     pub fn stop_share(&mut self, share_id: ShareId) {

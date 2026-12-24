@@ -3,7 +3,7 @@
 use super::{RoomDriver, problem};
 use crate::avatar;
 use crate::state::ShareProblem;
-use ruda_media::{Backend, MediaEvent};
+use ruda_media::{Backend, CodecChoice, MediaEvent, ShareSettings};
 use ruda_proto::{
     Codec, Datagram, EndpointId, STREAM_AVATAR, ShareId, ShareState, ShareStatus, decode_datagram,
     encode_pong, is_avatar_clear,
@@ -86,13 +86,7 @@ impl<T: Transport, B: Backend> RoomDriver<T, B> {
             } => {
                 let mut settings = self.media.settings;
                 debug_assert_eq!(settings.preset(), preset);
-                // The Room decided: HEVC only if every Member decodes it.
-                if codec == Codec::Hevc {
-                    settings.codec = ruda_media::CodecChoice::Hevc;
-                } else if settings.codec == ruda_media::CodecChoice::Hevc {
-                    // Asked for HEVC, but not every Member decodes it.
-                    settings.codec = ruda_media::CodecChoice::H264;
-                }
+                decided(&mut settings, codec);
                 if let Err(e) =
                     engine.start_share_from(share_id, &settings, self.media.source.as_ref())
                 {
@@ -114,6 +108,17 @@ impl<T: Transport, B: Backend> RoomDriver<T, B> {
             MediaCommand::SwitchCodec { share_id, codec } => {
                 if let Err(e) = engine.switch_codec(share_id, codec) {
                     self.media.error = Some(problem(&e));
+                }
+            }
+            MediaCommand::ApplyShare { share_id, codec } => {
+                let mut settings = self.media.settings;
+                decided(&mut settings, codec);
+                if let Err(e) = engine.apply_settings(share_id, &settings, codec) {
+                    self.media.error = Some(problem(&e));
+                    // The old settings still run: show those.
+                    if let Some(old) = engine.settings() {
+                        self.media.settings = *old;
+                    }
                 }
             }
             MediaCommand::StopShare { share_id } => engine.stop_share(share_id),
@@ -321,6 +326,16 @@ impl<T: Transport, B: Backend> RoomDriver<T, B> {
                 let _ = queue.send(now, out, conn);
             }
         }
+    }
+}
+
+/// The Room decided the codec: HEVC only if every Member decodes it.
+fn decided(settings: &mut ShareSettings, codec: Codec) {
+    if codec == Codec::Hevc {
+        settings.codec = CodecChoice::Hevc;
+    } else if settings.codec == CodecChoice::Hevc {
+        // Asked for HEVC, but not every Member decodes it.
+        settings.codec = CodecChoice::H264;
     }
 }
 

@@ -95,8 +95,9 @@ pub struct MediaEngine<B: Backend> {
     stall_idr: BTreeMap<ShareId, Stall>,
     /// Bitrate policy of the local Share.
     rate: Option<RateController>,
-    /// Settings and Source of the local Share, kept for a Change Source.
-    live: Option<(ShareSettings, Source)>,
+    /// The local Share's settings, Source and the Source the Sharer picked
+    /// (`None` is the main Display), kept to restart its pipeline.
+    live: Option<(ShareSettings, Source, Option<Source>)>,
     /// Layer and pause policy of the local Share's Viewers.
     layers: Option<LayerSelector>,
     /// The `ShareState` the Room was last told of the local Share.

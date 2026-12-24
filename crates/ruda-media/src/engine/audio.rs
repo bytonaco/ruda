@@ -54,7 +54,7 @@ impl<B: Backend> MediaEngine<B> {
             return;
         }
         self.audio_apps = apps;
-        if let (Some(handle), Some((settings, _))) = (self.share(), self.live.clone())
+        if let (Some(handle), Some((settings, ..))) = (self.share(), self.live.clone())
             && settings.audio
         {
             self.stop_audio();

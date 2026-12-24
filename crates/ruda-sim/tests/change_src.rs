@@ -1,7 +1,7 @@
 //! Change Source mid-Share: Viewers see one continuous Share.
 
 use ruda_media::{Source, SourceKind};
-use ruda_proto::{ShareStatus, SourceKind as WireKind};
+use ruda_proto::{Preset, ShareStatus, SourceKind as WireKind};
 use ruda_room::JoinState;
 use ruda_sim::{PeerIx, Sim, check};
 use std::time::Duration;
@@ -90,5 +90,39 @@ fn a_member_who_joins_after_a_change_learns_the_new_source() {
         assert!(sim.run_until(2 * SECOND, |s| s.source_seen(late, owner).is_some()));
         assert_eq!(sim.source_seen(late, owner).unwrap().name, "Slides");
         assert_eq!(sim.shares_seen(late)[0].1.generation, 1);
+    });
+}
+
+#[test]
+fn changing_the_preset_keeps_every_viewer_watching() {
+    check("changing_preset_keeps_viewers", |sim| {
+        let (owner, m) = room(sim, 2);
+        let share = sim.start_share(owner).unwrap();
+        assert!(sim.run_until(SECOND, |s| m.iter().all(|&p| s.shares_seen(p).len() == 1)));
+        for &p in &m {
+            sim.watch(p, share);
+        }
+        assert!(sim.run_until(2 * SECOND, |s| {
+            m.iter().all(|&p| s.shown(p, share).len() >= 10)
+        }));
+
+        for (generation, preset) in [(1, Preset::Light), (2, Preset::Smooth)] {
+            let before: Vec<_> = m.iter().map(|&p| sim.shown(p, share).len()).collect();
+            sim.apply_preset(owner, preset);
+            assert!(sim.run_until(2 * SECOND, |s| {
+                m.iter()
+                    .zip(&before)
+                    .all(|(&p, &n)| s.shown(p, share).len() > n + 10)
+            }));
+            for &p in &m {
+                let seen = sim.shares_seen(p);
+                assert_eq!(seen.len(), 1);
+                assert_eq!(seen[0].1.share_id, share);
+                assert_eq!(seen[0].1.state, ShareStatus::Live);
+                assert_eq!(seen[0].1.preset, preset);
+                assert_eq!(seen[0].1.generation, generation);
+                assert_eq!(sim.decode_errors(p), 0);
+            }
+        }
     });
 }

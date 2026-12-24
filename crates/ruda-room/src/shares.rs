@@ -19,6 +19,13 @@ pub enum MediaCommand {
         share_id: ShareId,
         codec: Codec,
     },
+    /// Restarts the live Share's capture and encoder with the local
+    /// Member's new settings, under the same Share and a new generation.
+    ApplyShare {
+        share_id: ShareId,
+        /// Decided as for `StartShare`.
+        codec: Codec,
+    },
     StopShare {
         share_id: ShareId,
     },
@@ -195,11 +202,7 @@ impl Shares {
         if self.mine.is_some() {
             return Err(ShareError::AlreadySharing);
         }
-        let codec = if wanted == Codec::Hevc && self.can_offer_hevc() {
-            Codec::Hevc
-        } else {
-            Codec::H264
-        };
+        let codec = self.pick_codec(wanted);
         self.ended = None;
         self.mine = Some(Mine {
             share_id,
@@ -214,6 +217,24 @@ impl Shares {
             codec,
         });
         Ok(())
+    }
+
+    /// Applies new settings to the live Share, asking for `wanted`. The
+    /// Share goes on: same id, and Viewers stay subscribed.
+    pub fn apply_share(&mut self, wanted: Codec) {
+        let codec = self.pick_codec(wanted);
+        let Some(mine) = &mut self.mine else { return };
+        mine.codec = codec;
+        let share_id = mine.share_id;
+        self.media(MediaCommand::ApplyShare { share_id, codec });
+    }
+
+    fn pick_codec(&self, wanted: Codec) -> Codec {
+        if wanted == Codec::Hevc && self.can_offer_hevc() {
+            Codec::Hevc
+        } else {
+            Codec::H264
+        }
     }
 
     /// What this device can do now.
@@ -602,6 +623,8 @@ impl Shares {
             self.mine = None;
             self.ended = Some(state);
         } else {
+            // Media's word is final: an Apply may have kept the old codec.
+            mine.codec = state.codec;
             mine.state = Some(state);
         }
         for id in self.members.clone() {

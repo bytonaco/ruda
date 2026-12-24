@@ -553,6 +553,21 @@ impl Sim {
         self.peers[viewer].media.audio_stats(share)
     }
 
+    /// The Sharer applies `preset` to its live Share.
+    pub fn apply_preset(&mut self, peer: PeerIx, preset: Preset) {
+        let p = &mut self.peers[peer];
+        if let Some(handle) = p.media.share() {
+            let state = handle.state();
+            let mut settings = ShareSettings::from_preset(preset);
+            settings.audio = p.audio;
+            p.media
+                .apply_settings(state.share_id, &settings, state.codec)
+                .expect("fake capture");
+        }
+        media_events(p);
+        self.flush(peer);
+    }
+
     /// The Peer changes what its live Share captures, without ending it.
     pub fn change_source(&mut self, peer: PeerIx, source: ruda_media::Source) {
         let p = &mut self.peers[peer];
@@ -1349,6 +1364,16 @@ fn apply_media(peer: &mut Peer, cmd: MediaCommand, now: Duration) {
         }
         MediaCommand::SwitchCodec { share_id, codec } => {
             let _ = media.switch_codec(share_id, codec);
+        }
+        MediaCommand::ApplyShare { share_id, codec } => {
+            if let Some(mut settings) = media.settings().copied() {
+                settings.codec = if codec == Codec::Hevc {
+                    CodecChoice::Hevc
+                } else {
+                    CodecChoice::Auto
+                };
+                let _ = media.apply_settings(share_id, &settings, codec);
+            }
         }
         MediaCommand::StopShare { share_id } => media.stop_share(share_id),
         MediaCommand::AddViewer { share_id, viewer } => media.add_viewer(share_id, viewer),

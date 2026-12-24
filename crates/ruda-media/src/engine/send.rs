@@ -102,7 +102,7 @@ impl<B: Backend> MediaEngine<B> {
     /// back as an event.
     pub fn switch_codec(&mut self, share_id: ShareId, codec: Codec) -> Result<(), Error> {
         let (Some(handle), Some(settings)) =
-            (self.own(share_id), self.live.as_ref().map(|(s, _)| *s))
+            (self.own(share_id), self.live.as_ref().map(|(s, ..)| *s))
         else {
             return Ok(());
         };

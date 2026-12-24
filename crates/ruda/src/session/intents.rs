@@ -84,10 +84,18 @@ impl<T: Transport, B: Backend> RoomDriver<T, B> {
                 if self.media.engine.share().is_some() && settings == self.media.settings {
                     return;
                 }
-                // Resolution and fps never change mid-Share: restart it.
-                self.share_event(ShareEvent::Stop);
-                self.flush();
-                self.handle(now, Intent::StartShare(settings));
+                if self.media.engine.share().is_none() {
+                    self.handle(now, Intent::StartShare(settings));
+                    return;
+                }
+                // The Share goes on under the same id: Viewers stay.
+                self.media.audio_stopped = false;
+                self.media.error = None;
+                self.media.settings = settings;
+                self.sync_members();
+                if let Some(shares) = &mut self.media.shares {
+                    shares.apply_share(settings.requested_codec());
+                }
             }
             Intent::PickSource(source) => {
                 self.media.source = Some(source.clone());
