@@ -198,6 +198,11 @@ share-hint-cant-keep-up = { $count ->
     [one] { $count } Espectador não está acompanhando
    *[other] { $count } Espectadores não estão acompanhando
 }
+share-viewer-count = { $count ->
+    [0] { $count } Espectadores
+    [one] { $count } Espectador
+   *[other] { $count } Espectadores
+}
 share-hint-switch-light = Mudar para Leve
 share-hint-upload-limited = envio limitado
 join-disconnected = Desconectado da Sala

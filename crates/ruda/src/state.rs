@@ -298,6 +298,8 @@ pub struct RoomView {
     pub sources: Vec<(EndpointId, SourceView)>,
     /// When this Peer's live Share started, on the driver's clock.
     pub share_started: Option<Duration>,
+    /// Members watching this Peer's own live Share.
+    pub viewers: usize,
     /// Advice about this Peer's own Share's Viewers.
     pub hint: ruda_media::SharerHint,
     /// Whether the Share dialog may offer HEVC, and why not.

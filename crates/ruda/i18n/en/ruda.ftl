@@ -54,6 +54,10 @@ share-hint-cant-keep-up = { $count ->
     [one] { $count } Viewer can’t keep up
    *[other] { $count } Viewers can’t keep up
 }
+share-viewer-count = { $count ->
+    [one] { $count } Viewer
+   *[other] { $count } Viewers
+}
 share-hint-switch-light = Switch to Light
 share-hint-upload-limited = upload limited
 

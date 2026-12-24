@@ -98,6 +98,7 @@ fn share_screen_and_stop_sharing_from_the_bottom_bar(cx: &mut TestAppContext) {
             error: None,
             preset: None,
             timer: None,
+            viewers: None,
         })
     );
     h.click("share-screen");
@@ -111,6 +112,25 @@ fn share_screen_and_stop_sharing_from_the_bottom_bar(cx: &mut TestAppContext) {
     assert!(h.bar().unwrap().sharing);
     h.click("stop-sharing");
     assert_eq!(h.sent(), [Intent::StopSharing]);
+}
+
+#[gpui::test]
+fn only_the_sharer_sees_how_many_viewers_are_watching(cx: &mut TestAppContext) {
+    for (count, text) in [(0, "0 Viewers"), (1, "1 Viewer"), (2, "2 Viewers")] {
+        let mut view = room(true, false, None);
+        view.viewers = count;
+        let mut h = open(cx, view);
+        // Fluent wraps the argument in bidi isolation marks.
+        let shown = h.bar().unwrap().viewers.unwrap();
+        assert_eq!(shown.replace(['\u{2068}', '\u{2069}'], ""), text);
+        h.cx.run_until_parked();
+        assert!(h.cx.debug_bounds("viewer-count").is_some());
+    }
+    // Watching someone else's Share shows no count.
+    let mut h = open(cx, room(false, true, None));
+    assert_eq!(h.bar().unwrap().viewers, None);
+    h.cx.run_until_parked();
+    assert!(h.cx.debug_bounds("viewer-count").is_none());
 }
 
 #[gpui::test]

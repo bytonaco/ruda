@@ -198,6 +198,10 @@ share-hint-cant-keep-up = { $count ->
     [one] { $count } Espectador no puede seguir el ritmo
    *[other] { $count } Espectadores no pueden seguir el ritmo
 }
+share-viewer-count = { $count ->
+    [one] { $count } Espectador
+   *[other] { $count } Espectadores
+}
 share-hint-switch-light = Cambiar a Ligero
 share-hint-upload-limited = subida limitada
 join-disconnected = Desconectado de la Sala

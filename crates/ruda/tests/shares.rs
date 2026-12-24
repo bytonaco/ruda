@@ -95,6 +95,24 @@ fn a_share_reaches_members_and_a_watcher_sees_its_frames() {
 }
 
 #[test]
+fn the_sharer_counts_its_viewers() {
+    let mut w = room(|| FakeBackend);
+    w.ana.handle(w.now(), Intent::ShareScreen);
+    w.run(100);
+    assert_eq!(view(&w.ana).viewers, 0);
+    let share_id = view(&w.bia).shares[0].share_id;
+
+    w.bia.handle(w.now(), Intent::Watch(share_id));
+    w.run(100);
+    assert_eq!(view(&w.ana).viewers, 1);
+    assert_eq!(view(&w.bia).viewers, 0);
+
+    w.bia.handle(w.now(), Intent::Unwatch(share_id));
+    w.run(100);
+    assert_eq!(view(&w.ana).viewers, 0);
+}
+
+#[test]
 fn stop_sharing_ends_the_share_for_everyone() {
     let mut w = room(|| FakeBackend);
     w.ana.handle(w.now(), Intent::ShareScreen);

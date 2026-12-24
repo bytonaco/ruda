@@ -171,6 +171,8 @@ pub struct BottomBar {
     pub preset: Option<Preset>,
     /// While sharing: the Share timer, `h:mm:ss`.
     pub timer: Option<String>,
+    /// While sharing: how many Viewers are watching, "2 Viewers".
+    pub viewers: Option<String>,
 }
 
 /// One watched Share on the stage, with its Sharer's name chip.
@@ -741,6 +743,9 @@ impl RudaApp {
                 .share_started
                 .filter(|_| room.sharing)
                 .map(|at| share_timer(now.saturating_sub(at))),
+            viewers: room
+                .sharing
+                .then(|| fl!("share-viewer-count", count = room.viewers)),
             error: room.share_error.as_ref().map(|e| match e {
                 ShareProblem::NoHardware => fl!("share-no-hardware"),
                 ShareProblem::Failed(error) => fl!("share-failed", error = error.as_str()),
@@ -2077,6 +2082,7 @@ impl RudaApp {
             error: None,
             preset: None,
             timer: None,
+            viewers: None,
         });
         let share_button = if bar.sharing {
             button_icon(
@@ -2147,6 +2153,14 @@ impl RudaApp {
                         .debug_selector(|| "share-timer".into())
                         .text_color(theme::danger())
                         .child(timer),
+                )
+            })
+            .when_some(bar.viewers, |d, viewers| {
+                d.child(
+                    div()
+                        .text_color(theme::muted())
+                        .debug_selector(|| "viewer-count".into())
+                        .child(viewers),
                 )
             })
             .when_some(self.source_closed_note(cx), |d, note| {

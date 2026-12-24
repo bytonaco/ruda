@@ -144,6 +144,7 @@ impl<T: Transport, B: Backend> RoomDriver<T, B> {
         view.share_status = self.media.engine.share().map(|h| h.state().state);
         view.invites = self.invites.iter().map(|(id, st)| (*id, *st)).collect();
         if let Some(shares) = &self.media.shares {
+            view.viewers = shares.viewers().len();
             view.audio_shares = shares
                 .shares()
                 .into_iter()
